@@ -1,0 +1,87 @@
+# erpcraft-records
+
+Create, read, replace, update, delete and list for any record type of a checked `erpcraft_meta::Schema`, over Postgres, built from the definitions alone (#13). A library the HTTP server calls for every record route; it has no routes of its own. The wire shapes (`Record`, the field details of a refused body, the largest page) are `erpcraft-api`'s.
+
+## How it works
+
+- **On the caller's transaction.** `Records::new(Arc<Schema>)` holds the schema; every method takes the caller's `&mut PgConnection` and a `Scope` (the principal and the record type) and never begins, commits or rolls back. The write, its audit row and whatever else the caller writes (the server's idempotency row) commit or roll back together. After an error the caller rolls back; `RecordError::is_serialization_failure` says when the transaction may run again (`40001`, `40P01`).
+- **Guarded before data.** Every operation asks `erpcraft_permissions` first: `authorize` with `Subject::Stored` for a read, replace, update or delete, with `Subject::New` and the body's link values for a create, and once more with the values a change will leave, so a record cannot be moved where the user may not write. A list adds `list_filter`'s condition to its `WHERE`. A refusal is `RecordError::Refused`, a record the tenant lacks `RecordError::NotFound`. Every statement names the tenant.
+- **Names at the edge, ids inside.** A `Key::Name` is turned into the id once. A link in a body carries the target's name, looked up in the caller's tenant (each name once per request) and stored as the id; a name with no record is refused as `Invalid`, naming the field (`lines[1].company` in a row). Reads give the name back through a subquery.
+- **What a record looks like.** `id`, `name`, then every field, `null` when empty; a table field is an array of row objects in `idx` order; money is the stored integer of minor units as a decimal string (`"12050"`), never a JSON number; dates are `YYYY-MM-DD`. A single record type's record has no `id` and no `name`.
+- **Bodies are checked before the database.** Unknown fields, read-only fields and wrong types are refused, as are a missing required field, a select value outside its options, a data value longer than its field or holding control characters, and more than 1000 rows in a table field. `id` and `name` may be sent back unchanged but never set: the database gives the id and the naming rule the name. Every problem is reported at once, one `ErrorDetail` per field.
+- **Replace and update.** Replace takes the whole record: absent optional fields become empty and absent table fields lose their rows. Update lays the request's keys over the stored record and then checks the result as a replace; a table field in it replaces all its rows. Both lock the row (`FOR NO KEY UPDATE`), read it as it was, then write only the columns that changed and the table fields whose rows differ, and set `modified_at`. Writing only what changed matters: the application role may update only some columns of some tables (a currency's names, symbol and flag).
+- **The database's refusals are mapped.** A unique key taken is `Conflict` naming the field; a delete refused by a foreign key (other records link to it) is `Conflict`; a check constraint tied to a field is `Invalid` naming it; other checks (a trigger refusing a time zone) are `Invalid` with no details.
+- **Audited.** Every create, change and delete writes its `erpcraft_audit` row (`Actor::User`) on the same connection, from the record as read back after the write. A single record type's record is keyed by its tenant alone, so its rows carry the tenant's id as `record_id`.
+- **Lists.** Keyset pages in id order: one row more than the limit is fetched to know whether more follow, and the cursor is opaque (today `i` and the last id). A limit of 0 or above `MAX_LIMIT` is `InvalidLimit`, a cursor this crate did not make `BadCursor`.
+- **Server defaults.** A Company without an abbreviation gets the initials of its name, as ERPNext does (`erpcraft_core::default_company_abbr`); a given one is trimmed.
+- **Safe SQL.** Identifiers come only from the checked schema (`erpcraft_meta::SqlIdent`, through `Schema::table_ident`, `column_ident` and `child_table_ident`); every value is a bound parameter.
+
+## Not allowed here
+
+Some platform record types are written by their own crates, or the database does not let the application role make or remove them; the generic operations refuse those with `RecordError::NotAllowedHere` rather than fail half way:
+
+| Record type | Refused | Why |
+|---|---|---|
+| Currency | create, delete | ISO 4217's list: the application role may not insert or delete, and `code` stays fixed (`numeric_code` and `minor_units` too) |
+| Country | create, delete | ISO 3166-1's list, as for currencies; `code` stays fixed |
+| User | create, replace, update | `erpcraft-auth` normalizes the email, keeps the name equal to it and revokes sessions when a user is disabled |
+| Attachment | create, replace, update | `erpcraft-files` writes the stored file with its row; the role has no `UPDATE` on the table |
+| Every single record type | create, delete, list | one record per tenant, made with the tenant |
+| A Series naming rule | create | the series counter is not wired in yet |
+| A Custom naming rule | create | only User Permission and Permission Rule, named by a random UUID as Frappe names them by a random hash |
+
+## Files
+
+| File | What it holds |
+|---|---|
+| `src/lib.rs` | Crate root: documentation and re-exports |
+| `src/records.rs` | `Records`: the public operations, each delegating to `ops` |
+| `src/scope.rs` | `Scope`, `Key`, `Stored`, `PageRequest`, `Page` |
+| `src/error.rs` | `RecordError`, its conversions and `is_serialization_failure` |
+| `src/shape.rs` | `Shape`: a record type's table, columns and child tables, from the schema |
+| `src/policy.rs` | Which operations, keys and naming rules the generic path honours, per record type |
+| `src/defaults.rs` | Server defaults applied to a body before it is checked (Company's abbreviation) |
+| `src/cursor.rs` | The opaque list cursor |
+| `src/body/mod.rs` | Re-exports of the body checks |
+| `src/body/check.rs` | `check_body`: a whole body against its shape, rows included |
+| `src/body/value.rs` | `Checked` and `check_value`: one field's value against its kind |
+| `src/body/date.rs` | `is_iso_date` |
+| `src/body/identity.rs` | `id` and `name` in a body, the name the naming rule gives, merging an update |
+| `src/sql/mod.rs` | Re-exports of the statement builders |
+| `src/sql/select.rs` | The statements that read records, rows, names and locks |
+| `src/sql/write.rs` | The statements that insert, update and delete records and rows |
+| `src/sql/bind.rs` | `SqlValue` and binding values in order |
+| `src/sql/decode.rs` | Reading a row into a record |
+| `src/store/mod.rs` | Re-exports of the work done on the connection |
+| `src/store/load.rs` | Finding, locking and loading records with their rows |
+| `src/store/links.rs` | `resolve`: link names into ids |
+| `src/store/write.rs` | Executing inserts, updates, row rewrites and deletes |
+| `src/store/db_error.rs` | The database's refusals as `RecordError`s |
+| `src/store/guard.rs` | The permission check and the audit row |
+| `src/ops/mod.rs` | Re-exports of the operations |
+| `src/ops/create.rs` | Create |
+| `src/ops/read.rs` | Read |
+| `src/ops/change.rs` | Replace and update |
+| `src/ops/delete.rs` | Delete |
+| `src/ops/list.rs` | List |
+| `src/ops/support.rs` | What the operations share |
+| `tests/records.rs` | Postgres tests on the platform's Company, Currency and Tenant Settings |
+| `tests/child_rows.rs` | Postgres tests on a made-up record type with money, dates and child rows |
+| `tests/support/mod.rs` | Helpers the Postgres tests share |
+
+The Postgres tests are built only with `--features postgres-tests` and need `ERPCRAFT_TEST_DATABASE_URL`, as `erpcraft-db`'s do; they include its `tests/common` helpers by path.
+
+## Decisions
+
+- Money crosses as a decimal string of the stored integer of minor units: JSON numbers lose precision past 2^53 and floating point is never used for money. Dates cross as text cast in the statement (`$n::date`, `to_char`), because sqlx is built without `chrono` and `time` here.
+- The update path checks the merged record as a whole, so an update can never leave a record a replace would refuse.
+- Delete does not lock the row first: `FOR NO KEY UPDATE` needs the `UPDATE` privilege, which the attachment table does not grant. A change committed between the read and the delete leaves the audit row's "before" one change old unless the caller runs at `REPEATABLE READ` or above.
+- A single record type's record is checked against its link values (`Subject::New`), since `erpcraft_permissions` loads stored records by id and a single has none. No default permission rule covers Tenant Settings: a tenant must add one before anyone may read or change it.
+- A link name is looked up before the permission check on create, so a refused user can learn whether a name exists in a target the tenant owns.
+
+## Not yet
+
+- Series naming (the counter in `erpcraft-db`'s numbering series) and record types named in code.
+- Owner-only permission rules: records have no owner column yet.
+- Submit, cancel and amend.
+- Filters, sorting and field selection on lists.

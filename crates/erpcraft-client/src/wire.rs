@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Requests and answers as data, with no network: [`Prepared`] is everything one call sends
+//! (built once, sent again unchanged on a retry, idempotency key included), and [`decode`] turns
+//! an [`Answer`] into the envelope's data or a [`ClientError`].
+
+use erpcraft_api::{Envelope, IDEMPOTENCY_KEY_HEADER, Meta, TENANT_HEADER};
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+
+use crate::credentials::Bearer;
+use crate::error::ClientError;
+
+/// The header the server sets on the answer to a write it had already done for the same key.
+pub(crate) const REPLAYED_HEADER: &str = "idempotency-replayed";
+/// `204 No Content`: a delete or a sign-out.
+const NO_CONTENT: u16 = 204;
+/// The range of successful statuses.
+const SUCCESS: std::ops::Range<u16> = 200..300;
+/// The type of every body sent and asked for.
+const JSON: &str = "application/json";
+
+/// What a request is signed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Signature {
+    /// Nothing: sign-in names its tenant in its body.
+    Anonymous,
+    /// Only the tenant: a refresh carries its token in its body.
+    Tenant(String),
+    /// The bearer token and the tenant.
+    Bearer(Bearer),
+}
+
+/// One call, ready to send as often as retries need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prepared {
+    /// The HTTP method.
+    pub(crate) method: Method,
+    /// The absolute URL.
+    pub(crate) url: String,
+    /// Every header but the transport's own.
+    pub(crate) headers: Vec<(&'static str, String)>,
+    /// The JSON body, if any.
+    pub(crate) body: Option<Vec<u8>>,
+}
+
+/// The parts of a call before it is prepared.
+#[derive(Debug, Clone)]
+pub(crate) struct Call {
+    /// The HTTP method.
+    pub(crate) method: Method,
+    /// The absolute URL.
+    pub(crate) url: String,
+    /// What it is signed with.
+    pub(crate) signature: Signature,
+    /// The JSON body, if any.
+    pub(crate) body: Option<Vec<u8>>,
+}
+
+/// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key.
+pub(crate) fn prepare(call: Call, key: Option<String>) -> Prepared {
+    let mut headers = vec![("accept", JSON.to_owned())];
+    match call.signature {
+        Signature::Anonymous => {}
+        Signature::Tenant(tenant) => headers.push((TENANT_HEADER, tenant)),
+        Signature::Bearer(bearer) => {
+            headers.push(("authorization", format!("Bearer {}", bearer.token)));
+            headers.push((TENANT_HEADER, bearer.tenant));
+        }
+    }
+    if call.body.is_some() {
+        headers.push(("content-type", JSON.to_owned()));
+    }
+    if let Some(key) = key {
+        headers.push((IDEMPOTENCY_KEY_HEADER, key));
+    }
+    Prepared { method: call.method, url: call.url, headers, body: call.body }
+}
+
+/// Whether `method` changes something, so it carries an idempotency key.
+pub(crate) fn is_write(method: &Method) -> bool {
+    *method != Method::GET
+}
+
+/// An answer as received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    /// The HTTP status.
+    pub(crate) status: u16,
+    /// The request id header.
+    pub(crate) request_id: Option<String>,
+    /// Whether the server replayed an earlier answer for the same idempotency key.
+    pub(crate) replayed: bool,
+    /// The body.
+    pub(crate) body: Vec<u8>,
+}
+
+/// The data of a successful answer, with what the server said about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reply<T> {
+    /// The envelope's data.
+    pub(crate) data: T,
+    /// The envelope's meta; `None` for an answer with no body.
+    pub(crate) meta: Option<Meta>,
+    /// Whether the server replayed an earlier answer for the same idempotency key.
+    pub(crate) replayed: bool,
+}
+
+/// The envelope's data of `answer`.
+///
+/// # Errors
+/// [`ClientError::Api`] or [`ClientError::Http`] for a failed answer, [`ClientError::Decode`] for
+/// a successful one that is not an envelope of `T` or has no data.
+pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<Reply<T>, ClientError> {
+    if !SUCCESS.contains(&answer.status) {
+        return Err(failure(answer));
+    }
+    let status = answer.status;
+    let envelope: Envelope<T> = serde_json::from_slice(&answer.body)
+        .map_err(|source| ClientError::Decode { status, source: Some(source) })?;
+    let data = envelope.data.ok_or(ClientError::Decode { status, source: None })?;
+    Ok(Reply { data, meta: Some(envelope.meta), replayed: answer.replayed })
+}
+
+/// A successful answer with no data (`204`, or a body that is ignored).
+///
+/// # Errors
+/// [`ClientError::Api`] or [`ClientError::Http`] for a failed answer.
+pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
+    if !SUCCESS.contains(&answer.status) {
+        return Err(failure(answer));
+    }
+    let meta = if answer.status == NO_CONTENT {
+        None
+    } else {
+        serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body)
+            .ok()
+            .map(|envelope| envelope.meta)
+    };
+    Ok(Reply { data: (), meta, replayed: answer.replayed })
+}
+
+/// The error of a failed answer: the server's error envelope, or just its status.
+fn failure(answer: Answer) -> ClientError {
+    let status = answer.status;
+    match serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body) {
+        Ok(Envelope { error: Some(error), meta, .. }) => {
+            let request_id = Some(meta.request_id).filter(|id| !id.is_empty());
+            ClientError::Api { status, error, request_id: request_id.or(answer.request_id) }
+        }
+        Ok(_) | Err(_) => ClientError::Http { status, request_id: answer.request_id },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use erpcraft_api::{ApiError, ErrorCode, ErrorDetail, Record};
+    use serde_json::json;
+
+    use super::*;
+
+    fn answer(status: u16, body: &serde_json::Value) -> Answer {
+        let body = serde_json::to_vec(body).unwrap();
+        Answer { status, request_id: Some("header-id".to_owned()), replayed: false, body }
+    }
+
+    fn header<'p>(prepared: &'p Prepared, name: &str) -> Option<&'p str> {
+        prepared.headers.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn a_signed_write_carries_the_token_the_tenant_and_its_key() {
+        let bearer = Bearer { tenant: "acme".to_owned(), token: "t0k".to_owned() };
+        let call = Call {
+            method: Method::POST,
+            url: "https://erp.example/api/v1/companies".to_owned(),
+            signature: Signature::Bearer(bearer),
+            body: Some(b"{}".to_vec()),
+        };
+        let prepared = prepare(call, Some("k1".to_owned()));
+        assert_eq!(header(&prepared, "authorization"), Some("Bearer t0k"));
+        assert_eq!(header(&prepared, TENANT_HEADER), Some("acme"));
+        assert_eq!(header(&prepared, IDEMPOTENCY_KEY_HEADER), Some("k1"));
+        assert_eq!(header(&prepared, "content-type"), Some(JSON));
+        assert!(is_write(&Method::DELETE) && !is_write(&Method::GET));
+    }
+
+    #[test]
+    fn sign_in_carries_no_credentials_and_refresh_only_the_tenant() {
+        let url = "https://erp.example/api/v1/auth/sign-in".to_owned();
+        let call = Call { method: Method::POST, url, signature: Signature::Anonymous, body: None };
+        let prepared = prepare(call.clone(), None);
+        assert_eq!(header(&prepared, "authorization"), None);
+        assert_eq!(header(&prepared, TENANT_HEADER), None);
+        assert_eq!(header(&prepared, "content-type"), None);
+        let refresh = Call { signature: Signature::Tenant("acme".to_owned()), ..call };
+        let prepared = prepare(refresh, None);
+        assert_eq!(header(&prepared, TENANT_HEADER), Some("acme"));
+        assert_eq!(header(&prepared, "authorization"), None);
+    }
+
+    #[test]
+    fn a_successful_envelope_gives_its_data() {
+        let body = json!({"data": {"name": "Acme"}, "error": null,
+            "meta": {"request_id": "r1", "cursor": null, "has_more": null}});
+        let reply: Reply<Record> = decode(answer(200, &body)).unwrap();
+        assert_eq!(reply.data.get("name"), Some(&json!("Acme")));
+        assert_eq!(reply.meta.map(|meta| meta.request_id).as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn an_error_envelope_becomes_an_api_error_with_its_request_id() {
+        let body = json!({"data": null, "meta": {"request_id": "r2", "cursor": null,
+            "has_more": null}, "error": {"code": "VALIDATION_FAILED", "message": "Check it.",
+            "details": [{"field": "abbr", "issue": "is required"}]}});
+        let Err(ClientError::Api { status, error, request_id }) =
+            decode::<Record>(answer(422, &body))
+        else {
+            panic!("expected an API error");
+        };
+        let detail = ErrorDetail { field: "abbr".to_owned(), issue: "is required".to_owned() };
+        let expected =
+            ApiError::new(ErrorCode::ValidationFailed, "Check it.").with_details(vec![detail]);
+        assert_eq!((status, error, request_id.as_deref()), (422, expected, Some("r2")));
+    }
+
+    #[test]
+    fn a_failure_without_an_envelope_keeps_the_status_and_header_id() {
+        let failed = decode::<Record>(answer(502, &json!("Bad Gateway")));
+        let Err(ClientError::Http { status, request_id }) = failed else { panic!("{failed:?}") };
+        assert_eq!((status, request_id.as_deref()), (502, Some("header-id")));
+    }
+
+    #[test]
+    fn a_success_that_is_not_the_envelope_or_lacks_data_is_a_decode_error() {
+        let not_envelope = decode::<Record>(answer(200, &json!([1, 2])));
+        assert!(matches!(not_envelope, Err(ClientError::Decode { status: 200, source: Some(_) })));
+        let body = json!({"data": null, "error": null,
+            "meta": {"request_id": "r3", "cursor": null, "has_more": null}});
+        let no_data = decode::<Record>(answer(200, &body));
+        assert!(matches!(no_data, Err(ClientError::Decode { source: None, .. })));
+    }
+
+    #[test]
+    fn no_content_is_success_and_a_replay_is_reported() {
+        let empty = Answer { status: 204, request_id: None, replayed: true, body: Vec::new() };
+        let reply = decode_empty(empty).unwrap();
+        assert!(reply.replayed && reply.meta.is_none());
+        let refused = decode_empty(answer(404, &json!(null)));
+        assert!(matches!(refused, Err(ClientError::Http { status: 404, .. })));
+    }
+}

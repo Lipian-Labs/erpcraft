@@ -26,6 +26,6 @@ pub mod tenant_settings;
 
 pub use erpcraft_meta::naming;
 pub use record_types::{
-    USER_TYPES, attachment, company, country, currency, has_role, permission_rule, platform_schema,
-    role, tenant_settings, user, user_permission,
+    USER_TYPES, attachment, company, country, currency, default_company_abbr, has_role,
+    permission_rule, platform_schema, role, tenant_settings, user, user_permission,
 };

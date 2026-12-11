@@ -50,6 +50,7 @@ The code is shaped for those proofs, and a change that ignores this can turn min
 | `src/tenant_settings/first_day_of_week.rs` | `FirstDayOfWeek`: Sunday to Saturday |
 | `src/tenant_settings/country.rs` | `CountryCode`: an ISO 3166-1 alpha-2 code |
 | `src/record_types/company.rs` | Company, the core fields of ERPNext's Company DocType (GPL-3.0-only, sources in the header) |
+| `src/record_types/company_abbr.rs` | `default_company_abbr`: a company's default abbreviation, the initials of its name, as ERPNext's `validate_abbr` gives it (GPL-3.0-only, sources in the header) |
 | `src/record_types/user.rs` | User, the core fields of Frappe's User DocType (ported from the Frappe framework, MIT; sources in the header); sign-in lives in `erpcraft-auth`; its `roles` table field holds Has Role rows |
 | `src/record_types/role.rs` | Role and Has Role, the roles of a tenant and the rows giving them to a user (ported from the Frappe framework, MIT) |
 | `src/record_types/user_permission.rs` | User Permission, which limits a user to some records of a record type (ported from the Frappe framework, MIT) |
