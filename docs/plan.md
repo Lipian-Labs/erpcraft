@@ -116,7 +116,7 @@ Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic c
 |---|---|---|
 | Passwords | argon2id, 16-byte salt | Safe: a memory-hard hash; a quantum computer gains little on a guessing attack |
 | Access tokens, refresh tokens, API keys | 32 random bytes from the operating system, stored as SHA-256 | Safe: 256-bit secrets, and no signature to forge. This is one more reason tokens stay opaque and are not JWTs |
-| Idempotency keys' request hash, attachments' content key | SHA-256 | Safe |
+| Attachments' content key | SHA-256 | Safe. The HTTP API's idempotency request hash (#13, not merged yet) is proposed as SHA-256 too |
 
 ### What is exposed
 
@@ -137,7 +137,7 @@ Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic c
 - **Tokens stay opaque, 256 bits, hashed with SHA-256.** No signed tokens, so there is no signing key to migrate. If a signed token is ever needed (a station working offline), it is signed with ML-DSA (FIPS 204), alone or in a hybrid with Ed25519.
 - **Whatever ERPCraft signs is signed with a post-quantum signature from its first release:** ML-DSA (FIPS 204) by default, SLH-DSA (FIPS 205) where a hash-based scheme with larger signatures is worth its conservative assumptions (release signing), each alongside a classical signature while tools still expect one.
 - **Passkeys and single sign-on are added through the standards and follow them.** They are a second factor or a convenience on top of a session that already runs over hybrid TLS, and the plan for each names the day its standard carries a post-quantum algorithm as the day to switch it on.
-- **Crypto agility is a rule:** every stored secret, hash and signature records which algorithm made it (passwords already do, as PHC strings; token kinds carry a prefix), algorithms are named in one place per crate, and raising one is a migration that reads both for a while, never a rewrite.
+- **Crypto agility is a rule:** every stored secret, hash and signature records which algorithm made it (passwords already do, as PHC strings; tokens do not yet: their prefix names the kind of token, not the hash, and the stored digest is a bare SHA-256, so token hashes get an algorithm marker before a second hash is ever introduced), algorithms are named in one place per crate, and raising one is a migration that reads both for a while, never a rewrite.
 - **Parameters:** ML-KEM-768 and ML-DSA-65 by default (NIST category 3), the 1024 and 87 sets where a customer's rules ask for category 5 (CNSA 2.0).
 
 ### Order of work
