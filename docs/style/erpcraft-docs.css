@@ -26,6 +26,17 @@
   --measure: none;
 }
 
+/* A short page still fills the window: the article takes the room that is left, so the footer
+   sits at the bottom, not under the last line. */
+.page:has(> .docs) {
+  display: flex;
+  flex-direction: column;
+}
+
+.page > .docs {
+  flex: 1 0 auto;
+}
+
 .docs {
   display: grid;
   gap: 1.5rem clamp(1.5rem, 3vw, 3rem);
