@@ -5,6 +5,9 @@
 #
 # - It runs on the first day of each month and when a maintainer starts it by hand. It never
 #   runs on a pull request, so a fork cannot start it, and it does nothing in a fork.
+# - The monthly run checks develop. A run started by hand checks the branch chosen when
+#   starting it; the summary names the branch and commit, so a result is never read as
+#   develop's by mistake.
 # - The runner labels are two repository variables, so the provider can change without an edit
 #   here, and nothing runs until both are set:
 #     LARGE_PROOFS_RUNNER_32GB  for example blacksmith-8vcpu-ubuntu-2404
@@ -120,7 +123,9 @@ jobs:
         # A filter that matches no harness would pass with nothing checked.
         run: grep -Eq 'Complete - [1-9][0-9]* successfully verified harnesses, 0 failures' "$RUNNER_TEMP/kani-$PROOFS.log"
       - name: Write the time and peak memory to the summary
-        if: ${{ !cancelled() }}
+        # always(), not !cancelled(): a proof stopped by its timeout counts as cancelled, and
+        # how far it got is what the run is for.
+        if: ${{ always() }}
         run: |
           report="$RUNNER_TEMP/time-$PROOFS.txt"
           elapsed="$(sed -n 's/.*Elapsed (wall clock) time.*: //p' "$report" 2>/dev/null || true)"
@@ -132,12 +137,14 @@ jobs:
           {
             echo "### $PROOFS"
             echo
+            echo "Checked \`$GITHUB_REF_NAME\` at \`$GITHUB_SHA\`."
+            echo
             echo "| Harness | Time | Peak memory |"
             echo "|---|---|---|"
             echo "| \`$HARNESS\` | ${elapsed:-not measured} | $peak |"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the log
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: large-proof-${{ matrix.proofs }}

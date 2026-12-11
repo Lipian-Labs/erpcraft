@@ -77,7 +77,7 @@ flowchart TD
 | `LARGE_PROOFS_RUNNER_32GB` | 32 GB | `blacksmith-8vcpu-ubuntu-2404` |
 | `LARGE_PROOFS_RUNNER_64GB` | 64 GB | `blacksmith-16vcpu-ubuntu-2404` |
 
-The workflow does not gate merging: a failed large proof is found within a month, or at once when a maintainer runs it after changing that code. Its timeouts cap one full run at 14 runner-hours in the worst case; the measured proofs take 13 to 37 minutes each, and the three never-run ones are unknown.
+Only a maintainer can start it by hand, and the run's summary names the branch and commit it checked, so a result from a feature branch is not mistaken for `develop`'s. The workflow does not gate merging: a failed large proof is found within a month, or at once when a maintainer runs it after changing that code. Its timeouts cap one full run at 14 runner-hours in the worst case; the measured proofs take 13 to 37 minutes each, and the three never-run ones are unknown.
 
 ## Who can start what
 
@@ -86,7 +86,7 @@ The workflow does not gate merging: a failed large proof is found within a month
 | `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request | the `ci` status only | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | auto-merge on that pull request | no |
 | `triage.yml` | pull request, issue | the base branch only, never the pull request | labels | no |
-| `large-proofs.yml` | monthly, by hand | `develop` | nothing | yes |
+| `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | nothing | yes |
 
 What keeps an outside pull request from doing harm:
 
