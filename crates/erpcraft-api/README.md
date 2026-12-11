@@ -10,7 +10,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 - **`ListQuery`** is a list's query string: an opaque `cursor` and a `limit` (20 by default, 100 at most; a larger one is refused).
 - **`Record`** is a JSON object keyed by field name: links carry the target's name, money is a decimal string, table fields are arrays of row objects.
 - **`SignInRequest`, `RefreshRequest`, `SessionResponse`** are the sign-in routes' bodies. Their `Debug` shows no field, since each holds a secret.
-- **Header names:** `IDEMPOTENCY_KEY_HEADER` (every write carries one) and `REQUEST_ID_HEADER`, both at most `MAX_KEY_LENGTH` bytes.
+- **Header names:** `IDEMPOTENCY_KEY_HEADER` (every write carries one) and `REQUEST_ID_HEADER`, both at most `MAX_KEY_LENGTH` bytes. `TENANT_HEADER` names the caller's tenant on every request that carries a token.
 
 ## Files
 

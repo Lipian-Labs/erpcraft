@@ -28,5 +28,10 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// request when the client sets it.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
+/// The header that names the caller's tenant, by its name, on every request that carries a token
+/// (bearer requests, refresh and sign-out): a token is only ever looked up within its tenant.
+/// Sign-in names the tenant in its body instead.
+pub const TENANT_HEADER: &str = "x-tenant";
+
 /// The longest idempotency key and request id accepted, in bytes; both are visible ASCII.
 pub const MAX_KEY_LENGTH: usize = 128;
