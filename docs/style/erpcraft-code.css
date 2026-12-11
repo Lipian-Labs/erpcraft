@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
  * ERPCraft's docs site: code blocks, their token colours and the Copy button. Load after
- * erpcraft.css (the themes and the --k-tok-* colours).
+ * erpcraft-themes.css (the --k-tok-* colours) and erpcraft.css.
  *
- * A block is a ruled, raised box whose <pre> scrolls sideways when a line is too long; nothing
- * is reflowed. erpcraft-theme.js gives each block a Copy button. The button belongs to the box
- * around the <pre> (Quarto's div.sourceCode, or the div.k-code the script wraps a bare <pre>
- * in), never to the <pre>: it floats over the box's top right corner, takes no room from the
- * code and stays put while the code scrolls. Reserving room for it (a gutter beside the code)
+ * A block is a ruled box (its top-left and bottom-right corners cut, erpcraft-corners.css) whose
+ * <pre> scrolls sideways when a line is too long; nothing is reflowed. erpcraft-page.js gives
+ * each block a Copy button. The button belongs to the box around the <pre> (Quarto's
+ * div.sourceCode, or the div.k-code the script wraps a bare <pre> in), never to the <pre>: it
+ * floats over the box's top right corner, takes no room from the code and stays put while the
+ * code scrolls. Reserving room for it (a gutter beside the code)
  * made lines that fit the box scroll. Without JavaScript there is no button and no wrapper.
  */
 
@@ -16,22 +17,29 @@
 .k-article div.k-code {
   position: relative;
   max-width: 100%;
-  margin: 1rem 4px 1.5rem 0; /* room for the offset shadow */
+  margin: 1rem 0 1.5rem;
   border: 1px solid var(--k-rule);
   border-radius: var(--k-radius);
-  background-color: var(--k-block-bg);
   /* A matrix of 2px squares, one every 8px: the conic gradient fills only the quarter above
      and left of the point 2px 2px in each tile. */
-  background-image: conic-gradient(from 270deg at 2px 2px, var(--k-dots) 90deg, transparent 0);
-  background-size: 8px 8px;
-  box-shadow: var(--k-raised);
+  background: conic-gradient(from 270deg at 2px 2px, var(--k-dots) 90deg, transparent 0) 0 0 / 8px 8px,
+    var(--k-block-bg);
   color: var(--k-tok-text);
 }
 
-/* The scrollbar's colours (erpcraft-scroll.css) come from the code palette: the block is dark in
-   the High-vis theme, where the page's scrollbar colours would not show. The comment colour is
-   4.5:1 or more on the block in every theme (6.8:1 in High-vis); the text colour, for the thumb
-   hovered or dragged, 11:1 or more. erpcraft-scroll.css also keeps room for the bar at the foot
+/* The box around a <pre> (Quarto's, or erpcraft-page.js's) has its corners cut: the diagonals
+   first. */
+.k-article div.sourceCode,
+.k-article div.k-code {
+  background: var(--k-cut-lines),
+    conic-gradient(from 270deg at 2px 2px, var(--k-dots) 90deg, transparent 0) 0 0 / 8px 8px,
+    var(--k-block-bg);
+}
+
+/* The scrollbar's colours (erpcraft-scroll.css) come from the code palette, so they are measured
+   against the block: the comment colour is 6.6:1 or more on it in every theme
+   (erpcraft-themes.css); the text colour, for the thumb hovered or dragged, 12:1 or more.
+   erpcraft-scroll.css also keeps room for the bar at the foot
    of the <pre>. */
 .k-article pre {
   --k-scroll-thumb: var(--k-tok-co);
@@ -57,8 +65,8 @@
    transparent), so it never covers the code, and it is not there at all without the script, for
    reduced motion, on touch screens or in print.
 
-   The squares are --k-glow, an opaque colour chosen in each theme (erpcraft.css) to stand out
-   from the block by its hue while every token keeps 4.5:1 or more against it. So the patch is
+   The squares are --k-glow, an opaque colour chosen in each theme (erpcraft-themes.css): the ink
+   mixed 10% into the block, so every token keeps 4.5:1 or more against it. So the patch is
    seen without making any glyph that crosses a square harder to read. Change a token colour or
    --k-glow only with that ratio checked for all of them. */
 .k-article div.sourceCode::before,
@@ -95,7 +103,6 @@
   margin: 0;
   border: 0;
   background: transparent;
-  box-shadow: none;
 }
 
 /* ---- Token colours ------------------------------------------------------------------------- */
@@ -163,29 +170,29 @@
 
 /* ---- The Copy button ----------------------------------------------------------------------- */
 
+/* An outlined button on the panel's colour (erpcraft-corners.css draws it). */
 .k-copy {
+  --rim-colour: var(--k-rule);
+  --fill: var(--k-panel);
   position: absolute;
   top: 6px;
   right: 6px;
   z-index: 1;
   margin: 0;
   padding: 5px 9px;
-  font: 400 11px/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  font: 700 11px/1 var(--k-ui);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--k-ink);
-  background: var(--k-panel);
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-ctl-radius);
   cursor: pointer;
 }
 
 .k-copy:hover {
-  background: var(--k-hover);
+  --rim-colour: var(--k-ink);
+  --fill: var(--k-hover);
 }
 
-/* The page's focus colour can match the block's background (High-vis); the code's text colour
-   never does. */
+/* The code's text colour is always clear of the block, whatever the page's focus colour. */
 .k-copy:focus-visible {
   outline-color: var(--k-tok-text);
 }
@@ -208,7 +215,7 @@
 }
 
 /* Touch screens have no hover: the button is always there, and steps aside while the code is
-   scrolled sideways or after a tap on the code (erpcraft-theme.js sets is-scrolled and
+   scrolled sideways or after a tap on the code (erpcraft-page.js sets is-scrolled and
    is-tucked), so every part of the first line can be read, whether or not it scrolls. */
 @media (hover: none), (pointer: coarse) {
   .is-scrolled > .k-copy:not(:focus-visible),

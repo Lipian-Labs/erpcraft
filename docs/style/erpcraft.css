@@ -1,369 +1,48 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
- * ERPCraft's docs site: themes, fonts, type, inline code, buttons and tables shared by every page.
- * The page wrapper (xtask/src/docs/wrap/) links it after plasTeX's or Quarto's own styles, followed by
+ * ERPCraft's docs site: layout settings, type, inline code, buttons and tables shared by every page.
+ * The page wrapper (xtask/src/docs/wrap/) links it after plasTeX's or Quarto's own styles, after
+ * erpcraft-fonts.css (the fonts and font sets) and erpcraft-themes.css (the colour themes), and before
  * erpcraft-code.css (code blocks), erpcraft-chrome.css (header, contents menu, article column, run
- * facts band), erpcraft-scroll.css (where the page scrolls, scrollbars) and one layout file:
+ * facts band), erpcraft-corners.css (cut or square corners), erpcraft-scroll.css (where the page
+ * scrolls, scrollbars), erpcraft-backdrop.css (the page background) and one layout file:
  * erpcraft-blueprint.css, erpcraft-report.css or erpcraft-site.css.
  *
- * The look: a full-width colour header band, a light grey page with content in panels ruled
- * with 1px dark lines (square corners), small uppercase Plex Mono labels with wide tracking,
- * Plex Sans headings at weight 500 with tight tracking, small hard offset shadows on raised boxes
- * (code blocks, the open contents menu, settings groups), a matrix of small squares inside code blocks,
- * and buttons and chips with a 4px radius, never pills.
- *
- * Three themes, as custom properties on <html data-theme>:
- *   light    the default (also with JavaScript off): blue #2E75B6 bands with white text,
- *            navy #1F4E79 for the current page and table heading bands, #F5F5F5 page.
- *   dark     #111418 page, #1A1F26 panels, #6CB4F0 bands with #0B1220 text.
- *   highvis  "High-vis": the yellow #F0FB29 header with dark text and dark buttons.
- * Every text and token colour is 4.5:1 or more on its background; the ratios are noted next to
- * the variables. erpcraft-theme.js sets data-theme, data-font, data-code-font, data-text-size,
- * data-width, data-backdrop and data-contents from the settings before it paints. The chrome is
- * sized in px and set in IBM Plex whatever the font settings, so it is identical on every page;
- * article text is in rem and follows the text size and font settings.
- * The fonts are vendored in fonts/ (OFL-1.1: fonts/OFL.txt, fonts/OFL-atkinson-hyperlegible.txt,
- * fonts/OFL-jetbrains-mono.txt) so the pages work offline.
+ * The look is the Lipian Labs website's: one ground and one ink per theme, thin outlines with
+ * corner marks, two opposite corners cut off (Settings: "Corners"), small bold uppercase captions,
+ * headings in the font set's display face and body copy in its text face (erpcraft-fonts.css).
+ * erpcraft-theme.js sets data-theme, data-fonts, data-text-font, data-code-font, data-text-size,
+ * data-width, data-corners, data-backdrop, data-ambient and data-contents on <html> before it
+ * paints. The chrome is sized in px, so it is the same on every page whatever the text size;
+ * article text is in rem and follows the text size and the body face's scale.
  */
 
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/ibm-plex-sans-latin-400-italic.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: italic;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/ibm-plex-sans-latin-600-italic.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "IBM Plex Serif";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/ibm-plex-serif-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Serif";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/ibm-plex-serif-latin-400-italic.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Serif";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("fonts/ibm-plex-serif-latin-500-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Serif";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/ibm-plex-serif-latin-600-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Serif";
-  font-style: italic;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/ibm-plex-serif-latin-600-italic.woff2") format("woff2");
-}
-/* Atkinson Hyperlegible comes in 400 and 700 only: headings (500) and bold (600) use the 700. */
-@font-face {
-  font-family: "Atkinson Hyperlegible";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Atkinson Hyperlegible";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/atkinson-hyperlegible-latin-400-italic.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Atkinson Hyperlegible";
-  font-style: normal;
-  font-weight: 500 700;
-  font-display: swap;
-  src: url("fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Atkinson Hyperlegible";
-  font-style: italic;
-  font-weight: 500 700;
-  font-display: swap;
-  src: url("fonts/atkinson-hyperlegible-latin-700-italic.woff2") format("woff2");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
-}
-
-/* ==== Themes ================================================================================ */
-
-:root,
-[data-theme="light"] {
-  --k-window: #f5f5f5;
-  --k-tile: rgba(32, 32, 32, 0.20); /* the backdrop's strongest square; --k-muted on it: 4.6:1 */
-  --k-panel: #ffffff;
-  --k-glass: rgba(255, 255, 255, 0.88); /* the open contents menu; text on it keeps 4.5:1 */
-  --k-ink: #202020; /* 16.1:1 on panels */
-  --k-body: #333333; /* 12.6:1 */
-  --k-muted: #555555; /* 7.5:1 */
-  --k-rule: #202020; /* panel borders */
-  --k-line: #d4d4d4; /* rows inside a panel */
-  --k-hover: #eef3f9;
-  --k-link: #1f4e79; /* 8.6:1 */
-  --k-link-hover: #2e75b6; /* 4.8:1 */
-  --k-focus: #2e75b6;
-  --k-selection: #bdd7ee;
-  --k-selection-fg: #1b2a3a;
-  --k-shadow: #202020; /* hard offset shadows */
-  --k-header-bg: #2e75b6;
-  --k-header-fg: #ffffff; /* 4.8:1 */
-  --k-header-line: #202020;
-  --k-nav-on-bg: #1f4e79; /* the current page; white on it: 8.6:1 */
-  --k-nav-on-fg: #ffffff;
-  --k-action-bg: #202020; /* the header's Settings button; white on it: 16.1:1 */
-  --k-action-fg: #ffffff;
-  --k-accent: #2e75b6; /* emphasis panel and run facts band; white on it: 4.8:1 */
-  --k-accent-fg: #ffffff;
-  --k-chip-bg: #202020; /* chips on the band: 16.1:1 */
-  --k-chip-fg: #ffffff;
-  --k-band-bg: #1f4e79; /* table and theorem heading bands: 8.6:1 */
-  --k-band-fg: #ffffff;
-  --k-band-rule: #1f4e79;
-  --k-side-bar: #2e75b6;
-  --k-side-on-bg: #deeaf6; /* #202020 on it: 13.8:1 */
-  --k-side-on-fg: #202020;
-  --k-code-bg: #deeaf6; /* inline code chips */
-  --k-code-fg: #1b2a3a; /* 12.4:1 */
-  --k-btn-bg: #202020;
-  --k-btn-fg: #ffffff;
-  --k-block-bg: #f6f8fa; /* code blocks; every token below is 4.5:1 or more on it and its dots */
-  --k-dots: rgba(32, 32, 32, 0.07);
-  --k-glow: #96ecff; /* the pointer's patch on code blocks: every token is 4.5:1 or more on it */
-  --k-tok-text: #333333;
-  --k-tok-kw: #1f4e79;
-  --k-tok-st: #0a6e31;
-  --k-tok-co: #56636f;
-  --k-tok-fu: #22609a;
-  --k-tok-dv: #7a35e0;
-  --k-tok-op: #333333;
-  --k-tok-va: #94491a;
-  color-scheme: light;
-}
-
-[data-theme="dark"] {
-  --k-window: #111418;
-  --k-tile: rgba(237, 239, 242, 0.20); /* the backdrop's strongest square; --k-muted on it: 4.8:1 */
-  --k-panel: #1a1f26;
-  --k-glass: rgba(26, 31, 38, 0.88);
-  --k-ink: #edeff2; /* 14.6:1 on panels */
-  --k-body: #edeff2;
-  --k-muted: #a9b1bc; /* 8.0:1 */
-  --k-rule: #3a4350;
-  --k-line: #2c333d;
-  --k-hover: #222933;
-  --k-link: #6cb4f0; /* 7.6:1 */
-  --k-link-hover: #9ccbf5;
-  --k-focus: #6cb4f0;
-  --k-selection: #2e75b6;
-  --k-selection-fg: #ffffff;
-  --k-shadow: #000000;
-  --k-header-bg: #6cb4f0;
-  --k-header-fg: #0b1220; /* 8.4:1 */
-  --k-header-line: #0b1220;
-  --k-nav-on-bg: #0b1220; /* #6cb4f0 on it: 8.4:1 */
-  --k-nav-on-fg: #6cb4f0;
-  --k-action-bg: #0b1220; /* #edeff2 on it: 16.4:1 */
-  --k-action-fg: #edeff2;
-  --k-accent: #6cb4f0; /* #0b1220 on it: 8.4:1 */
-  --k-accent-fg: #0b1220;
-  --k-chip-bg: #0b1220;
-  --k-chip-fg: #edeff2;
-  --k-band-bg: #1f4e79; /* white on it: 8.6:1 */
-  --k-band-fg: #ffffff;
-  --k-band-rule: #1f4e79;
-  --k-side-bar: #6cb4f0;
-  --k-side-on-bg: #1e2a38; /* #edeff2 on it: 12.6:1 */
-  --k-side-on-fg: #edeff2;
-  --k-code-bg: #1e2a38;
-  --k-code-fg: #cfe6fa; /* 11.5:1 */
-  --k-btn-bg: #edeff2;
-  --k-btn-fg: #111418;
-  --k-block-bg: #161b22;
-  --k-dots: rgba(237, 239, 242, 0.07);
-  --k-glow: #28406e; /* the pointer's patch on code blocks: every token is 4.5:1 or more on it */
-  --k-tok-text: #edeff2;
-  --k-tok-kw: #6cb4f0;
-  --k-tok-st: #7ee2a8;
-  --k-tok-co: #b4bfca;
-  --k-tok-fu: #9ccbf5;
-  --k-tok-dv: #c9a6ff;
-  --k-tok-op: #edeff2;
-  --k-tok-va: #f0b37e;
-  color-scheme: dark;
-}
-
-[data-theme="highvis"] {
-  --k-window: #f5f5f5;
-  --k-tile: rgba(32, 32, 32, 0.20); /* the backdrop's strongest square; --k-muted on it: 4.6:1 */
-  --k-panel: #ffffff;
-  --k-glass: rgba(255, 255, 255, 0.88);
-  --k-ink: #202020;
-  --k-body: #333333;
-  --k-muted: #555555;
-  --k-rule: #202020;
-  --k-line: #d4d4d4;
-  --k-hover: #f0f0f0;
-  --k-link: #202020;
-  --k-link-hover: #000000;
-  --k-focus: #202020;
-  --k-selection: #f0fb29;
-  --k-selection-fg: #202020;
-  --k-shadow: #202020;
-  --k-header-bg: #f0fb29; /* always dark text on the yellow */
-  --k-header-fg: #202020; /* 15.4:1 */
-  --k-header-line: #202020;
-  --k-nav-on-bg: #202020;
-  --k-nav-on-fg: #ffffff;
-  --k-action-bg: #202020;
-  --k-action-fg: #ffffff;
-  --k-accent: #f0fb29;
-  --k-accent-fg: #202020;
-  --k-chip-bg: #202020;
-  --k-chip-fg: #ffffff;
-  --k-band-bg: transparent;
-  --k-band-fg: #202020;
-  --k-band-rule: #202020;
-  --k-side-bar: #202020;
-  --k-side-on-bg: #f0fb29;
-  --k-side-on-fg: #202020;
-  --k-code-bg: #aee3fd;
-  --k-code-fg: #202020;
-  --k-btn-bg: #202020;
-  --k-btn-fg: #ffffff;
-  --k-block-bg: #202020;
-  --k-dots: rgba(255, 255, 255, 0.06);
-  --k-glow: #205878; /* the pointer's patch on code blocks: every token is 4.5:1 or more on it */
-  --k-tok-text: #f5f5f5;
-  --k-tok-kw: #f0fb29;
-  --k-tok-st: #aee3fd;
-  --k-tok-co: #c8c8c8;
-  --k-tok-fu: #ffffff;
-  --k-tok-dv: #ffdede;
-  --k-tok-op: #f5f5f5;
-  --k-tok-va: #ffdede;
-  color-scheme: light;
-}
-
 :root {
-  /* The chrome (header, menu, labels) is always IBM Plex; the article follows the settings. */
-  --k-ui-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --k-ui-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-  --k-sans: var(--k-ui-sans); /* settings: Font */
-  --k-mono: var(--k-ui-mono); /* settings: Code font */
-  --k-radius: 0; /* panels, tables, code blocks: square, ruled */
-  --k-ctl-radius: 4px; /* buttons, chips, inline code, settings controls */
-  --k-raised: 4px 4px 0 var(--k-shadow);
+  --k-radius: 0; /* panels, tables, code blocks: square, ruled; erpcraft-corners.css cuts some */
+  --k-ctl-radius: 0; /* buttons, chips, inline code, settings rows */
+  --k-raised: none; /* the website has no shadows: raised boxes are outlined */
   --k-header-h: 56px;
   /* Room above a heading that a link scrolls to: the sticky header and a gap. 16px in
      erpcraft-scroll.css's shell, where the header is outside the scrolling region. */
   --k-anchor-top: calc(var(--k-header-h) + 16px);
   --k-sidebar-w: 300px;
   --k-gap: 24px;
-  --k-layout-max: 1600px; /* settings: Wide */
+  --k-layout-max: 1376px; /* settings: Width, Wide (the website's 86rem) */
   --k-measure: 50rem; /* the article column */
-  font-size: 16px;
+  --k-root-size: 16px; /* settings: Text size */
+  font-size: calc(var(--k-root-size) * var(--k-body-scale));
 }
 
-html[data-font="plex-serif"] {
-  --k-sans: "IBM Plex Serif", Georgia, "Times New Roman", serif;
+html[data-text-size="small"] {
+  --k-root-size: 14px;
 }
 
-html[data-font="system"] {
-  --k-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+html[data-text-size="large"] {
+  --k-root-size: 18px;
 }
 
-html[data-font="atkinson"] {
-  --k-sans: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-
-html[data-code-font="jetbrains"] {
-  --k-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-}
-
-html[data-code-font="system"] {
-  --k-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-}
-
-html[data-text-size="small"]:root {
-  font-size: 14px;
-}
-
-html[data-text-size="large"]:root {
-  font-size: 18px;
-}
-
-html[data-width="comfortable"] {
-  --k-layout-max: 1200px;
+html[data-width="narrow"] {
+  --k-layout-max: 960px; /* the website's 60rem: a reading column */
   --k-measure: 42rem;
 }
 
@@ -383,11 +62,14 @@ html[data-width="full"] {
 /* Without JavaScript the document scrolls under the sticky header. clip, not hidden: hidden would
    make the page a scroll container and break position: sticky. The scrollbar gutter is kept on
    every page so a page without a scrollbar does not shift. With JavaScript, erpcraft-scroll.css
-   stops the document scrolling and scrolls a region under the header instead. */
+   stops the document scrolling and scrolls a region under the header instead. The page colour
+   (and the Grid background, erpcraft-backdrop.css) is on <html>; <body> is transparent, so the
+   backdrop layers between them show. */
 html {
   overflow-x: clip;
   scrollbar-gutter: stable;
-  background: var(--k-window);
+  background-color: var(--k-window);
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -402,7 +84,7 @@ body {
   font-size: 1rem;
   line-height: 1.6;
   color: var(--k-body);
-  background: var(--k-window);
+  background: transparent;
   text-shadow: none;
 }
 
@@ -411,14 +93,18 @@ body {
   color: var(--k-selection-fg);
 }
 
+/* Headings in the set's display face. Display faces have one weight and no italic: nothing is
+   synthesised. They are not upper-cased as on the website: long titles read better as written.
+   The sizes are divided by the body scale, which the root size already carries. */
 .k-article h1,
 .k-article h2,
 .k-article h3,
 .k-article h4,
 .k-article .title {
-  font-family: var(--k-sans);
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-family: var(--k-display);
+  font-weight: var(--k-display-weight);
+  font-synthesis: none;
+  letter-spacing: 0;
   line-height: 1.2;
   color: var(--k-ink);
   scroll-margin-top: var(--k-anchor-top);
@@ -426,19 +112,22 @@ body {
 
 .k-article h1,
 .k-article .title {
-  font-size: 2.25rem;
-  letter-spacing: -0.03em;
+  font-size: calc(2.25rem * var(--k-display-scale) / var(--k-body-scale));
   margin: 0 0 1rem;
 }
 
 .k-article h2 {
-  font-size: 1.625rem;
+  font-size: calc(1.625rem * var(--k-display-scale) / var(--k-body-scale));
   margin: 2rem 0 0.75rem;
 }
 
 .k-article h3 {
-  font-size: 1.25rem;
+  font-size: calc(1.25rem * var(--k-display-scale) / var(--k-body-scale));
   margin: 1.5rem 0 0.5rem;
+}
+
+.k-article h4 {
+  font-size: calc(1.0625rem * var(--k-display-scale) / var(--k-body-scale));
 }
 
 .k-article p {
@@ -454,11 +143,19 @@ body {
   color: var(--k-link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
+  text-underline-offset: 0.2em;
 }
 
 .k-article a:hover {
   color: var(--k-link-hover);
+  text-decoration-thickness: 2px;
+}
+
+/* Mathematics (MathJax) is drawn in the text colour around it. */
+.k-article mjx-container,
+.k-article .MathJax,
+.k-article .katex {
+  color: inherit;
 }
 
 :focus-visible {
@@ -482,51 +179,41 @@ code.verb {
   font-size: 0.875em;
   background: var(--k-code-bg);
   color: var(--k-code-fg);
-  border-radius: 4px;
+  border-radius: var(--k-ctl-radius);
   padding: 0.1em 0.35em;
   overflow-wrap: anywhere;
 }
 
-/* plasTeX's monospace names (	exttt): long kernel paths may break rather than overflow. */
+/* plasTeX's monospace names (\texttt): long kernel paths may break rather than overflow. */
 .k-article .ttfamily,
 .k-article .texttt {
   overflow-wrap: anywhere;
 }
 
-/* Small uppercase mono labels: table headers, legends, badges. */
+/* Small uppercase captions: table headers, legends, badges (the website's .caption). */
 .k-label,
 .k-article th,
 .erpcraft-settings-form legend {
-  font-family: var(--k-ui-mono);
-  font-weight: 400;
-  letter-spacing: 0.1em;
+  font-family: var(--k-ui);
+  font-weight: 700;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
-/* Buttons: dark (primary) and outlined (secondary). */
+/* Buttons: the accent (primary) and outlined (secondary), bold uppercase in the text face.
+   erpcraft-corners.css draws their outline and fill. */
 .erpcraft-button {
   display: inline-block;
-  font: 400 12px/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  font: 700 12px/1 var(--k-ui);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  padding: 10px 18px;
-  border: 1px solid var(--k-btn-bg);
-  border-radius: var(--k-ctl-radius);
-  background: var(--k-btn-bg);
+  padding: 11px 18px;
   color: var(--k-btn-fg);
-  box-shadow: var(--k-raised);
   cursor: pointer;
 }
 
-.erpcraft-button:active {
-  box-shadow: none;
-  transform: translate(4px, 4px);
-}
-
 .erpcraft-button--secondary {
-  background: transparent;
   color: var(--k-ink);
-  border-color: var(--k-ink);
 }
 
 /* ==== Tables ================================================================================ */
@@ -552,6 +239,17 @@ code.verb {
   background: var(--k-panel);
 }
 
+/* Quarto's Bootstrap tables colour their cells from these: give them the theme's. */
+.erpcraft-table table,
+.erpcraft-table .table {
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--k-body);
+  --bs-table-striped-bg: transparent;
+  --bs-table-hover-bg: var(--k-hover);
+  --bs-table-hover-color: var(--k-body);
+  --bs-table-border-color: var(--k-line);
+}
+
 .erpcraft-table th {
   background: var(--k-band-bg);
   color: var(--k-band-fg);
@@ -566,6 +264,7 @@ code.verb {
   padding: 0.5rem 0.75rem;
   border-top: 1px solid var(--k-line);
   vertical-align: top;
+  color: var(--k-body);
 }
 
 /* Names and paths break only where the report put <wbr> (after "/", "." and "::"). */

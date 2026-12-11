@@ -1,0 +1,220 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * Adapted from the Lipian Labs website (src/styles/themes.css), Copyright (c) 2026 Lipian Labs, MIT
+ * (see NOTICE). Modified by the ERPCraft contributors: the docs site's reading tokens, code
+ * colours and contrast notes derived from each theme's colours, 2026-12-11.
+ *
+ * ERPCraft's docs site: the colour themes. The page wrapper (xtask/src/docs/wrap/) links it after
+ * erpcraft-fonts.css and before erpcraft.css. erpcraft-theme.js puts the chosen theme on <html> as
+ * data-theme before the page paints (Auto becomes dark or light, as the device); with JavaScript
+ * off the page is Dark, the default.
+ *
+ * Each theme is the website's: a background (--bg) and an ink (--fg), and in Mint and Mono a third
+ * colour, the accent (--accent, with --on-accent for text on it). Everything the docs site draws
+ * is a --k-* token made from them: the page and the header are --bg; lines and grids are --fg
+ * mixed into the surface under them; the run facts band, captions and the main button are the
+ * accent. Text tokens are written out as colours, with their contrast noted, so each ratio can be
+ * checked by reading. Every text colour is 4.5:1 or more on what it sits on; decorative lines
+ * (frames, rows, the grid) are not text and are fainter, as on the website.
+ *
+ * Long text needs a calmer surface than two of the website's pages give it, so the article,
+ * the contents menu and settings rows sit on --k-panel, made from the same colours:
+ *   light    the lime page is bright for long reading: the panel is the lime mixed 25% into
+ *            white (#EDFCCC), still the theme's colour, with the dark green ink on it at 15.4:1.
+ *   crimson  cream on crimson is 5.5:1, enough for labels but tiring for pages of text: the
+ *            panel is the crimson mixed 30% into the brand ink #141414 (#481317), cream on it
+ *            13.5:1; the header, the page and the band around it stay crimson.
+ *   dark     the panel is the page itself, but body copy is the lime mixed 45% into Mono's ink
+ *            #F2F2EE (#D8F29B, 15.0:1): full lime over a whole page glares. Headings and links
+ *            keep the full lime (13.8:1).
+ * The selectors are not tied to :root, so a swatch on the settings page can show its own theme.
+ */
+
+/* ---- What every theme derives the same way --------------------------------------------- */
+
+/* A theme without a third colour uses its ink as the accent. */
+:root,
+[data-theme] {
+  --accent: var(--fg);
+  --on-accent: var(--bg);
+  --k-window: var(--bg);
+  --k-panel: var(--bg);
+  --k-ink: var(--fg);
+  --k-body: var(--fg);
+  --k-link: var(--fg);
+  --k-link-hover: var(--k-ink);
+  --k-focus: var(--fg);
+  --k-selection: var(--fg);
+  --k-selection-fg: var(--bg);
+  /* Decorative: frames (the website's --line), rows inside a panel, fills, the page grid. */
+  --k-rule: color-mix(in srgb, var(--fg) 34%, var(--k-panel));
+  --k-line: color-mix(in srgb, var(--fg) 18%, var(--k-panel));
+  --k-faint: color-mix(in srgb, var(--fg) 9%, var(--k-panel));
+  --k-hover: var(--k-faint);
+  --k-grid: color-mix(in srgb, var(--fg) 9%, var(--bg));
+  --k-dots: color-mix(in srgb, var(--fg) 8%, transparent);
+  --k-shadow: transparent;
+  /* The header is the page's own colour with one line under it, as the website's top bar. */
+  --k-header-bg: var(--bg);
+  --k-header-fg: var(--fg);
+  --k-header-line: color-mix(in srgb, var(--fg) 34%, var(--bg));
+  --k-nav-on-bg: var(--fg); /* the current page: the theme inverted, as a checked setting */
+  --k-nav-on-fg: var(--bg);
+  /* The run facts band and the first landing card: the accent; chips on it are the inverse. */
+  --k-accent: var(--accent);
+  --k-accent-fg: var(--on-accent);
+  --k-chip-bg: var(--on-accent);
+  --k-chip-fg: var(--accent);
+  /* Table and theorem headings: a faint fill with the ink on it (10.7:1 or more, every theme). */
+  --k-band-bg: var(--k-faint);
+  --k-band-fg: var(--k-ink);
+  --k-band-rule: var(--k-ink);
+  --k-side-bar: var(--fg);
+  --k-side-on-bg: var(--k-faint);
+  --k-side-on-fg: var(--k-ink);
+  --k-code-bg: var(--k-faint); /* inline code */
+  --k-code-fg: var(--k-ink);
+  --k-btn-bg: var(--accent); /* the main button, as the website's */
+  --k-btn-fg: var(--on-accent);
+  --k-glass: var(--k-panel);
+  /* The Shimmer backdrop (erpcraft-backdrop.js): squares of the ink, at most this strong. */
+  --k-tile: var(--fg);
+  --k-tile-peak: 0.16;
+  /* Code: plain text and operators in the body colour, keywords and functions in the ink. */
+  --k-tok-text: var(--k-body);
+  --k-tok-op: var(--k-body);
+  --k-tok-kw: var(--k-ink);
+  --k-tok-fu: var(--k-ink);
+  --k-tok-st: var(--k-code-second);
+  --k-tok-dv: var(--k-code-second);
+  --k-tok-va: var(--k-code-second);
+}
+
+/* ---- The themes --------------------------------------------------------------------------- */
+/* Per theme: the website's colours, then what is written out. Ratios are against --k-panel
+   unless named; code tokens against --k-block-bg and, after the slash, the pointer's patch
+   --k-glow (erpcraft-code.css). The scrollbar thumb is against the page and the strongest
+   Shimmer square (3:1 is the bar for a control; every theme clears 4.2:1).
+   Dark's block also matches :root, whatever data-theme says, so every property it sets must be
+   set by every other theme too; what only Dark changes goes in the rule after it. */
+
+:root,
+[data-theme="dark"] {
+  --bg: #141414;
+  --fg: #b8f135; /* on the page and panel: 13.8:1 */
+  --k-muted: #84aa2a; /* 6.8:1 */
+  --k-block-bg: #1c1f16;
+  --k-glow: #2c3419;
+  --k-tok-co: #96c32e; /* 8.1 / 6.3 */
+  --k-code-second: #f4f1de; /* strings, numbers, variables: Paper's ground, 14.7 / 11.5 */
+  --k-scroll-thumb: #8ab32c; /* 7.5:1 on the page, 5.1:1 on the strongest square */
+  --k-scroll-thumb-hover: #b8f135;
+  --k-graph-bg: #f4f1de;
+  color-scheme: dark;
+}
+
+:root:not([data-theme]),
+[data-theme="dark"] {
+  --k-body: #d8f29b; /* see the note at the top: 15.0:1 */
+}
+
+[data-theme="light"] {
+  --bg: #b8f135;
+  --fg: #16210a; /* on the page: 12.5:1 */
+  --k-panel: #edfccc; /* see the note above; the ink on it: 15.4:1 */
+  --k-muted: #5b6748; /* 5.6:1 */
+  --k-block-bg: #e2f1c2;
+  --k-glow: #cedcb0;
+  --k-tok-co: #434f32; /* 7.3 / 6.0 */
+  --k-code-second: #8e1719; /* Crimson darkened into the ink: 7.7 / 6.3 */
+  --k-scroll-thumb: #435b16; /* 5.7:1 on the page, 4.2:1 on the strongest square */
+  --k-scroll-thumb-hover: #16210a;
+  --k-graph-bg: #edfccc;
+  color-scheme: light;
+}
+
+[data-theme="paper"] {
+  --bg: #f4f1de;
+  --fg: #141414; /* 16.2:1 */
+  --k-muted: #5c5b55; /* 6.0:1 */
+  --k-block-bg: #e9e6d4;
+  --k-glow: #d4d1c1;
+  --k-tok-co: #43423e; /* 8.0 / 6.6 */
+  --k-code-second: #8e1719; /* 7.3 / 6.0 */
+  --k-scroll-thumb: #53524d; /* 6.9:1 on the page, 4.9:1 on the strongest square */
+  --k-scroll-thumb-hover: #141414;
+  --k-graph-bg: #f4f1de;
+  color-scheme: light;
+}
+
+[data-theme="crimson"] {
+  --bg: #c1121f;
+  --fg: #fdf0d5; /* on the page and the header: 5.5:1 */
+  --k-panel: #481317; /* see the note above; cream on it: 13.5:1 */
+  --k-muted: #c3a998; /* 6.8:1 */
+  --k-block-bg: #511e20;
+  --k-glow: #623332;
+  --k-tok-co: #d7c2ad; /* 7.8 / 6.0 */
+  --k-code-second: #b8f135; /* the brand lime: 10.1 / 7.7 */
+  --k-scroll-thumb: #fdf0d5; /* 5.5:1 on the page, 4.5:1 on the strongest square */
+  --k-scroll-thumb-hover: #ffffff;
+  --k-graph-bg: #fdf0d5;
+  color-scheme: dark;
+}
+
+[data-theme="mint"] {
+  --bg: #dfe9e2;
+  --fg: #17211d; /* 13.3:1 */
+  --accent: #c8321a; /* white on it: 5.3:1 */
+  --on-accent: #ffffff;
+  --k-muted: #57615c; /* 5.2:1 */
+  /* The accent is 4.3:1 on the page, short of 4.5 for text: links are it mixed 20% into the ink. */
+  --k-link: #a52f1b; /* 5.6:1 */
+  --k-block-bg: #d5dfd8;
+  --k-glow: #c2ccc5;
+  --k-tok-co: #414b46; /* 6.6 / 5.5 */
+  --k-code-second: #932d1b; /* the accent mixed 30% into the ink: 5.8 / 4.8 */
+  --k-scroll-thumb: #4f5954; /* 5.8:1 on the page, 4.3:1 on the strongest square */
+  --k-scroll-thumb-hover: #17211d;
+  --k-graph-bg: #dfe9e2;
+  color-scheme: light;
+}
+
+[data-theme="mono"] {
+  --bg: #0c0c0c;
+  --fg: #f2f2ee; /* 17.4:1 */
+  --accent: #b8f135; /* #0c0c0c on it: 14.6:1 */
+  --on-accent: #0c0c0c;
+  --k-muted: #a8a8a6; /* 8.2:1 */
+  --k-link: #b8f135; /* 14.6:1 */
+  --k-block-bg: #181817;
+  --k-glow: #2e2e2c;
+  --k-tok-co: #c2c2bf; /* 10.0 / 7.6 */
+  --k-code-second: #b8f135; /* 13.3 / 10.2 */
+  --k-scroll-thumb: #b2b2af; /* 9.2:1 on the page, 6.1:1 on the strongest square */
+  --k-scroll-thumb-hover: #f2f2ee;
+  --k-graph-bg: #f2f2ee;
+  color-scheme: dark;
+}
+
+/* ---- Paper for print, whatever the theme on screen ------------------------------------------ */
+
+@media print {
+  :root:not([data-theme]),
+  :root[data-theme] {
+    --bg: #ffffff;
+    --fg: #141414;
+    --accent: #141414;
+    --on-accent: #ffffff;
+    --k-panel: #ffffff;
+    --k-body: #141414;
+    --k-muted: #5c5b55;
+    --k-link: #141414;
+    --k-block-bg: #ffffff;
+    --k-glow: #ffffff;
+    --k-tok-co: #43423e;
+    --k-code-second: #8e1719;
+    --k-graph-bg: #ffffff;
+    color-scheme: light;
+  }
+}

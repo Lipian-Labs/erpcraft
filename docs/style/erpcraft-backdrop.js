@@ -1,31 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// ERPCraft's docs site: the page backdrop, a field of small squares in shades of the page colour,
-// a few of which slowly brighten and dim at random so the field twinkles. Loaded with `defer` on
-// every page; erpcraft-backdrop.css places the canvas behind the page.
+// ERPCraft's docs site: the Shimmer background, a field of small squares in faint shades of the
+// theme's ink, a few of which slowly brighten and dim at random so the field twinkles. Loaded with
+// `defer` on every page; erpcraft-backdrop.css places the canvas behind the page.
 //
 // It is decoration: one <canvas aria-hidden="true">, no node per square, and nothing waits for
-// it. The setting "Background squares" (erpcraft-theme.js) is data-backdrop on <html>: "on" makes
-// the canvas, "off" removes it and stops the timer. With reduced motion the squares stay and the
-// twinkling stops, followed while the page is open. With JavaScript off there is no backdrop.
+// it. The setting "Background" (erpcraft-theme.js) is data-backdrop on <html>: "shimmer" makes
+// the canvas; "grid" (CSS only) and "off" remove it and stop the timer. With reduced motion the
+// squares stay and the twinkling stops, followed while the page is open. With JavaScript off there
+// is no canvas.
 //
 // The squares are drawn once, then a slow timer (not every frame) redraws only the few that are
 // changing, and not at all while the tab is hidden. The canvas is transparent between and under
-// the squares: each is the theme's --k-tile (erpcraft.css) at a strength from 0 to 1, over the
-// page colour on <html>.
+// the squares: each is the theme's --k-tile (its ink, erpcraft-themes.css) at a strength from 0 to
+// --k-tile-peak, over the page colour on <html>.
 (function () {
   "use strict";
 
   var ATTR = "data-backdrop";
+  var WANTED = "shimmer";
   var THEME_ATTR = "data-theme";
   var TILE_VAR = "--k-tile";
+  var PEAK_VAR = "--k-tile-peak";
+  var PEAK_FALLBACK = 0.16; // without erpcraft-themes.css's value
   var REDUCED = "(prefers-reduced-motion: reduce)";
   var FORCED_COLORS = "(forced-colors: active)";
 
   var TILE_PX = 7; // a square's side
   var PITCH_PX = 8; // a square and its 1px gap: the grid of the code blocks' matrix
   var SHADES = 4; // how many resting shades the field has
-  var SHADE_MIN = 0.1; // the faintest resting square, as a share of --k-tile
-  var SHADE_MAX = 0.4; // the strongest resting square; a twinkle peaks at 1
+  var SHADE_MIN = 0.1; // the faintest resting square, as a share of the peak
+  var SHADE_MAX = 0.4; // the strongest resting square; a twinkle reaches the peak
   var TICK_MS = 100; // the timer: ten redraws of the changing squares a second
   var TWINKLE_MS = 1600; // one square brightening and dimming back
   var STARTS_PER_TILE = 0.002; // share of the squares that start to twinkle at each tick
@@ -38,6 +42,7 @@
   var canvas = null;
   var context = null;
   var grid = null; // { cols, rows, tile, pitch } in device pixels
+  var peak = PEAK_FALLBACK; // the theme's --k-tile-peak: the strongest a square gets
   var twinkles = []; // { col, row, start }
   var owed = 0; // twinkles due but not yet started: the share is under one a tick on a phone
   var timer = null;
@@ -46,7 +51,7 @@
 
   function isWanted() {
     var isPlain = Boolean(forcedColors && forcedColors.matches);
-    return root.getAttribute(ATTR) === "on" && !isPlain;
+    return root.getAttribute(ATTR) === WANTED && !isPlain;
   }
 
   function look() {
@@ -72,7 +77,7 @@
     var x = col * grid.pitch;
     var y = row * grid.pitch;
     context.clearRect(x, y, grid.tile, grid.tile);
-    context.globalAlpha = shade;
+    context.globalAlpha = shade * peak;
     context.fillRect(x, y, grid.tile, grid.tile);
   }
 
@@ -92,14 +97,22 @@
     };
   }
 
+  // The theme's strongest square, a number from 0 to 1.
+  function readPeak(style) {
+    var value = parseFloat(style.getPropertyValue(PEAK_VAR));
+    return value >= 0 && value <= 1 ? value : PEAK_FALLBACK;
+  }
+
   // The whole field at rest, in this theme's colour. Setting the canvas size (measure) has
   // already cleared it and reset the context.
   function drawField() {
     measure();
     twinkles = [];
     owed = 0;
-    var colour = window.getComputedStyle(root).getPropertyValue(TILE_VAR).trim();
-    // Without erpcraft.css there is no colour: clear squares then, not the canvas's own black.
+    var style = window.getComputedStyle(root);
+    var colour = style.getPropertyValue(TILE_VAR).trim();
+    peak = readPeak(style);
+    // Without erpcraft-themes.css there is no colour: clear squares then, not the canvas's black.
     context.fillStyle = colour || "transparent";
     for (var row = 0; row < grid.rows; row += 1) {
       for (var col = 0; col < grid.cols; col += 1) {

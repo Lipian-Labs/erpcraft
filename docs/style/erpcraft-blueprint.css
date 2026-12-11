@@ -82,39 +82,48 @@
   overflow-y: hidden;
 }
 
-/* ---- Theorems and definitions: panels with a heading band --------------------------------- */
+/* ---- Theorems and definitions: frames with a caption heading ------------------------------- */
 
+/* erpcraft-corners.css draws the outline and the fill, with the small cut. */
 .k-article div[class$="_thmwrapper"] {
+  --rim-colour: var(--k-rule);
+  --fill: var(--k-panel);
   margin: 1.25rem 0;
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  overflow: hidden;
-  background: var(--k-panel);
 }
 
+/* The heading is a caption row, as the website's: the kind ("Theorem", "Definition") in an accent
+   block, then its number, title and status marks (leanblueprint's ✓ and links) in the ink. */
 .k-article div[class$="_thmheading"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 0.4rem;
-  padding: 0.45rem 0.85rem;
-  background: var(--k-band-bg);
+  gap: 0.25rem 0.5rem;
+  padding: 0.6rem 0.85rem 0.5rem;
+  background: transparent;
   color: var(--k-band-fg);
-  border-bottom: 2px solid var(--k-band-rule);
-  font-family: var(--k-ui-mono);
+  border-bottom: 1px solid var(--k-line);
+  font-family: var(--k-ui);
   font-size: 0.75rem;
-  font-weight: 400;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
 .k-article div[class$="_thmheading"] span {
-  font-weight: 400;
+  font-weight: 700;
+}
+
+.k-article span[class$="_thmcaption"] {
+  padding: 0.15rem 0.5rem;
+  background: var(--k-accent);
+  color: var(--k-accent-fg);
 }
 
 .k-article div[class$="_thmheading"] a,
 .k-article div[class$="_thmheading"] a:visited,
-.k-article div[class$="_thmheading"] .icon {
+.k-article div[class$="_thmheading"] .icon,
+.k-article div[class$="_thmheading"] .thm_header_extras,
+.k-article div[class$="_thmheading"] .thm_header_hidden_extras {
   color: var(--k-band-fg);
   text-decoration: none;
 }
@@ -130,9 +139,10 @@
 }
 
 .k-article div[class$="proof_heading"] {
-  font-family: var(--k-ui-mono);
+  font-family: var(--k-ui);
   font-size: 0.75rem;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--k-muted);
 }
@@ -143,18 +153,29 @@
   border-left: 1px solid var(--k-line);
 }
 
+/* The theorem a link went to: its outline is the ink, and a ring around it fades. */
 @keyframes erpcraft-target {
   from {
-    background-color: var(--k-selection);
+    outline-color: var(--k-focus);
   }
   to {
-    background-color: var(--k-panel);
+    outline-color: transparent;
   }
 }
 
 .k-article div[class$="_thmwrapper"]:target,
 .k-article div.hilite {
-  animation: erpcraft-target 1s ease;
+  --rim-colour: var(--k-ink);
+  outline: 2px solid transparent;
+  outline-offset: 3px;
+  animation: erpcraft-target 1.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-article div[class$="_thmwrapper"]:target,
+  .k-article div.hilite {
+    animation: none;
+  }
 }
 
 /* plasTeX's pop-ups (Lean declarations, graph node details). */
@@ -168,9 +189,14 @@ div.modal-content,
 div.dep-modal-content {
   border: 1px solid var(--k-rule);
   border-radius: var(--k-radius);
-  box-shadow: var(--k-raised);
+  box-shadow: none;
   background: var(--k-panel);
   color: var(--k-body);
+}
+
+div.modal-content a,
+div.dep-modal-content a {
+  color: var(--k-link);
 }
 
 .tabular {
@@ -189,8 +215,8 @@ div.dep-modal-content {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  font: 400 0.75rem/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  font: 700 0.75rem/1 var(--k-ui);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--k-ink);
 }
@@ -209,18 +235,20 @@ div.dep-modal-content {
   color: var(--k-body);
   border: 1px solid var(--k-rule);
   border-radius: var(--k-radius);
-  box-shadow: var(--k-raised);
   z-index: 5;
 }
 
-/* The graph library draws black edges and labels on light fills, so the graph sits on a white
-   card with a faint halftone in every theme. */
+/* The graph library draws black edges and labels, and the node colours (docs/blueprint/src/macros/
+   web.tex) are made for a light ground, so the graph sits on a light card in every theme: the
+   theme's own light colour (--k-graph-bg, erpcraft-themes.css: Paper's ground in Dark, the cream
+   in Crimson, the ink in Mono, the reading surface in the light themes), with a faint halftone of
+   the brand ink. Its frame, legend and page follow the theme. */
 .k-article div#graph {
   width: 100%;
   height: calc(100vh - var(--k-header-h) - 12rem);
   min-height: 24rem;
-  background-color: #ffffff;
-  background-image: radial-gradient(rgba(32, 32, 32, 0.08) 1px, transparent 1.5px);
+  background-color: var(--k-graph-bg);
+  background-image: radial-gradient(rgba(20, 20, 20, 0.08) 1px, transparent 1.5px);
   background-size: 8px 8px;
   border: 1px solid var(--k-rule);
   border-radius: var(--k-radius);
@@ -231,5 +259,5 @@ div.dep-modal-content {
 }
 
 .k-article div#graph svg text {
-  font-family: var(--k-sans);
+  font-family: var(--k-ui);
 }

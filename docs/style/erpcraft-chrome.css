@@ -1,18 +1,20 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
  * ERPCraft's site chrome: the header, the contents menu, the article column and the run facts
- * band that the page wrapper (xtask/src/docs/wrap/) puts on every page. Load after erpcraft.css (themes) and
- * before the page's layout file. Every size here is in px, the fonts are IBM Plex whatever the
- * font settings, and every property the generators' own styles might set (margins, padding,
- * fonts, line heights, list styles) is set explicitly, so the chrome is pixel-identical on
- * plasTeX and Quarto pages.
+ * band that the page wrapper (xtask/src/docs/wrap/) puts on every page. Load after erpcraft.css and
+ * before erpcraft-corners.css, which draws the outlines and fills of the article, the buttons,
+ * the current link and the chips from the --cut-size, --rim-colour and --fill set here. Every size
+ * here is in px, the fonts are the font set's whatever the Text font setting, and every property
+ * the generators' own styles might set (margins, padding, fonts, line heights, list styles) is set
+ * explicitly, so the chrome is pixel-identical on plasTeX and Quarto pages.
  *
- * The header is a full-width colour band: the Contents button at the left edge, the wordmark,
- * the site links in uppercase mono, and Settings at the far right. It fits on one row from
- * 600px (short link labels below 1000px) and takes two rows below that, so nothing scrolls
- * sideways. The contents menu starts closed (Settings: "Contents open by default") and opens
- * over the page at a fixed position, translucent with a blur: opening it never moves the
- * article. Without JavaScript it sits in the page above the article instead.
+ * The header is the website's top bar: the page's colour with one line under it, the Contents
+ * button at the left edge, the wordmark and the site links in the set's display face, and
+ * Settings at the far right. It fits on one row from 600px (short link labels below 1000px) and
+ * takes two rows below that, so nothing scrolls sideways. The contents menu starts closed
+ * (Settings: "Contents open by default") and opens over the page at a fixed position, a solid
+ * panel: opening it never moves the article. Without JavaScript it sits in the page above the
+ * article instead.
  */
 
 /* ---- Header ------------------------------------------------------------------------------ */
@@ -34,7 +36,7 @@
   color: var(--k-header-fg);
   border: 0;
   border-bottom: 1px solid var(--k-header-line);
-  font: 400 14px/1 var(--k-ui-sans);
+  font: 400 14px/1 var(--k-ui);
   text-shadow: none;
   box-shadow: none;
 }
@@ -42,9 +44,9 @@
 .k-header a,
 .k-header button {
   margin: 0;
-  font-family: var(--k-ui-mono);
+  font-family: var(--k-ui);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 700;
   line-height: 1;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -57,8 +59,11 @@
   outline-offset: 2px;
 }
 
-/* The Contents button: three bars, and its label on wide screens. */
+/* The Contents button: three bars, and its label on wide screens. An outlined button, as the
+   website's Settings button; filled while hovered or open. */
 .k-contents-button {
+  --rim-colour: var(--k-header-fg);
+  --fill: var(--k-header-bg);
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -66,17 +71,14 @@
   height: 34px;
   min-width: 36px;
   padding: 0 11px;
-  border: 1px solid var(--k-header-fg);
-  border-radius: var(--k-ctl-radius);
-  background: transparent;
   color: var(--k-header-fg);
   cursor: pointer;
 }
 
 .k-contents-button:hover,
 .k-contents-button[aria-expanded="true"] {
-  background: var(--k-nav-on-bg);
-  border-color: var(--k-nav-on-bg);
+  --rim-colour: var(--k-nav-on-bg);
+  --fill: var(--k-nav-on-bg);
   color: var(--k-nav-on-fg);
 }
 
@@ -89,15 +91,17 @@
   box-shadow: 0 -5px 0 currentColor, 0 5px 0 currentColor;
 }
 
+/* The name in the set's display face, as the website's bar. Its width follows the face (they
+   differ by half), so the links may move a little when the font file arrives. */
 .k-header .k-wordmark,
 .k-header .k-wordmark:visited {
   flex: none;
-  width: 76px; /* fixed, so the links do not shift while the web font loads */
   white-space: nowrap;
-  font-family: var(--k-ui-sans);
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
+  font-family: var(--k-display);
+  font-size: calc(20px * var(--k-display-scale));
+  font-weight: var(--k-display-weight);
+  font-synthesis: none;
+  letter-spacing: 0.04em;
   text-transform: none;
   color: var(--k-header-fg);
 }
@@ -127,9 +131,13 @@
 .k-nav a:visited {
   display: block;
   padding: 10px 12px;
-  border-radius: var(--k-ctl-radius);
   color: var(--k-header-fg);
   white-space: nowrap;
+  font-family: var(--k-display);
+  font-size: calc(13px * var(--k-display-scale));
+  font-weight: var(--k-display-weight);
+  font-synthesis: none;
+  letter-spacing: 0.08em;
 }
 
 .k-nav a:hover {
@@ -138,10 +146,11 @@
   text-underline-offset: 4px;
 }
 
-/* The page you are on. */
+/* The page you are on: the theme inverted, as a checked setting. */
 .k-nav a[aria-current="page"],
 .k-nav a[aria-current="page"]:hover {
-  background: var(--k-nav-on-bg);
+  --rim-colour: var(--k-nav-on-bg);
+  --fill: var(--k-nav-on-bg);
   color: var(--k-nav-on-fg);
   text-decoration: none;
 }
@@ -150,23 +159,23 @@
   display: none;
 }
 
-/* Settings: the one action, at the far right. */
+/* Settings: the one action, at the far right; the website's outlined button. */
 .k-header .k-action,
 .k-header .k-action:visited {
+  --rim-colour: var(--k-header-fg);
+  --fill: var(--k-header-bg);
   flex: none;
   margin-left: auto;
   padding: 10px 14px;
-  border-radius: var(--k-ctl-radius);
-  background: var(--k-action-bg);
-  color: var(--k-action-fg);
+  color: var(--k-header-fg);
   white-space: nowrap;
 }
 
 .k-header .k-action:hover,
 .k-header .k-action[aria-current="page"] {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 4px;
+  --rim-colour: var(--k-nav-on-bg);
+  --fill: var(--k-nav-on-bg);
+  color: var(--k-nav-on-fg);
 }
 
 .k-skip {
@@ -177,8 +186,9 @@
   padding: 8px 12px;
   background: var(--k-btn-bg);
   color: var(--k-btn-fg);
-  border-radius: var(--k-ctl-radius);
-  font: 400 12px/1 var(--k-ui-mono);
+  font: 700 12px/1 var(--k-ui);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .k-skip:focus {
@@ -199,14 +209,14 @@
   outline: none;
 }
 
-/* The article: one ruled panel; headings, prose, tables and code share its left edge. */
+/* The article: one frame on the reading surface; headings, prose, tables and code share its left
+   edge. erpcraft-corners.css draws its outline, corner marks and fill. */
 .k-article {
+  --rim-colour: var(--k-rule);
+  --fill: var(--k-panel);
   max-width: calc(var(--k-measure) + 64px);
   margin: 0 auto;
   padding: 32px;
-  background: var(--k-panel);
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
   color: var(--k-body);
 }
 
@@ -224,28 +234,18 @@ html[data-width="full"] .k-article {
   bottom: 12px;
   z-index: 1030;
   width: var(--k-sidebar-w);
-  max-width: calc(100vw - 28px); /* 12px each side and the 4px shadow */
+  max-width: calc(100vw - 28px); /* 12px each side, and 4px to spare */
   height: auto;
   float: none;
   overflow-y: auto;
   margin: 0;
   padding: 10px 0 12px;
-  background: var(--k-panel);
+  /* The cut's diagonals (erpcraft-corners.css), then the panel. Solid, as the website's settings
+     panel: text on it is the article's text on the article's surface. */
+  background: var(--k-cut-lines), var(--k-panel);
   border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  box-shadow: var(--k-raised);
-  font: 400 14px/1.35 var(--k-ui-sans);
+  font: 400 14px/1.35 var(--k-ui);
   color: var(--k-body);
-}
-
-/* Translucent with a blur where supported (text on it keeps 4.5:1, see erpcraft.css), solid
-   otherwise. */
-@supports ((backdrop-filter: blur(10px)) or (-webkit-backdrop-filter: blur(10px))) {
-  .k-sidebar {
-    background: var(--k-glass);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-  }
 }
 
 html.k-js:not([data-contents="open"]) .k-sidebar {
@@ -265,27 +265,27 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
 .k-sidebar-title {
   margin: 0;
   padding: 0;
-  font: 400 11px/1.4 var(--k-ui-mono);
-  letter-spacing: 0.12em;
+  font: 700 11px/1.4 var(--k-ui);
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--k-muted);
 }
 
 .k-sidebar-close {
+  --rim-colour: var(--k-rule);
+  --fill: transparent;
   margin: 0;
   padding: 6px 10px;
-  font: 400 11px/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  font: 700 11px/1 var(--k-ui);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--k-ink);
-  background: transparent;
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-ctl-radius);
   cursor: pointer;
 }
 
 .k-sidebar-close:hover {
-  background: var(--k-hover);
+  --rim-colour: var(--k-ink);
+  --fill: var(--k-hover);
 }
 
 .k-sidebar ul {
@@ -308,7 +308,7 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
   border-left: 3px solid transparent;
   color: var(--k-body);
   text-decoration: none;
-  font-family: var(--k-ui-sans);
+  font-family: var(--k-ui);
   font-size: 14px;
   line-height: 1.35;
 }
@@ -325,7 +325,7 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
 }
 
 .k-toc-num {
-  font-family: var(--k-ui-mono);
+  font-family: var(--k-ui);
   font-size: 12px;
   color: var(--k-muted);
 }
@@ -339,12 +339,14 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
   color: var(--k-side-on-fg);
 }
 
+/* On the faint fill the muted grey can fall under 4.5:1 (Mint): numbers take the ink there. */
+.k-sidebar a:hover .k-toc-num,
 .k-sidebar a[aria-current="page"] .k-toc-num,
 .k-sidebar a.is-active .k-toc-num {
   color: var(--k-side-on-fg);
 }
 
-/* ---- Run facts: a full-width accent band of dark chips (landing page and report) ---------- */
+/* ---- Run facts: a full-width accent band of chips in the inverse (landing page and report) - */
 
 .k-ticker {
   margin: 0;
@@ -363,14 +365,14 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
   max-width: var(--k-layout-max);
   margin: 0 auto;
   padding: 0 16px;
-  font: 400 12px/1 var(--k-ui-mono);
+  font: 400 12px/1 var(--k-ui);
 }
 
 .k-ticker .k-ticker-title,
 .k-ticker .k-ticker-title:visited {
   color: var(--k-accent-fg);
-  font: 400 12px/1 var(--k-ui-mono);
-  letter-spacing: 0.12em;
+  font: 700 12px/1 var(--k-ui);
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -391,12 +393,12 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
 }
 
 .k-chip {
+  --rim-colour: var(--k-chip-bg);
+  --fill: var(--k-chip-bg);
   margin: 0;
   padding: 7px 10px;
-  border-radius: var(--k-ctl-radius);
-  background: var(--k-chip-bg);
   color: var(--k-chip-fg);
-  font: 400 11px/1 var(--k-ui-mono);
+  font: 700 11px/1 var(--k-ui);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -422,8 +424,12 @@ html.k-js:not([data-contents="open"]) .k-sidebar {
   }
 
   .k-header .k-wordmark {
-    width: 70px;
-    font-size: 18px;
+    font-size: calc(18px * var(--k-display-scale));
+  }
+
+  .k-nav a,
+  .k-nav a:visited {
+    font-size: calc(12px * var(--k-display-scale));
   }
 
   .k-contents-label,
@@ -517,7 +523,6 @@ html:not(.k-js) .k-sidebar {
   max-width: calc(var(--k-measure) + 64px);
   max-height: none;
   margin: 0 auto var(--k-gap);
-  box-shadow: none;
 }
 
 html:not(.k-js) .k-sidebar-close {

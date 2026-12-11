@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
  * ERPCraft's docs site: where the page scrolls, and what every scrollbar looks like. Load after
- * erpcraft.css (themes), erpcraft-code.css and erpcraft-chrome.css (the header and the layout).
+ * erpcraft-themes.css (the thumb colours), erpcraft-code.css and erpcraft-chrome.css (the header
+ * and the layout).
  *
  * With JavaScript (html.k-js, set by erpcraft-theme.js before the page paints) and on a screen,
  * the page is a shell as tall as the window: the header on top at its own height, and under it
@@ -13,26 +14,25 @@
  * Without JavaScript, and in print, none of the shell applies: the document itself scrolls under
  * the sticky header as plain pages do, and prints whole. The shell needs the script because a
  * region that scrolls instead of the document has to be handed the scrolling keys and has to
- * remember its own position for Back and Forward (see "The scroll region" in erpcraft-theme.js).
+ * remember its own position for Back and Forward (see "The scroll region" in erpcraft-page.js).
  */
 
-/* ---- Scrollbars: slim, in the theme's colours, the same in every scroll area ---------------- */
+/* ---- Scrollbars: slim and square, in the theme's colours, the same in every scroll area ----- */
 
-/* The thumb is at least 3:1 on what is under it in every theme: --k-muted is 6.8:1 on the Light
-   and High-vis page, 7.5:1 on their panels, and 7.6:1 or more on the Dark page and panels.
-   Hovered or dragged it is --k-ink (14:1 or more) and, dragged, as wide as the track. Code
-   blocks set their own two colours from the code palette (erpcraft-code.css). */
+/* The thumb is --k-scroll-thumb, the ink at reduced strength as on the website, and
+   --k-scroll-thumb-hover while hovered or dragged (dragged it is also as wide as the track); both
+   are set per theme in erpcraft-themes.css, which notes their contrast: 4.2:1 or more on the page
+   and its strongest Shimmer square, more on the panels. Code blocks set their own two colours
+   from the code palette (erpcraft-code.css). */
 :root {
   --k-scroll-size: 8px; /* the track: upright bars' width, flat bars' height */
-  --k-scroll-thumb: var(--k-muted);
-  --k-scroll-thumb-hover: var(--k-ink);
 }
 
 /* Windows' high contrast mode keeps its own scrollbars: everything here is for other screens. */
 @media (forced-colors: none) {
   /* WebKit and Blink draw the bar from these pseudo-elements, for every scroll area on the page
      (the region, the document without JavaScript, the contents menu, code, tables, formulas):
-     a transparent track and corner, no arrow buttons, a thumb with the buttons' 4px radius. They
+     a transparent track and corner, no arrow buttons, a square thumb, as the website's. They
      are used only while scrollbar-width and scrollbar-color stay unset on the element, so those
      two are set nowhere but in the @supports block below. */
   ::-webkit-scrollbar {
@@ -57,7 +57,7 @@
   /* A 1px clear edge all round, so the thumb never touches the box's border. */
   ::-webkit-scrollbar-thumb {
     border: 1px solid transparent;
-    border-radius: var(--k-ctl-radius);
+    border-radius: 0;
     background-color: var(--k-scroll-thumb);
     background-clip: padding-box;
   }
@@ -84,7 +84,7 @@
   }
 
   /* Browsers without those pseudo-elements (Firefox): the standard properties. They give the
-     colours and a thin bar, not the radius or the hover colour. */
+     colours and a thin bar, not the hover colour. */
   @supports not selector(::-webkit-scrollbar) {
     html,
     .k-scroll,

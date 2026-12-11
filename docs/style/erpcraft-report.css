@@ -32,15 +32,23 @@
 }
 
 .k-article .quarto-title-meta-heading {
-  font-family: var(--k-ui-mono);
+  font-family: var(--k-ui);
   font-size: 0.6875rem;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--k-muted);
 }
 
 .k-article .quarto-title-meta-contents {
   color: var(--k-body);
+}
+
+/* Text Quarto marks as secondary: Bootstrap colours .text-muted with !important, so this must too. */
+.k-article .text-muted,
+.k-article .figure-caption,
+.k-article figcaption {
+  color: var(--k-muted) !important;
 }
 
 /* Quarto's anchor links on headings. */
