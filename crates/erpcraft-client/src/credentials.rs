@@ -3,8 +3,13 @@
 //! kinds travel as `Authorization: Bearer …`, with the tenant's name beside them. Every `Debug`
 //! here shows which kind it holds and the tenant, never a secret.
 //!
-//! [`Store`] keeps them with a generation, bumped by every change, so a refresh that started
-//! for one session installs its reply only if nothing changed the credentials meanwhile.
+//! [`Store`] keeps them with two counters. The generation changes with every change, a refresh's
+//! rotation included, so a refresh installs its reply only if nothing changed the credentials
+//! meanwhile. The lineage changes only when sign-in, sign-out or an API key replaces them, and a
+//! rotation keeps it, so a refresh that waited its turn can tell a rotation of its own session
+//! (whose pair it may use) from a different session (which it must not hand out as its own). A
+//! session whose refresh token may have been spent by a refresh whose answer was lost is marked,
+//! so no later refresh presents it again.
 
 use std::fmt;
 
@@ -69,6 +74,8 @@ impl Credentials {
 pub(crate) struct RefreshTicket {
     /// The generation the credentials had.
     pub(crate) generation: u64,
+    /// The lineage of the session.
+    pub(crate) lineage: u64,
     /// The session's tenant.
     pub(crate) tenant: String,
     /// The refresh token to exchange.
@@ -80,17 +87,21 @@ pub(crate) struct RefreshTicket {
 pub(crate) enum AfterWait {
     /// Nothing changed: exchange the ticket's refresh token.
     Proceed,
-    /// Another refresh or a sign-in installed this session meanwhile: use it.
+    /// Another refresh rotated this same session meanwhile: use its pair.
     Current(SessionResponse),
-    /// The session is gone (signed out, or replaced by an API key).
+    /// The session is gone: signed out, replaced by an API key, or by another sign-in.
     Changed,
+    /// The session's refresh token may have been spent by a refresh whose answer was lost.
+    Spent,
 }
 
-/// The credentials and their generation.
+/// The credentials, their generation and lineage, and whether the refresh token is spent.
 #[derive(Debug, Default)]
 pub(crate) struct Store {
     credentials: Credentials,
     generation: u64,
+    lineage: u64,
+    spent: bool,
 }
 
 impl Store {
@@ -105,17 +116,24 @@ impl Store {
         self.generation
     }
 
-    /// Replaces the credentials (sign-in, an API key, sign-out), starting a new generation.
+    /// Replaces the credentials (sign-in, an API key, sign-out): a new generation and lineage.
     pub(crate) fn set(&mut self, credentials: Credentials) {
-        self.credentials = credentials;
-        self.generation = self.generation.wrapping_add(1);
+        self.rotate(credentials);
+        self.lineage = self.lineage.wrapping_add(1);
     }
 
-    /// Takes the credentials out, leaving none, starting a new generation.
+    /// Takes the credentials out, leaving none: a new generation and lineage.
     pub(crate) fn take(&mut self) -> Credentials {
         let taken = std::mem::take(&mut self.credentials);
-        self.generation = self.generation.wrapping_add(1);
+        self.set(Credentials::None);
         taken
+    }
+
+    /// Installs `credentials` in the same lineage (a refresh's rotation): a new generation.
+    fn rotate(&mut self, credentials: Credentials) {
+        self.credentials = credentials;
+        self.generation = self.generation.wrapping_add(1);
+        self.spent = false;
     }
 
     /// What a refresh of the current session needs; `None` without a session.
@@ -123,6 +141,7 @@ impl Store {
         match &self.credentials {
             Credentials::Session { tenant, session } => Some(RefreshTicket {
                 generation: self.generation,
+                lineage: self.lineage,
                 tenant: tenant.clone(),
                 refresh_token: session.refresh_token.clone(),
             }),
@@ -131,9 +150,15 @@ impl Store {
     }
 
     /// What a refresh holding `ticket` does once its turn comes (refreshes run one at a time):
-    /// go on if nothing changed while it waited; else use the session another refresh (or a
-    /// sign-in) installed, rather than send a refresh token that was already spent.
+    /// go on if nothing changed while it waited and the token is not spent; use the pair of a
+    /// rotation of the same session; else the session is not its own any more.
     pub(crate) fn after_wait(&self, ticket: &RefreshTicket) -> AfterWait {
+        if self.lineage != ticket.lineage {
+            return AfterWait::Changed;
+        }
+        if self.spent {
+            return AfterWait::Spent;
+        }
         if self.generation == ticket.generation {
             return AfterWait::Proceed;
         }
@@ -153,7 +178,18 @@ impl Store {
         if self.generation != ticket.generation {
             return false;
         }
-        self.set(Credentials::Session { tenant: ticket.tenant.clone(), session });
+        self.rotate(Credentials::Session { tenant: ticket.tenant.clone(), session });
+        true
+    }
+
+    /// Marks the refresh token of `ticket`'s session as possibly spent, if the credentials are
+    /// still those of `ticket`; `false` (nothing changed) otherwise. The access token stays in
+    /// use until it expires; refreshing needs a new sign-in.
+    pub(crate) fn mark_spent(&mut self, ticket: &RefreshTicket) -> bool {
+        if self.generation != ticket.generation {
+            return false;
+        }
+        self.spent = true;
         true
     }
 }
@@ -183,6 +219,7 @@ impl fmt::Debug for RefreshTicket {
         formatter
             .debug_struct("RefreshTicket")
             .field("generation", &self.generation)
+            .field("lineage", &self.lineage)
             .field("tenant", &self.tenant)
             .finish_non_exhaustive()
     }
@@ -246,6 +283,45 @@ pub(crate) mod tests {
         assert_eq!(current.refresh_token, "secret-refresh-2");
         store.set(Credentials::None);
         assert!(matches!(store.after_wait(&second), AfterWait::Changed));
+    }
+
+    #[test]
+    fn a_waiter_whose_session_was_replaced_by_a_sign_in_gets_no_pair() {
+        let mut store = Store::default();
+        store.set(signed_in("1"));
+        let waiting = store.refresh_ticket().unwrap();
+        store.set(signed_in("other"));
+        assert!(matches!(store.after_wait(&waiting), AfterWait::Changed));
+        // A rotation of the new session does not make it the waiter's either.
+        let other = store.refresh_ticket().unwrap();
+        assert!(store.install_refreshed(&other, session("other-2")));
+        assert!(matches!(store.after_wait(&waiting), AfterWait::Changed));
+    }
+
+    #[test]
+    fn a_spent_refresh_token_is_never_presented_again() {
+        let mut store = Store::default();
+        store.set(signed_in("1"));
+        let first = store.refresh_ticket().unwrap();
+        let second = store.refresh_ticket().unwrap();
+        assert!(store.mark_spent(&first));
+        assert!(matches!(store.after_wait(&second), AfterWait::Spent));
+        assert!(store.credentials().bearer().is_some(), "the access token stays usable");
+        // A new sign-in starts clean.
+        store.set(signed_in("2"));
+        let fresh = store.refresh_ticket().unwrap();
+        assert!(matches!(store.after_wait(&fresh), AfterWait::Proceed));
+    }
+
+    #[test]
+    fn a_stale_refresh_marks_nothing_spent() {
+        let mut store = Store::default();
+        store.set(signed_in("1"));
+        let stale = store.refresh_ticket().unwrap();
+        assert!(store.install_refreshed(&stale, session("2")));
+        assert!(!store.mark_spent(&stale));
+        let current = store.refresh_ticket().unwrap();
+        assert!(matches!(store.after_wait(&current), AfterWait::Proceed));
     }
 
     #[test]

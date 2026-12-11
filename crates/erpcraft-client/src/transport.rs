@@ -17,7 +17,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::error::ClientError;
 use crate::retry::{Outcome, RetryPolicy, next_delay};
-use crate::wire::{Answer, Prepared, REPLAYED_HEADER};
+use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
 pub const DEFAULT_MAX_BODY: usize = 8_388_608;
@@ -38,12 +38,15 @@ pub(crate) struct Transport {
 
 impl Transport {
     /// Sends `prepared`, retrying a connection failure, `503` and `429`, and returns the last
-    /// answer, whatever its status.
+    /// answer, whatever its status. A write without an idempotency key (the sign-in routes) is
+    /// tried again only after a failure that certainly sent nothing: the server may have acted
+    /// on a try it answered or saw, and a refresh token presented twice ends the session.
     ///
     /// # Errors
     /// [`ClientError::Transport`] when no answer came (after the retries a connection failure
     /// allows), [`ClientError::BodyTooLarge`] for a body over the limit.
     pub(crate) async fn send(&self, prepared: &Prepared) -> Result<Answer, ClientError> {
+        let replayable = is_replayable(prepared);
         let mut retry = 0_u32;
         loop {
             let wait = match self.request(prepared).send().await {
@@ -51,13 +54,13 @@ impl Transport {
                     let status = response.status().as_u16();
                     let retry_after = header(response.headers(), RETRY_AFTER.as_str());
                     let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
-                    match next_delay(&self.policy, retry, outcome) {
+                    match next_delay(&self.policy, retry, outcome).filter(|_| replayable) {
                         Some(wait) => wait,
                         None => return self.read(response, prepared).await,
                     }
                 }
                 Err(error) => {
-                    let wait = if is_connect_failure(&error) {
+                    let wait = if may_retry_failure(&error, replayable) {
                         next_delay(&self.policy, retry, Outcome::ConnectFailed)
                     } else {
                         None
@@ -163,6 +166,33 @@ fn with_timeout(request: reqwest::RequestBuilder, _timeout: Duration) -> reqwest
     request
 }
 
+/// Whether a try of `prepared` may be sent again whatever came of the first: a read, or a write
+/// with its idempotency key, which the server applies once.
+fn is_replayable(prepared: &Prepared) -> bool {
+    prepared.key.is_some() || !is_write(&prepared.method)
+}
+
+/// Whether the failure `error` allows another try: no connection, and for a call that is not
+/// replayable, certainly nothing sent (in a browser, a `fetch` failure may come after sending).
+fn may_retry_failure(error: &reqwest::Error, replayable: bool) -> bool {
+    is_connect_failure(error) && (replayable || certainly_unsent(error))
+}
+
+/// Whether `error` certainly happened before any byte of the request was sent: natively, the
+/// request could not be built or no connection (TCP, then TLS) was made.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn certainly_unsent(error: &reqwest::Error) -> bool {
+    error.is_builder() || error.is_connect()
+}
+
+/// Whether `error` certainly happened before the request was sent: in a browser only a request
+/// that could not be built, since `fetch` reports every network failure alike, before or after
+/// sending.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn certainly_unsent(error: &reqwest::Error) -> bool {
+    error.is_builder()
+}
+
 /// Whether no connection could be made, so the request never reached the server.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_connect_failure(error: &reqwest::Error) -> bool {
@@ -220,6 +250,20 @@ mod tests {
             remaining = remaining.saturating_sub(step);
         }
         assert_eq!(steps, [MAX_TIMER_STEP, Duration::from_millis(5)]);
+    }
+
+    #[test]
+    fn only_reads_and_keyed_writes_are_replayable() {
+        let call = |method| crate::wire::Call {
+            method,
+            url: "http://127.0.0.1/api/v1/auth/refresh".to_owned(),
+            signature: crate::wire::Signature::Anonymous,
+            body: None,
+        };
+        let key = crate::key::IdempotencyKey::parse("k-1").unwrap();
+        assert!(is_replayable(&crate::wire::prepare(call(reqwest::Method::GET), None)));
+        assert!(is_replayable(&crate::wire::prepare(call(reqwest::Method::POST), Some(key))));
+        assert!(!is_replayable(&crate::wire::prepare(call(reqwest::Method::POST), None)));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::client::Client;
 use crate::error::ClientError;
+use crate::key::IdempotencyKey;
 use crate::path::RecordRef;
 use crate::records::{Page, Written};
 
@@ -119,23 +120,33 @@ const NOT_AN_OBJECT: &str = "a record must serialize as a JSON object";
 
 /// `value` as a record.
 fn to_record<T: Serialize>(value: &T) -> Result<Record, ClientError> {
-    match serde_json::to_value(value).map_err(ClientError::Convert)? {
+    let unsent = |source| ClientError::Convert { source, idempotency_key: None };
+    match serde_json::to_value(value).map_err(unsent)? {
         serde_json::Value::Object(record) => Ok(record),
-        _ => {
-            let error = <serde_json::Error as serde::ser::Error>::custom(NOT_AN_OBJECT);
-            Err(ClientError::Convert(error))
-        }
+        _ => Err(unsent(<serde_json::Error as serde::ser::Error>::custom(NOT_AN_OBJECT))),
     }
 }
 
 /// `record` read as `T`.
 fn from_record<T: DeserializeOwned>(record: Record) -> Result<T, ClientError> {
-    serde_json::from_value(serde_json::Value::Object(record)).map_err(ClientError::Convert)
+    read_as(record, None)
 }
 
-/// A write's answer read as `T`.
+/// `record`, given back by the call sent with `key`, read as `T`; a failure carries `key`.
+fn read_as<T: DeserializeOwned>(
+    record: Record,
+    key: Option<&IdempotencyKey>,
+) -> Result<T, ClientError> {
+    serde_json::from_value(serde_json::Value::Object(record))
+        .map_err(|source| ClientError::Convert { source, idempotency_key: key.cloned() })
+}
+
+/// A write's answer read as `T`. The change is committed by now, so a failure keeps the
+/// write's key: sending it again with that key gives back the same answer.
 fn typed<T: DeserializeOwned>(written: Written<Record>) -> Result<Written<T>, ClientError> {
-    Ok(Written { data: from_record(written.data)?, replayed: written.replayed })
+    let Written { data, replayed, idempotency_key } = written;
+    let data = read_as(data, idempotency_key.as_ref())?;
+    Ok(Written { data, replayed, idempotency_key })
 }
 
 #[cfg(test)]
@@ -168,9 +179,10 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_an_object_is_refused() {
-        assert!(matches!(to_record(&[1, 2]), Err(ClientError::Convert(_))));
+        let unsent = to_record(&[1, 2]);
+        assert!(matches!(unsent, Err(ClientError::Convert { idempotency_key: None, .. })));
         let wrong = json!({"company_name": 7}).as_object().cloned().unwrap();
-        assert!(matches!(from_record::<Company>(wrong), Err(ClientError::Convert(_))));
+        assert!(matches!(from_record::<Company>(wrong), Err(ClientError::Convert { .. })));
         let client = Client::new("https://erp.example").unwrap();
         let typed = client.records::<Company>();
         assert_eq!(Company::PATH, "companies");
