@@ -2,9 +2,9 @@
 //! Blueprint pages, written by plasTeX: the chapter list read from the overview, plasTeX's own
 //! navigation removed, and a contents menu of the chapters with the current chapter's theorems.
 
-use super::chrome::{TocEntry, sidebar};
+use super::contents::{Contents, Entry};
 use super::error::WrapError;
-use super::html_text::{escaped, plain_text};
+use super::html_text::plain_text;
 use super::lean_links::with_source_links;
 use super::lean_names::LeanSources;
 use super::scan::{Cursor, first_between, is_space, matches, replaced};
@@ -118,37 +118,41 @@ fn theorem_of_kind<'a>(cursor: &mut Cursor<'a>, kind: &str) -> Option<Theorem<'a
 }
 
 /// The menu entries for the theorems on `page`.
-fn theorem_entries(page: &str) -> Result<String, WrapError> {
-    let mut entries = String::new();
+fn theorem_entries(page: &str) -> Result<Vec<Entry>, WrapError> {
+    let mut entries = Vec::new();
     for found in matches(page, "<div class=\"", theorem) {
         let Theorem { anchor, caption, label, title } = found.value;
         let mut name = plain_text(title.unwrap_or(""))?;
         if name.is_empty() {
             name = plain_text(caption)?;
         }
-        let number = match label.filter(|label| !label.is_empty()) {
-            Some(label) => format!("<span class=\"k-toc-num\">{}</span> ", plain_text(label)?),
-            None => String::new(),
-        };
-        let (href, label) = (format!("#{anchor}"), format!("{number}{}", escaped(&name)));
-        entries.push_str(&TocEntry::link(&href, &label).html());
+        let number = label.filter(|label| !label.is_empty()).map(plain_text).transpose()?;
+        entries.push(Entry { number, ..Entry::link(format!("#{anchor}"), name) });
     }
     Ok(entries)
 }
 
 /// The contents menu of the blueprint page `name`, whose body, cleaned, is `page`.
-fn blueprint_sidebar(name: &str, page: &str, chapters: &[Chapter]) -> Result<String, WrapError> {
-    let overview =
-        TocEntry { href: OVERVIEW, label: "Overview", is_current: name == OVERVIEW, children: "" };
-    let mut entries = overview.html();
+fn blueprint_contents(
+    name: &str,
+    page: &str,
+    chapters: &[Chapter],
+) -> Result<Contents, WrapError> {
+    let mut entries =
+        vec![Entry { is_current: name == OVERVIEW, ..Entry::link(OVERVIEW, "Overview") }];
     for Chapter { href, number, title } in chapters {
         let is_current = href == name;
-        let children = if is_current { theorem_entries(page)? } else { String::new() };
-        let label = format!("<span class=\"k-toc-num\">{number}</span> {}", escaped(title));
-        entries.push_str(&TocEntry { href, label: &label, is_current, children: &children }.html());
+        let children = if is_current { theorem_entries(page)? } else { Vec::new() };
+        entries.push(Entry {
+            href: href.clone(),
+            number: Some(number.clone()),
+            label: title.clone(),
+            is_current,
+            children,
+        });
     }
-    entries.push_str(&TocEntry::link(PRINT_VERSION, "Print version (PDF)").html());
-    Ok(sidebar("Blueprint", &entries))
+    entries.push(Entry::link(PRINT_VERSION, "Print version (PDF)"));
+    Ok(Contents { title: "Blueprint", entries })
 }
 
 /// The contents menu and the cleaned body of the blueprint page `name`.
@@ -156,7 +160,7 @@ pub(super) fn blueprint_body(
     name: &str,
     body: &str,
     blueprint: &Blueprint,
-) -> Result<(String, String), WrapError> {
+) -> Result<(Contents, String), WrapError> {
     let body = with_source_links(body, &blueprint.sources)?;
     let header = first_between(&body, "<header>", "</header>")
         .ok_or(WrapError::Missing("plasTeX header"))?;
@@ -169,7 +173,7 @@ pub(super) fn blueprint_body(
             body = replaced(&body, &nav, "");
         }
     }
-    Ok((blueprint_sidebar(name, &body, &blueprint.chapters)?, body))
+    Ok((blueprint_contents(name, &body, &blueprint.chapters)?, body))
 }
 
 #[cfg(test)]
@@ -248,40 +252,58 @@ mod tests {
         assert!(matches!(error, WrapError::Missing("chapter list")), "{error}");
     }
 
+    /// The numbers, labels and current marks of `entries`, and of the entries under each.
+    fn shape(entries: &[Entry]) -> Vec<(Option<&str>, &str, bool, usize)> {
+        let shape = |entry: &Entry| {
+            let number = entry.number.as_deref();
+            (number, entry.label.as_str(), entry.is_current, entry.children.len())
+        };
+        entries.iter().map(shape).collect()
+    }
+
     #[test]
     fn the_overview_loses_plastex_navigation_and_is_current_in_the_menu() {
-        let (side, body) = blueprint_body("index.html", OVERVIEW_PAGE, &blueprint()).unwrap();
+        let (contents, body) = blueprint_body("index.html", OVERVIEW_PAGE, &blueprint()).unwrap();
         assert!(body.starts_with("\n\n<nav class=local_toc>"), "{body}");
-        assert!(side.contains(concat!(
-            r#"<ul class="k-toc"><li><a href="index.html" aria-current="page">Overview</a></li>"#,
-            r#"<li><a href="sect0001.html"><span class="k-toc-num">1</span> "#,
-            r#"What is proven , &amp; where</a></li>"#,
-        )));
-        assert!(
-            side.ends_with("<li><a href=\"print.pdf\">Print version (PDF)</a></li></ul></aside>\n")
+        assert_eq!(contents.title, "Blueprint");
+        assert_eq!(
+            shape(&contents.entries),
+            [
+                (None, "Overview", true, 0),
+                (Some("1"), "What is proven , & where", false, 0),
+                (Some("2"), "Journal balance", false, 0),
+                (None, "Print version (PDF)", false, 0),
+            ]
         );
-        assert!(!side.contains("k-toc-sub"));
+        let hrefs: Vec<&str> = contents.entries.iter().map(|entry| entry.href.as_str()).collect();
+        assert_eq!(hrefs, ["index.html", "sect0001.html", "sect0002.html", "print.pdf"]);
     }
 
     #[test]
     fn the_current_chapter_lists_its_theorems() {
-        let (side, body) = blueprint_body("sect0002.html", CHAPTER_PAGE, &blueprint()).unwrap();
+        let (contents, body) = blueprint_body("sect0002.html", CHAPTER_PAGE, &blueprint()).unwrap();
         assert!(!body.contains("<header>") && !body.contains("<nav"));
-        assert!(side.contains(concat!(
-            r#"<li><a href="sect0002.html" aria-current="page"><span class="k-toc-num">2</span> "#,
-            r#"Journal balance</a><ul class="k-toc-sub">"#,
-            r##"<li><a href="#def:posting"><span class="k-toc-num">1</span> Posting &amp; total</a></li>"##,
-            r##"<li><a href="#thm:balance"><span class="k-toc-num">2</span> Theorem</a></li>"##,
-            "</ul></li>",
-        )));
-        assert_eq!(side.matches("aria-current").count(), 1);
+        let chapter = &contents.entries[2];
+        assert_eq!(shape(std::slice::from_ref(chapter)), [(Some("2"), "Journal balance", true, 2)]);
+        assert_eq!(
+            chapter.children,
+            [
+                Entry {
+                    number: Some("1".to_owned()),
+                    ..Entry::link("#def:posting", "Posting & total")
+                },
+                Entry { number: Some("2".to_owned()), ..Entry::link("#thm:balance", "Theorem") },
+            ]
+        );
+        assert_eq!(contents.entries.iter().filter(|entry| entry.is_current).count(), 1);
     }
 
     #[test]
     fn a_page_that_is_no_chapter_lists_no_theorems() {
-        let (side, _) =
+        let (contents, _) =
             blueprint_body("dep_graph_document.html", CHAPTER_PAGE, &blueprint()).unwrap();
-        assert!(!side.contains("aria-current") && !side.contains("k-toc-sub"));
+        let is_plain = |entry: &Entry| !entry.is_current && entry.children.is_empty();
+        assert!(contents.entries.iter().all(is_plain));
     }
 
     #[test]
@@ -297,9 +319,9 @@ mod tests {
     fn a_theorem_box_needs_its_heading_of_the_same_kind() {
         let other = r#"<div class="lemma_thmwrapper" id="a"><div class="theorem_thmheading">
 <span class="theorem_thmcaption">Theorem</span>"#;
-        assert_eq!(theorem_entries(other).unwrap(), "");
+        assert!(theorem_entries(other).unwrap().is_empty());
         let untitled = r#"<div class="a_thmwrapper_thmwrapper" id="x"> <div class="a_thmheading">
 <span class="a_thmcaption">Remark</span><span class="a_thmlabel"></span>"#;
-        assert_eq!(theorem_entries(untitled).unwrap(), "<li><a href=\"#x\">Remark</a></li>");
+        assert_eq!(theorem_entries(untitled).unwrap(), [Entry::link("#x", "Remark")]);
     }
 }

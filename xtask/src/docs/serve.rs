@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A small web server for the built site, for this computer only: it listens on 127.0.0.1,
-//! answers GET and HEAD with files from under one folder, and nothing else. It stands in until
-//! the ERP app serves its own documentation.
+//! answers GET and HEAD with files from under one folder, and nothing else. The site is built
+//! for `https://lipian-labs.github.io/erpcraft/`, so the folder is served under `/erpcraft/`,
+//! as GitHub Pages serves it, and `/` sends the browser there. It stands in until the ERP app
+//! serves its own documentation.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -17,6 +19,8 @@ const REQUEST_LIMIT: usize = 8 * 1024;
 /// How long a browser has to send its request, and to take the answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 const END_OF_HEAD: &[u8] = b"\r\n\r\n";
+/// The folder the site is served under: the site's `base` (`docs/site/astro.config.mjs`).
+const BASE: &str = "erpcraft";
 
 /// An answer without a file: the status line's code and words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +53,8 @@ pub(crate) fn listen(port: u16) -> Result<TcpListener, XtaskError> {
 /// Serves the folder `site` on `port` until the process is stopped.
 pub(crate) fn serve(site: &Path, port: u16) -> Result<(), XtaskError> {
     let listener = listen(port)?;
-    say(&format!("serving {} at http://127.0.0.1:{port}/ (Ctrl-C to stop)", site.display()))?;
+    let address = format!("http://127.0.0.1:{port}/{BASE}/");
+    say(&format!("serving {} at {address} (Ctrl-C to stop)", site.display()))?;
     answer_all(&listener, site)
 }
 
@@ -122,13 +127,20 @@ enum Found {
     Folder(String),
 }
 
-/// What `target` names under `root`, or `None` if nothing: a folder gives its `index.html`,
-/// and nothing outside `root` is ever given.
+/// What `target` names under `root`, served under `/erpcraft/`, or `None` if nothing: a folder
+/// gives its `index.html`, `/` the site's address, and nothing outside `root` is ever given.
 fn resolve(root: &Path, target: &str) -> Option<Found> {
     let target = target.split('#').next().unwrap_or_default();
     let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
+    let decoded = decode(path)?;
+    let mut parts = decoded.split('/').filter(|part| !part.is_empty());
+    match parts.next() {
+        Some(BASE) => {}
+        None => return Some(Found::Folder(with_slash(BASE, query))),
+        Some(_) => return None,
+    }
     let mut file = root.to_path_buf();
-    for part in decode(path)?.split('/').filter(|part| !part.is_empty()) {
+    for part in parts {
         // No way up or out, whatever the operating system reads as a separator or a drive.
         if part == "." || part == ".." || part.contains(['\\', ':']) {
             return None;
@@ -271,33 +283,57 @@ mod tests {
         Some(Found::File(path))
     }
 
+    fn moved(location: &str) -> Option<Found> {
+        Some(Found::Folder(location.to_owned()))
+    }
+
     #[test]
     fn a_target_names_a_file_under_the_site() {
         let root = site("resolve");
-        assert_eq!(resolve(&root, "/"), file(root.join("index.html")));
-        assert_eq!(resolve(&root, "/index.html?theme=dark#top"), file(root.join("index.html")));
+        assert_eq!(resolve(&root, "/erpcraft/"), file(root.join("index.html")));
+        let index = "/erpcraft/index.html?theme=dark#top";
+        assert_eq!(resolve(&root, index), file(root.join("index.html")));
         let report = root.join("report").join("run report.html");
-        assert_eq!(resolve(&root, "/report/run%20report.html"), file(report));
-        assert_eq!(resolve(&root, "/report/absent.html"), None);
+        assert_eq!(resolve(&root, "/erpcraft/report/run%20report.html"), file(report));
+        assert_eq!(resolve(&root, "/erpcraft/report/absent.html"), None);
+    }
+
+    #[test]
+    fn the_site_is_served_under_its_base_only() {
+        let root = site("base");
+        assert_eq!(resolve(&root, "/"), moved("/erpcraft/"));
+        assert_eq!(resolve(&root, "/?theme=dark"), moved("/erpcraft/?theme=dark"));
+        assert_eq!(resolve(&root, "/erpcraft"), moved("/erpcraft/"));
+        assert_eq!(resolve(&root, "/index.html"), None);
+        assert_eq!(resolve(&root, "/report/run%20report.html"), None);
+        assert_eq!(resolve(&root, "/erpcraftx/index.html"), None);
     }
 
     #[test]
     fn a_folder_without_its_slash_is_sent_to_the_one_with_it() {
         let root = site("folder");
         fs::write(root.join("report").join("index.html"), "reports").unwrap();
-        let moved = |location: &str| Some(Found::Folder(location.to_owned()));
-        assert_eq!(resolve(&root, "/report"), moved("/report/"));
-        assert_eq!(resolve(&root, "/report?theme=dark"), moved("/report/?theme=dark"));
+        assert_eq!(resolve(&root, "/erpcraft/report"), moved("/erpcraft/report/"));
+        let query = "/erpcraft/report?theme=dark";
+        assert_eq!(resolve(&root, query), moved("/erpcraft/report/?theme=dark"));
         // Never to another host, however many slashes lead.
-        assert_eq!(resolve(&root, "//report"), moved("/report/"));
-        assert_eq!(resolve(&root, "/report/"), file(root.join("report").join("index.html")));
+        assert_eq!(resolve(&root, "//erpcraft//report"), moved("/erpcraft/report/"));
+        let index = file(root.join("report").join("index.html"));
+        assert_eq!(resolve(&root, "/erpcraft/report/"), index);
     }
 
     #[test]
     fn nothing_outside_the_site_is_given() {
         let root = site("outside");
-        for target in ["/../secret.txt", "/%2e%2e/secret.txt", "/..%5Csecret.txt", "/C:/x", "/%zz"]
-        {
+        let targets = [
+            "/erpcraft/../secret.txt",
+            "/erpcraft/%2e%2e/secret.txt",
+            "/erpcraft/..%5Csecret.txt",
+            "/erpcraft/C:/x",
+            "/erpcraft/%zz",
+            "/../secret.txt",
+        ];
+        for target in targets {
             assert_eq!(resolve(&root, target), None, "{target}");
         }
     }
@@ -352,20 +388,20 @@ mod tests {
     #[test]
     fn the_server_answers_over_http() {
         let root = site("http");
-        let page = ask(&root, "GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let page = ask(&root, "GET /erpcraft/index.html HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
         assert!(page.contains("Content-Type: text/html; charset=utf-8\r\n"), "{page}");
         assert!(page.ends_with("\r\n\r\n<p>home</p>"), "{page}");
-        let head = ask(&root, "HEAD /index.html HTTP/1.1\r\n\r\n");
+        let head = ask(&root, "HEAD /erpcraft/index.html HTTP/1.1\r\n\r\n");
         assert!(head.contains("Content-Length: 11\r\n") && head.ends_with("\r\n\r\n"), "{head}");
-        let missing = ask(&root, "GET /../secret.txt HTTP/1.1\r\n\r\n");
+        let missing = ask(&root, "GET /erpcraft/../secret.txt HTTP/1.1\r\n\r\n");
         assert!(missing.starts_with("HTTP/1.1 404 Not Found\r\n"), "{missing}");
-        let folder = ask(&root, "GET /report HTTP/1.1\r\n\r\n");
+        let folder = ask(&root, "GET /erpcraft/report HTTP/1.1\r\n\r\n");
         assert!(folder.starts_with("HTTP/1.1 404 Not Found\r\n"), "no index there: {folder}");
         fs::write(root.join("report").join("index.html"), "reports").unwrap();
-        let folder = ask(&root, "GET /report?x=1 HTTP/1.1\r\n\r\n");
+        let folder = ask(&root, "GET /erpcraft/report?x=1 HTTP/1.1\r\n\r\n");
         assert!(folder.starts_with("HTTP/1.1 301 Moved Permanently\r\n"), "{folder}");
-        assert!(folder.contains("\r\nLocation: /report/?x=1\r\n"), "{folder}");
+        assert!(folder.contains("\r\nLocation: /erpcraft/report/?x=1\r\n"), "{folder}");
     }
 
     #[test]

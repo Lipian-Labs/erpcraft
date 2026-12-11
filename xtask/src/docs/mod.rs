@@ -6,6 +6,7 @@ mod build;
 mod options;
 mod run;
 mod serve;
+mod site_build;
 mod tools;
 mod wrap;
 mod wsl;

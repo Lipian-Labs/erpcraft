@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_the_wrapper_does_not_know_is_an_error() {
+    fn a_reference_that_is_not_known_is_an_error() {
         let error = plain_text("<b>&bogus;</b>").unwrap_err();
         assert!(matches!(error, WrapError::Reference(ref name) if name == "bogus;"), "{error}");
     }

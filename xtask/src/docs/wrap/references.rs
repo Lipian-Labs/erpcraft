@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_wrapper_does_not_know_are_refused() {
+    fn names_that_are_not_known_are_refused() {
         assert_eq!(refused("&bogus; x"), "bogus;");
         assert_eq!(refused("&Eacute;"), "Eacute;");
         assert_eq!(refused("&ampx;"), "ampx;");
