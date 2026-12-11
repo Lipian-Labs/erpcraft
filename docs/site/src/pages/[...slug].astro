@@ -1,0 +1,32 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// Every blueprint page and report: the content and record cargo xtask docs wrote into
+// generated/pages/ (data/records.ts), inside the docs layout. The page keeps the address its
+// generator gave it (blueprint/sect0001.html, report/run-report.html), so its relative links work.
+import Docs from "../layouts/Docs.astro";
+import { pages } from "../data/records";
+import type { PageRecord } from "../data/records";
+
+export function getStaticPaths() {
+  return pages().map(({ record, content }) => ({ params: { slug: record.route }, props: { record, content } }));
+}
+
+interface Props {
+  record: PageRecord;
+  content: string;
+}
+
+const { record, content } = Astro.props;
+---
+
+<Docs
+  title={record.title}
+  nav={record.nav}
+  kind={record.kind}
+  contents={record.contents}
+  head={record.head}
+  wide={record.wide}
+  facts={record.facts}
+>
+  <Fragment set:html={content} />
+</Docs>

@@ -1,0 +1,23 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// The contents menu: beside the article on a wide window, folded above it on a narrow one. It
+// is open as sent; article.ts folds it on a narrow window, so without scripts it stays open.
+import ContentsEntry from "./ContentsEntry.astro";
+import type { Entry } from "../data/records";
+
+interface Props {
+  title: string;
+  entries: Entry[];
+}
+
+const { title, entries } = Astro.props;
+---
+
+<details class="contents" open data-contents>
+  <summary class="caption">{title}</summary>
+  <nav aria-label={title}>
+    <ul>
+      {entries.map((entry) => <ContentsEntry entry={entry} />)}
+    </ul>
+  </nav>
+</details>

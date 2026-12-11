@@ -1,64 +1,60 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
- * ERPCraft: the proof run report (Quarto). Load after erpcraft.css and erpcraft-chrome.css.
- * The report is rendered with page-layout: custom and no contents list of its own
- * (reports/_quarto.yml); the page wrapper (xtask/src/docs/wrap/) builds the sidebar from its sections. This
- * removes what is left of Quarto's page frame inside the article and styles the content.
+ * ERPCraft: the proof run report and the other Quarto reports. Written in the website's custom
+ * properties (erpcraft-docs.css lists them).
+ *
+ * Quarto renders each report as a page of its own, with Bootstrap and its scripts in the head
+ * (reports/_quarto.yml). xtask (xtask/src/docs/wrap/) keeps only the page's body, without its
+ * scripts, so neither Bootstrap nor Quarto's scripts reach the docs site; this styles what Quarto
+ * leaves in the body. Tables and code blocks are in erpcraft-content.css and erpcraft-code.css.
  */
 
-.k-article #quarto-content,
-.k-article main.content,
-.k-article #quarto-document-content {
+/* Quarto's page frame, flattened into the article. */
+.docs-article--report :is(#quarto-content, main.content, #quarto-document-content) {
   display: block;
   width: auto;
   max-width: none;
   margin: 0;
   padding: 0;
-  background: transparent;
-  border: 0;
 }
 
-.k-article #title-block-header {
+/* Quarto's own skip link: the shell has one. */
+.docs-article #quarto-skip-link {
+  display: none;
+}
+
+.docs-article #title-block-header {
   margin: 0 0 1.5rem;
 }
 
-.k-article #title-block-header .subtitle {
-  font-family: var(--k-sans);
-  font-size: 1.125rem;
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--k-muted);
-  margin: 0;
-}
-
-.k-article .quarto-title-meta-heading {
-  font-family: var(--k-ui);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--k-muted);
-}
-
-.k-article .quarto-title-meta-contents {
-  color: var(--k-body);
-}
-
-/* Text Quarto marks as secondary: Bootstrap colours .text-muted with !important, so this must too. */
-.k-article .text-muted,
-.k-article .figure-caption,
-.k-article figcaption {
-  color: var(--k-muted) !important;
-}
-
-/* Quarto's anchor links on headings. */
-.k-article .anchorjs-link {
-  color: var(--k-muted);
-  text-decoration: none;
-}
-
-.k-article ul,
-.k-article ol {
-  padding-left: 1.5rem;
+.docs-article #title-block-header .subtitle {
   margin: 0 0 1rem;
+  color: var(--muted);
+  font-size: 1.125rem;
+}
+
+.docs-article .quarto-title-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 2rem;
+}
+
+.docs-article .quarto-title-meta-heading {
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* Text Quarto marks as secondary. */
+.docs-article :is(.text-muted, .figure-caption) {
+  color: var(--muted);
+}
+
+/* A table's caption above it, in the muted text colour. */
+.docs-article table.caption-top caption {
+  caption-side: top;
+  padding: 0 0 0.5rem;
+  text-align: left;
 }

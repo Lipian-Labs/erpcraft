@@ -1,21 +1,21 @@
 # Docs site
 
-The blueprint and the proof run report as one site, with the same header and contents menu on every page.
+The blueprint and the proof reports as one site, in the Lipian Labs website's shell: the same layout, top bar, settings panel, themes, fonts and effects as https://lipian-labs.github.io/, imported from the website's repository rather than copied, so the two cannot drift apart. This folder is an Astro project; `cargo xtask docs` builds it.
 
 ```sh
 cargo xtask docs --serve
 ```
 
-Then open http://127.0.0.1:8000/. That one command builds the blueprint (`docs/blueprint/build.sh`), renders the reports (`quarto render reports`), puts the site together in `site/` and serves it until Ctrl-C. It checks for the programs it needs first and names the one that is missing.
+Then open http://127.0.0.1:8000/erpcraft/. That one command builds the blueprint (`docs/blueprint/build.sh`), renders the reports (`quarto render reports`), writes a record of every page into `generated/`, builds the site with Astro, copies it to `site/` and serves it until Ctrl-C. It checks for the programs it needs first and names the one that is missing.
 
 | Option | What it does |
 |---|---|
-| `--reports-only` | Leaves the blueprint out, for a machine without TeX and leanblueprint (Windows outside WSL): the reports and the landing and settings pages, with a note on the landing page in place of the blueprint's list |
-| `--assemble-only` | Builds nothing: puts `site/` together from the blueprint and reports built before. CI uses it after its own build steps |
-| `--serve` | Serves `site/` on 127.0.0.1 only, never cached, so a rebuild in another terminal shows on reload |
+| `--reports-only` | Leaves the blueprint out, for a machine without TeX and leanblueprint (Windows outside WSL): the reports and the landing page, with a note on the landing page in place of the blueprint's list |
+| `--assemble-only` | Runs neither the blueprint build nor Quarto: builds the pages from what they made before. CI uses it after its own build steps |
+| `--serve` | Serves `site/` on 127.0.0.1 only, under `/erpcraft/` as GitHub Pages does, never cached, so a rebuild in another terminal shows on reload |
 | `--port N` | The port to serve on (default 8000) |
 
-Putting the site together needs no program but the task itself: the page wrapper is part of it. `QUARTO_PYTHON` names the Python 3 Quarto runs the reports with, which needs `nbclient`, `nbformat` and `ipykernel`. On Windows the blueprint build also needs Git Bash on `PATH`.
+The Astro build needs Node.js 22.12 or later (the website's own requirement), with npm. The task runs `npm ci` here when `node_modules` is missing or older than `package-lock.json`, then `npm run build`. `QUARTO_PYTHON` names the Python 3 Quarto runs the reports with, which needs `nbclient`, `nbformat` and `ipykernel`. On Windows the blueprint build also needs Git Bash on `PATH`.
 
 ### Windows with TeX in WSL
 
@@ -29,11 +29,11 @@ python3 -m venv ~/.venvs/erpcraft-docs
 
 The task puts `~/.venvs/erpcraft-docs/bin` ahead of the distribution's `PATH`. It tries every distribution `wsl --list` names and takes the first with the tools; `ERPCRAFT_WSL_DISTRO` names one instead.
 
-Serve it over HTTP: on `file://` browsers block the dependency graph's WebAssembly. `site/` is never committed; CI keeps it as the `docs-site` artifact, and on every push to `develop` publishes it to GitHub Pages at <https://lipian-labs.github.io/erpcraft/> (`docs/ci.md`). This server stands in until the ERP app serves its own documentation.
+Serve it over HTTP: on `file://` browsers block the dependency graph's WebAssembly, and the site's addresses start with `/erpcraft/`. `site/` is never committed; CI keeps it as the `docs-site` artifact, and on every push to `develop` publishes it to GitHub Pages at <https://lipian-labs.github.io/erpcraft/> (`docs/ci.md`). This server stands in until the ERP app serves its own documentation.
 
 ## Pages
 
-| Path in `site/` | Page |
+| Path under `/erpcraft/` | Page |
 |---|---|
 | `index.html` | Landing page: every page with one line each, and the last proof run's facts |
 | `blueprint/index.html` | Blueprint overview: title page and chapters |
@@ -43,48 +43,62 @@ Serve it over HTTP: on `file://` browsers block the dependency graph's WebAssemb
 | `blueprint/dep_graph_document.html` | Dependency graph |
 | `blueprint/print.pdf` | The blueprint as PDF |
 | `report/*.html` | Every report Quarto rendered from `reports/`; `run-report.html` is the proof run report and `kani-money-proofs.html` the study of the Kani money proofs |
-| `settings.html` | Settings |
+| `licences.txt` | The licences of the shell, the libraries and the fonts the site carries |
 
-Every link is relative, so the folder works from any web server or subfolder.
+Each page keeps the address its generator gave it, so the links plasTeX and Quarto wrote between pages work unchanged.
 
 ## Files
 
 | File | What it holds |
 |---|---|
-| `index.html` | The landing page's content |
-| `settings.html` | The settings page's content; `erpcraft-settings-form.js` builds the form from `erpcraft-theme.js`'s table |
+| `package.json` | The project: Astro, the website's shell (`lipian-labs-website`, pinned to a commit of the website's repository), Motion; the versions are the website's |
+| `package-lock.json` | npm's lock file, made with `npm install` and committed |
+| `astro.config.mjs` | Static output for `https://lipian-labs.github.io/erpcraft/`; pages as `name.html`; the public files from `generated/public/` |
+| `tsconfig.json` | Astro's strict TypeScript settings |
+| `.gitignore` | `node_modules/`, `dist/`, `.astro/` and `generated/` |
+| `src/data/settings.ts` | The docs' settings: the website's, with the backgrounds the docs offer and the Code font setting |
+| `src/data/nav.ts` | The top bar's brand and links |
+| `src/data/records.ts` | Reads the records and content `cargo xtask docs` wrote into `generated/`; their types |
+| `src/layouts/Docs.astro` | Every page: the website's `Base` layout, `Header` and `SettingsPanel`, the contents menu, the article, the facts band and the footer |
+| `src/components/Contents.astro`, `ContentsEntry.astro` | The contents menu and its entries |
+| `src/components/Facts.astro` | The run facts band |
+| `src/components/DocsScripts.astro` | The page's scripts, bundled: the website's animation, `effects.ts`, `article.ts` |
+| `src/scripts/effects.ts` | The background and pointer effects the docs offer, through the website's `follow()` |
+| `src/scripts/article.ts` | The contents menu on narrow windows, the section being read, the page's place on Back and Forward, Lean highlighting, Copy buttons |
+| `src/pages/index.astro` | The landing page |
+| `src/pages/[...slug].astro` | Every blueprint page and report, from its record |
+| `src/pages/licences.txt.ts` | `licences.txt`, read at build time from the packages and `docs/style/fonts/` |
+| `generated/` | Written by `cargo xtask docs` on every build, never committed (`xtask/src/docs/wrap/README.md` describes it) |
 
-The code that copies the blueprint, PDF, reports, styles and these pages into `site/`, wraps every page and serves the result is the `xtask` crate (`xtask/README.md`). The page wrapper is its `src/docs/wrap/` folder (`xtask/src/docs/wrap/README.md`): it gives every page the shared header, the scroll region under it with the contents menu and the article, the theme script and the styles, and the run facts band on the landing page and the report.
+The content's styles are ERPCraft's, in `docs/style/` (see its README); `Docs.astro` imports them after the shell's. The code that fills `generated/` and runs the build is the `xtask` crate (`xtask/README.md`).
 
 ## How it works
 
-The page wrapper runs after plasTeX and Quarto, on their finished HTML: it removes their own navigation (plasTeX's header, chapter list and previous/next arrows; the report is rendered with no contents list or page grid), and wraps each body in the same header and, under it, a scroll region (`div.k-scroll`) with a contents menu (blueprint chapters with the current chapter's theorems; the report's sections; the landing and settings pages' own list) and one centred article column. Wrapping the finished pages, rather than a plasTeX template plus a Quarto include, gives both generators byte-identical chrome from one place.
+plasTeX and Quarto still write the blueprint and the reports. `cargo xtask docs` then reads their finished pages and writes, for each, its content (the body without the generator's own navigation: plasTeX's header, chapter list and previous/next arrows; the reports' scripts) and a small JSON record: the title, the address, the contents menu's entries, the current top bar link, and the stylesheets and scripts plasTeX's head needs. The blueprint's other files (its scripts, the graph's WebAssembly, images) and the PDF go to `generated/public/`, which Astro copies as they are. Astro then renders every record in `Docs.astro`, so both generators' pages get the same shell from one place.
 
-The header is the Lipian Labs website's top bar: the page's own colour with one line under it, the Contents button at the left edge, the wordmark and the site links in the font set's display face (Home, Blueprint, Dependency graph, Proof run report, the current one marked) and Settings at the far right. It is one row from 600px wide, with the short labels "Graph" and "Report" below 1000px, and two rows on phones (button, wordmark and Settings; then the links), so it never scrolls sideways. It never scrolls away either: the page scrolls in the region under it, so the page's scrollbar starts below the header (`erpcraft-scroll.css`; without JavaScript the document scrolls under a sticky header instead). Links to a section, "Skip to content", the scrolling keys and Back and Forward work as on a page that scrolls as a whole; the last two with help from `erpcraft-page.js`.
+The top bar is the website's, with the ERPCraft wordmark and the docs' links: Home, Blueprint, Dependency graph, Proof run report (the current one marked; "Graph" and "Report" on narrow windows), Lipian Labs, and Settings. A site put together with `--reports-only` has no Blueprint or Dependency graph link.
 
-The contents menu starts closed on every page. The Contents button opens it over the left edge at a fixed position and width, a solid panel, so opening it never moves the article; the button, the menu's Close button and Escape close it, and following one of its links closes it on screens narrower than 1280px. Settings has "Contents open by default" (default: no).
+The contents menu sits beside the article on a window 1024px wide or more, and folded above it on a narrower one, where following one of its links folds it again. Without JavaScript it stays open. On the blueprint it lists the chapters, with the current chapter's theorems under it; on a report, the report's sections.
 
-In the blueprint, each Lean name links to the line that declares it in `erpcraft-spec` on GitHub (`blob/develop`). leanblueprint would link to a doc-gen4 site, which ERPCraft does not have yet (`docs/blueprint/src/web.tex`), so the wrapper replaces those links; its `lean_names.rs` reads the Lean files as text at build time, tracking `namespace`/`end` and skipping comments, to map each full name to its file and line. A name it cannot find is shown as plain code, unlinked.
+In the blueprint, each Lean name links to the line that declares it in `erpcraft-spec` on GitHub (`blob/develop`). leanblueprint would link to a doc-gen4 site, which ERPCraft does not have yet (`docs/blueprint/src/web.tex`), so the record writer replaces those links. A name it cannot find is shown as plain code, unlinked.
 
-On the landing page and the report, a full-width band under the article, at the end of the scroll region, lists the last proof run's facts as chips (theorems, each layer's result, the run date). The wrapper reads them from `reports/results.json`, so nothing in the band is typed by hand.
+On the landing page and the reports, a band under the article lists the last proof run's facts (theorems, each layer's result, the run date), read from `reports/results.json`, so nothing in it is typed by hand.
 
-Settings (`settings.html`) is the only place to change how the site looks. It offers the website's settings that make sense on pages people read, in the website's panel style, and keeps the docs site's own:
+## Settings
 
-| Setting | Choices (the first is the default) | Attribute on `<html>` |
-|---|---|---|
-| Colour theme | Dark, Light, Paper, Crimson, Mint, Mono, Auto (Dark or Light, as the device) | `data-theme` |
-| Font set | Pixel, Techno, Wide, Orbital, Zen, Ace | `data-fonts` |
-| Text font | The font set's, Atkinson Hyperlegible, IBM Plex Sans, IBM Plex Serif, System UI | `data-text-font` |
-| Code font | IBM Plex Mono, JetBrains Mono, system monospace | `data-code-font` |
-| Text size | Medium, Small, Large | `data-text-size` |
-| Width | Wide (up to 1376px), Narrow (960px), Full | `data-width` |
-| Corners | Cut, Square | `data-corners` |
-| Background | Grid, Shimmer, Off | `data-backdrop` |
-| Background motion | Off, Drift, Sweep | `data-ambient` |
-| Contents open by default | No, Yes | `data-contents` (this page only) |
+The Settings button in the top bar opens the website's settings panel. The settings both sites share are stored under the same `localStorage` keys, so a choice made on one applies on the other (both are on `lipian-labs.github.io`):
 
-The website's 3D model, Image background, Pointer effects and layouts are left out: they belong to a landing page. What each theme and setting does is in `docs/style/README.md`.
+| Setting | Choices (default first) |
+|---|---|
+| Colour theme | Frost, Dark, Light, Paper, Crimson, Mint, Mono, Frost dark, Blush, Blush dark, Chalk, Auto |
+| Layout | Simple, HUD |
+| Width | Wide, Narrow, Full |
+| Background | Grid, Shimmer, Off |
+| Background motion | Drift, Off, Sweep, Blocks, Lines |
+| Pointer | All, Off, Spotlight, Tilt, Parallax |
+| Corners | Cut, Square |
+| Code font (docs only) | IBM Plex Mono, JetBrains Mono, System |
 
-The settings are kept in `localStorage` under `erpcraft.docs.settings`, as one object with `"v": 2`, and applied by `erpcraft-theme.js` from `<head>`, before the page paints, so a reload never flashes another theme. A stored value that is not one of a setting's choices is that setting's default. Settings stored by the earlier docs site (no `v`) are migrated once: System becomes Auto, Light becomes Paper, High-vis becomes Light, Dark stays; Comfortable becomes Narrow; the old Font becomes Text font (IBM Plex Sans, the old default, becomes the font set's); background squares On becomes Shimmer. Without JavaScript the pages use the defaults (Dark, Pixel with IBM Plex Mono for code, medium text, Wide, cut corners, Grid, no motion), the contents sit in the page above the article, and code blocks have no Copy button.
+The font set is Ace on both sites, with no choice shown. The website's 3D backgrounds and its Image background are left out of the docs: they are drawn in the website's hero, which a docs page has not. Grid shows only in the HUD layout, as on the website, so with the defaults (Simple) the page ground is plain. The Code font is kept under `erpcraft-docs-code-font`. The settings the earlier docs site had of its own (Text font, Text size, Contents open by default) are gone, and what it stored under `erpcraft.docs.settings` is no longer read.
 
-The styles and scripts are in `docs/style/` (see its README).
+How the docs' content is styled within the shell is in `docs/style/README.md`; the shell's own settings and effects are described in the website's README.

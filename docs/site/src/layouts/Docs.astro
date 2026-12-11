@@ -1,0 +1,80 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// Every docs page: the Lipian Labs website's shell (its Base layout, top bar and settings panel,
+// from lipian-labs-website) with the docs' settings, links and head, around a contents menu and
+// the article, then the run facts band where asked and the footer.
+import Base from "lipian-labs-website/src/layouts/Base.astro";
+import Header from "lipian-labs-website/src/components/Header.astro";
+import SettingsPanel from "lipian-labs-website/src/components/SettingsPanel.astro";
+import { withBase } from "lipian-labs-website/src/data/base.ts";
+import Contents from "../components/Contents.astro";
+import DocsScripts from "../components/DocsScripts.astro";
+import Facts from "../components/Facts.astro";
+import { brand, headerLinks } from "../data/nav";
+import { siteFacts } from "../data/records";
+import { docsSettings } from "../data/settings";
+import type { NavItem } from "../data/nav";
+import type { Entry, HeadItem } from "../data/records";
+// After the shell's stylesheets, which Base imports, so the docs' own rules come later.
+import "../../../style/erpcraft-docs.css";
+
+interface Props {
+  title: string;
+  description?: string;
+  /** The header link of the page shown. */
+  nav: NavItem;
+  /** Who wrote the article: it picks the article's stylesheet rules. */
+  kind: "site" | "blueprint" | "report";
+  contents?: { title: string; entries: Entry[] };
+  /** Files the page's generator needs in its head (plasTeX's MathJax and scripts). */
+  head?: HeadItem[];
+  wide?: boolean;
+  facts?: boolean;
+}
+
+const {
+  title,
+  description = "ERPCraft's blueprint and proof reports: what is proven about its books, and the last proof run.",
+  nav,
+  kind,
+  contents,
+  head = [],
+  wide = false,
+  facts = false,
+} = Astro.props;
+const site = siteFacts();
+---
+
+<Base title={title} description={description} settings={docsSettings}>
+  <Fragment slot="head">
+    {
+      head.map((item) =>
+        "stylesheet" in item ? (
+          <link rel="stylesheet" href={item.stylesheet} />
+        ) : (
+          <script is:inline src={item.script}></script>
+        ),
+      )
+    }
+  </Fragment>
+  <Header hasSettings brand={brand} links={headerLinks(nav, site.blueprint)} linksLabel="ERPCraft docs" />
+  <SettingsPanel settings={docsSettings} />
+
+  <div class="page" data-page>
+    <div class:list={["docs", { "docs--wide": wide }]}>
+      {contents && <Contents title={contents.title} entries={contents.entries} />}
+      <main id="main" class:list={["docs-article", `docs-article--${kind}`]} tabindex="-1">
+        <slot />
+      </main>
+    </div>
+    {facts && <Facts facts={site.facts} />}
+    <footer class="foot caption">
+      <p>ERPCraft: the books, proven</p>
+      <p>
+        <a href="https://github.com/lipian-labs/erpcraft">github.com/lipian-labs/erpcraft</a>
+        · <a href={withBase("licences.txt")}>Licences</a>
+      </p>
+    </footer>
+  </div>
+  <DocsScripts />
+</Base>

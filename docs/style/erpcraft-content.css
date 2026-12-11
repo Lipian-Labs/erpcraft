@@ -1,0 +1,274 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * The cut-corner boxes are adapted from the Lipian Labs website (src/styles/hud.css), Copyright
+ * (c) 2026 Lipian Labs, MIT (see NOTICE). Modified by the ERPCraft contributors: applied to the
+ * docs' theorem boxes, code blocks and Copy button, 2026-12-11.
+ *
+ * ERPCraft's docs site: the article (.docs-article) on every page, whoever wrote it: type, links,
+ * mathematics, inline code, tables, and the cut-corner boxes theorems and code blocks sit in.
+ * Written in the website's custom properties (erpcraft-docs.css lists them). The website resets
+ * lists and margins to nothing for its own page; an article needs them back.
+ */
+
+.docs-article {
+  /* Body copy. On Dark (lime on near-black) and Light (dark green on lime) a long text in the
+     theme's ink is hard going, so the article's body copy is softened there; headings, links and
+     everything else keep the ink. Auto is one of the two by the time this applies. */
+  --article-text: var(--fg);
+  --muted: color-mix(in srgb, var(--article-text) 70%, var(--bg));
+  min-width: 0;
+  max-width: var(--measure);
+  color: var(--article-text);
+  font-size: 1rem;
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+
+[data-theme="dark"] .docs-article {
+  --article-text: color-mix(in srgb, var(--fg) 30%, #ececec);
+}
+
+[data-theme="light"] .docs-article {
+  --article-text: color-mix(in srgb, var(--fg) 88%, var(--bg));
+}
+
+.docs-article:focus {
+  outline: none;
+}
+
+/* Headings in the font set's display face, as on the website, but not upper-cased: long titles
+   read better as written. */
+.docs-article :is(h1, h2, h3, h4, .title) {
+  margin: 2rem 0 0.75rem;
+  color: var(--fg);
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  font-synthesis: none;
+  line-height: 1.2;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.docs-article :is(h1, .title) {
+  margin-top: 0;
+  font-size: calc(2.1rem * var(--display-scale));
+}
+
+.docs-article h2 {
+  font-size: calc(1.6rem * var(--display-scale));
+}
+
+.docs-article h3 {
+  font-size: calc(1.25rem * var(--display-scale));
+}
+
+.docs-article h4 {
+  font-size: calc(1.05rem * var(--display-scale));
+}
+
+.docs-article :is(p, ul, ol, dl, blockquote, figure) {
+  margin: 0 0 1rem;
+}
+
+.docs-article ul {
+  padding-left: 1.5rem;
+  list-style: disc;
+}
+
+.docs-article ol {
+  padding-left: 1.5rem;
+  list-style: decimal;
+}
+
+.docs-article li {
+  margin: 0.25rem 0;
+}
+
+.docs-article li > :is(ul, ol) {
+  margin: 0.25rem 0 0;
+}
+
+.docs-article a {
+  color: var(--fg);
+  text-decoration-thickness: 1px;
+}
+
+.docs-article a:hover {
+  text-decoration-thickness: 2px;
+}
+
+.docs-article :target {
+  scroll-margin-top: 1rem;
+}
+
+.docs-article hr {
+  margin: 2rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.docs-article blockquote {
+  padding-left: 1rem;
+  border-left: var(--edge) solid var(--accent-rim, var(--accent));
+}
+
+.docs-article :is(img, svg, video) {
+  max-width: 100%;
+  height: auto;
+}
+
+.docs-article :is(figcaption, caption) {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+/* Mathematics (MathJax) takes the colour of the text around it, and a wide formula scrolls. */
+.docs-article mjx-container {
+  color: inherit;
+}
+
+.docs-article mjx-container[display="true"] {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* ---- Code, inline; blocks are in erpcraft-code.css ------------------------------------------ */
+
+.docs-article :is(code, kbd, samp, .texttt, .ttfamily, .tt, code.verb) {
+  font-family: var(--code);
+}
+
+.docs-article :not(pre) > code {
+  padding: 0.05em 0.3em;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, var(--bg));
+  background: color-mix(in srgb, var(--fg) 6%, var(--bg));
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Tables: in a box that scrolls sideways, so a wide one never widens the page ------------ */
+
+.docs-article :is(.erpcraft-table, .cell-output-display, .tabular-wrapper) {
+  max-width: 100%;
+  margin: 1rem 0 1.5rem;
+  overflow-x: auto;
+}
+
+.docs-article table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.docs-article :is(.erpcraft-table, .cell-output-display) table {
+  margin: 0;
+}
+
+/* Header cells are the website's small captions. */
+.docs-article th {
+  padding: 0.55rem 0.7rem;
+  border-bottom: var(--edge) solid var(--fg);
+  color: var(--fg);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-align: left;
+  text-transform: uppercase;
+  vertical-align: bottom;
+}
+
+.docs-article td {
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.docs-article tbody tr:hover {
+  background: var(--faint);
+}
+
+/* Names and paths in a report's tables break only where the report put <wbr>. */
+.docs-article td code {
+  overflow-wrap: normal;
+}
+
+/* ---- Cut-corner boxes ----------------------------------------------------------------------- */
+
+/* Theorem boxes, code boxes and the Copy button are the website's cut shapes (its hud.css, here
+   in the same custom properties): ::before is the outline, a ring that follows the cut, ::after
+   the surface inside it, so nothing is clipped and focus rings show in full. Each box sets
+   --cut-size, --rim-colour and --fill. With Corners "Square" the cut is nothing. */
+.docs-article div[class$="_thmwrapper"],
+.docs-article :is(div.sourceCode, .code-box),
+.copy-button {
+  --rim: 1px;
+  --rim-colour: var(--line);
+  --fill: transparent;
+  --cut-inner: calc(var(--cut-size) + 0.414 * var(--rim));
+  position: relative;
+  isolation: isolate;
+}
+
+[data-corners="square"] :is(.docs-article div[class$="_thmwrapper"], .docs-article div.sourceCode, .docs-article .code-box, .copy-button) {
+  --cut-inner: var(--rim);
+}
+
+.docs-article div[class$="_thmwrapper"]::before,
+.docs-article :is(div.sourceCode, .code-box)::before,
+.copy-button::before,
+.docs-article div[class$="_thmwrapper"]::after,
+.docs-article :is(div.sourceCode, .code-box)::after,
+.copy-button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.docs-article div[class$="_thmwrapper"]::before,
+.docs-article :is(div.sourceCode, .code-box)::before,
+.copy-button::before {
+  z-index: -2;
+  background: var(--rim-colour);
+  clip-path: polygon(
+    evenodd,
+    var(--cut-size) 0,
+    100% 0,
+    100% calc(100% - var(--cut-size)),
+    calc(100% - var(--cut-size)) 100%,
+    0 100%,
+    0 var(--cut-size),
+    var(--cut-size) 0,
+    var(--cut-inner) var(--rim),
+    var(--rim) var(--cut-inner),
+    var(--rim) calc(100% - var(--rim)),
+    calc(100% - var(--cut-inner)) calc(100% - var(--rim)),
+    calc(100% - var(--rim)) calc(100% - var(--cut-inner)),
+    calc(100% - var(--rim)) var(--rim),
+    var(--cut-inner) var(--rim)
+  );
+}
+
+.docs-article div[class$="_thmwrapper"]::after,
+.docs-article :is(div.sourceCode, .code-box)::after,
+.copy-button::after {
+  z-index: -1;
+  background: var(--fill);
+  clip-path: polygon(
+    var(--cut-inner) var(--rim),
+    calc(100% - var(--rim)) var(--rim),
+    calc(100% - var(--rim)) calc(100% - var(--cut-inner)),
+    calc(100% - var(--cut-inner)) calc(100% - var(--rim)),
+    var(--rim) calc(100% - var(--rim)),
+    var(--rim) var(--cut-inner)
+  );
+}
+
+@media (forced-colors: active) {
+  .docs-article div[class$="_thmwrapper"],
+  .docs-article :is(div.sourceCode, .code-box),
+  .copy-button {
+    border: 1px solid CanvasText;
+  }
+}
