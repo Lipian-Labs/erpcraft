@@ -84,7 +84,9 @@ def banner(background, ink):
 def main():
     here = Path(__file__).parent
     for name, (background, ink) in THEMES.items():
-        (here / f"erpcraft-banner-{name}.svg").write_text(banner(background, ink), encoding="utf-8")
+        (here / f"erpcraft-banner-{name}.svg").write_text(
+            banner(background, ink), encoding="utf-8", newline="\n"
+        )
 
 
 if __name__ == "__main__":
