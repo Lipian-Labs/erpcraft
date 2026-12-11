@@ -25,10 +25,16 @@
 //!   (`20261212090000_tenant_settings.sql`), since a new tenant's record is made for it.
 //! - `country` links to one of the tenant's own countries (#74), as on Company, and Frappe's
 //!   `currency` is `default_currency` here, a link to one of the tenant's own currencies.
+//! - A System Manager reads and changes it, as System Settings' own rule allows. Every signed-in
+//!   user reads it (the All role), because every screen formats dates, times and numbers with it;
+//!   Frappe sends those values to every client when it starts instead.
 //! - Everything else in System Settings (security, login, backups, email, the application name)
 //!   is left out: it is not a tenant's localization.
 
-use erpcraft_meta::{Field, FieldKind, RecordType};
+use erpcraft_meta::PermissionType::{Read, Write};
+use erpcraft_meta::{Field, FieldKind, PermissionRule, RecordType};
+
+use crate::permissions::{ALL_ROLE, SYSTEM_MANAGER_ROLE};
 
 use crate::tenant_settings::{
     DateFormat, FirstDayOfWeek, MAX_LOCALE_LENGTH, SelectOption, TimeFormat,
@@ -60,6 +66,8 @@ pub fn tenant_settings() -> RecordType {
                 .required(),
             ],
         )
+        .permission(PermissionRule::new(SYSTEM_MANAGER_ROLE, &[Read, Write]))
+        .permission(PermissionRule::new(ALL_ROLE, &[Read]))
 }
 
 #[cfg(test)]

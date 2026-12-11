@@ -18,9 +18,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use common::{COMPANY, OTHER_COMPANY, TENANT, TestDb, usd_row};
-use support::{
-    UNITED_STATES, add_user, audit_operations, body, grant_system_manager, platform, records, scope,
-};
+use support::{UNITED_STATES, add_user, audit_operations, body, platform, records, scope};
 
 /// A company to create: no abbreviation, so the server gives it the initials, `LL`.
 fn lipian_labs() -> erpcraft_records::Record {
@@ -255,7 +253,6 @@ async fn the_tenant_settings_are_read_and_replaced_as_one_record() {
     let mut conn = db.connect_as_app().await;
     let records = records(platform());
     let principal = manager(&mut conn).await;
-    grant_system_manager(&mut conn, TENANT, "tenant_settings").await;
     let settings = scope(principal, "tenant_settings");
     let read = records.read(&mut conn, settings, Key::Single).await.unwrap();
     assert_eq!(read.id, None);

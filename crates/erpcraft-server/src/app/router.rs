@@ -23,8 +23,8 @@ use crate::records::record_routes;
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the gates read the client address
 /// from the connection.
 pub fn app(state: AppState) -> Router {
-    let records = record_routes(state.routes())
-        .route_layer(from_fn_with_state(state.clone(), record_gate));
+    let records =
+        record_routes(state.routes()).route_layer(from_fn_with_state(state.clone(), record_gate));
     let auth = auth_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
     Router::new()
         .merge(records)

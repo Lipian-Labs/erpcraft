@@ -79,7 +79,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/db/sqlstate.rs` | Serialization failures and unavailability by SQLSTATE |
 | `src/auth/mod.rs` | Re-exports authentication |
 | `src/auth/bearer.rs` | The bearer token, verified through erpcraft-auth |
-| `src/auth/tenant.rs` | `TENANT_HEADER` and the tenant looked up by name |
+| `src/auth/tenant.rs` | The tenant a request names in `erpcraft_api::TENANT_HEADER`, looked up by name |
 | `src/auth/routes.rs` | Sign-in, refresh and sign-out |
 | `src/auth/time.rs` | ISO 8601 times from erpcraft-auth's timestamps |
 | `src/rate_limit/mod.rs` | Re-exports the gates |

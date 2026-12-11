@@ -9,5 +9,5 @@ mod tenant;
 mod time;
 
 pub(crate) use bearer::{authenticate, is_refused_credential};
+pub use erpcraft_api::TENANT_HEADER;
 pub(crate) use routes::auth_routes;
-pub use tenant::TENANT_HEADER;

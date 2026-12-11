@@ -153,7 +153,7 @@ async fn attempt(
     let claim = Claim { principal: context.principal, key: &plan.key, hash: plan.hash };
     let lifetime = state.config().idempotency_lifetime;
     let mut tx = begin_serializable(state.pool()).await.map_err(ServerError::Database)?;
-    match idempotency::claim(&mut *tx, &claim, lifetime).await? {
+    match idempotency::claim(&mut tx, &claim, lifetime).await? {
         Claimed::Fresh => {}
         Claimed::Replay(reply) => {
             tx.commit().await.map_err(ServerError::Database)?;
@@ -161,8 +161,8 @@ async fn attempt(
         }
         Claimed::Reused => return Err(ServerError::IdempotencyKeyReused),
     }
-    let reply = apply(state, &mut *tx, (context, plan)).await?;
-    idempotency::save(&mut *tx, &claim, &reply).await?;
+    let reply = apply(state, &mut tx, (context, plan)).await?;
+    idempotency::save(&mut tx, &claim, &reply).await?;
     tx.commit().await.map_err(ServerError::Database)?;
     Ok((reply, false))
 }

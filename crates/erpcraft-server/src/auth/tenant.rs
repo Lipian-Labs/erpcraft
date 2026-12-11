@@ -4,13 +4,11 @@
 //! its body instead). An unknown tenant is refused as a refused credential, saying no more.
 
 use axum::http::HeaderMap;
+use erpcraft_api::TENANT_HEADER;
 use erpcraft_auth::TenantId;
 use sqlx::postgres::PgPool;
 
 use crate::respond::ServerError;
-
-/// The header naming the tenant of a request with a bearer token, a refresh or a sign-out.
-pub const TENANT_HEADER: &str = "x-tenant";
 
 /// The longest tenant name (`tenants.name` is `varchar(140)`).
 const MAX_TENANT_NAME_CHARS: usize = 140;

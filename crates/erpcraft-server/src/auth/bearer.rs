@@ -49,10 +49,7 @@ pub(crate) async fn authenticate(
 /// `true` for the errors that mean "no valid credentials", which count against the client
 /// address's rate limit; a database failure does not.
 pub(crate) fn is_refused_credential(error: &ServerError) -> bool {
-    matches!(
-        error,
-        ServerError::Unauthenticated | ServerError::Auth(AuthError::TokenRefused(_))
-    )
+    matches!(error, ServerError::Unauthenticated | ServerError::Auth(AuthError::TokenRefused(_)))
 }
 
 #[cfg(test)]

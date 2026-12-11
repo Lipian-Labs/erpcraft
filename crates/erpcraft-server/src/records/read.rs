@@ -64,7 +64,7 @@ async fn list_page(
     let status = success_status(context, Operation::List)?;
     let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
     let page =
-        state.records().list(&mut *tx, scope(context), page).await.map_err(ServerError::Records)?;
+        state.records().list(&mut tx, scope(context), page).await.map_err(ServerError::Records)?;
     tx.commit().await.map_err(ServerError::Database)?;
     let meta = Meta::page(context.request_id.as_str(), page.next_cursor);
     Ok(envelope_response(status, &Envelope::ok(page.records, meta)))
@@ -78,7 +78,7 @@ async fn read_one(state: &AppState, context: &RecordContext) -> Result<Response,
     let status = success_status(context, Operation::Read)?;
     let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
     let stored =
-        state.records().read(&mut *tx, scope(context), key).await.map_err(ServerError::Records)?;
+        state.records().read(&mut tx, scope(context), key).await.map_err(ServerError::Records)?;
     tx.commit().await.map_err(ServerError::Database)?;
     Ok(ok_response(status, stored.record, &context.request_id))
 }

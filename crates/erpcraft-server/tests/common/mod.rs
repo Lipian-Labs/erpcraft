@@ -179,9 +179,8 @@ impl Fixture {
         let response = self.router.clone().oneshot(request).await.expect("the router answers");
         let status = response.status();
         let headers = response.headers().clone();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read the body");
+        let bytes =
+            axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("read the body");
         let body = if bytes.is_empty() {
             Value::Null
         } else {

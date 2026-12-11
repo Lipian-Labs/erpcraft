@@ -78,8 +78,13 @@ async fn unknown_routes_and_wrong_methods_answer_envelopes() {
         let reply = fixture.send(get(uri)).await;
         assert_envelope_error(&reply, StatusCode::NOT_FOUND, "NOT_FOUND");
     }
-    let wrong = Request::builder().method(Method::DELETE).uri(COMPANIES).body(Body::empty());
-    let reply = fixture.send(wrong.unwrap()).await;
+    // The gate comes first on a path that exists: who asks is settled before what the path
+    // takes, so a caller without credentials is told to sign in, not which methods there are.
+    let anonymous = Request::builder().method(Method::DELETE).uri(COMPANIES).body(Body::empty());
+    let reply = fixture.send(anonymous.unwrap()).await;
+    assert_envelope_error(&reply, StatusCode::UNAUTHORIZED, "UNAUTHENTICATED");
+    let user = fixture.user("ana@example.com", &[]).await;
+    let reply = fixture.call(&user, (Method::DELETE, COMPANIES), None).await;
     assert_envelope_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED");
     assert!(reply.header("allow").is_some_and(|allow| allow.contains("POST")), "{reply:?}");
     fixture.finish().await;

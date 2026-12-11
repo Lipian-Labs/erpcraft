@@ -122,9 +122,8 @@ async fn record_key(
     let Path(mut params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
         .await
         .map_err(|_| ServerError::BadRequest("The path could not be read."))?;
-    let value = params
-        .remove(param)
-        .ok_or(ServerError::Internal("a record path lacks its parameter"))?;
+    let value =
+        params.remove(param).ok_or(ServerError::Internal("a record path lacks its parameter"))?;
     if param == NAME_PARAM {
         return Ok(RecordKey::Name(value));
     }

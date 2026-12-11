@@ -50,7 +50,8 @@ impl AppState {
     /// # Errors
     /// [`StartError`] if the sign-in service can't start or the schema's routes are refused.
     pub fn new(pool: PgPool, config: Config) -> Result<Self, StartError> {
-        let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).map_err(StartError::Auth)?;
+        let auth =
+            AuthService::new(pool.clone(), Arc::new(SystemClock)).map_err(StartError::Auth)?;
         Self::with_auth(pool, auth, config)
     }
 

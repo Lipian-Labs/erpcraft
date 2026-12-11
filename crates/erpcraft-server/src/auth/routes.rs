@@ -107,11 +107,7 @@ async fn refreshed(
 ) -> Result<SessionResponse, ServerError> {
     let RefreshRequest { refresh_token } = read_body(body)?;
     let tenant = tenant_from_headers(state.pool(), headers).await?;
-    let tokens = state
-        .auth()
-        .refresh(tenant, &refresh_token)
-        .await
-        .map_err(from_auth)?;
+    let tokens = state.auth().refresh(tenant, &refresh_token).await.map_err(from_auth)?;
     session_response(&tokens)
 }
 
