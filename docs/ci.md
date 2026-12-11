@@ -54,6 +54,8 @@ flowchart LR
     blueprint -. on develop only .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
 
+A pull request that only changes files no heavy check reads skips the heavy checks: the `What changed` job reads the changed paths and `scripts/ci-areas.sh` decides. The list is short on purpose (Markdown outside the blueprint and the reports, licence files, `docs/brand/`, `.claude/`, the issue templates and review configuration); any other path, or a list that could not be read whole, runs everything. The rule is taken from the base branch, so a pull request cannot loosen the rule it is judged by. `ci` still needs `ci-approved` to turn green, and a push to `develop` or `main` always runs everything.
+
 On `develop` (a push, or a run started by hand there), the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. A merge through the `merge-approved` label is made by GitHub's bot, whose push starts no workflow, and neither does anything else the bot does. So `after-merge.yml` follows `ci.yml` and `merge-approved.yml` (a `workflow_run`, which is exempt from that rule) and, when the tip of `develop` has no CI run, starts one. The publish job never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
 Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.
