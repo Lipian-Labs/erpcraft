@@ -9,6 +9,7 @@ use reqwest::Method;
 
 use crate::client::{Client, to_json};
 use crate::error::ClientError;
+use crate::key::IdempotencyKey;
 use crate::path::{RecordRef, collection_path, list_query, record_path};
 use crate::wire::{decode, decode_empty};
 
@@ -36,6 +37,8 @@ pub struct Written<T> {
     /// Whether the server had already done this write for the same idempotency key and sent its
     /// answer again (`idempotency-replayed: true`), as after a retry whose first answer was lost.
     pub replayed: bool,
+    /// The idempotency key the write was sent with.
+    pub idempotency_key: Option<IdempotencyKey>,
 }
 
 impl Client {
@@ -124,7 +127,7 @@ impl Client {
         let path = record_path(record_type, record)?;
         let call = self.call(Method::DELETE, &path, (self.signed()?, None));
         let reply = decode_empty(self.exchange_record(call).await?)?;
-        Ok(Written { data: (), replayed: reply.replayed })
+        Ok(Written { data: (), replayed: reply.replayed, idempotency_key: reply.key })
     }
 
     /// Reads the record of a single record type (`GET /api/v1/<path>`), such as the tenant's
@@ -164,6 +167,6 @@ impl Client {
         let body = to_json(body)?;
         let call = self.call(method, path, (self.signed()?, body));
         let reply = decode::<Record>(self.exchange_record(call).await?)?;
-        Ok(Written { data: reply.data, replayed: reply.replayed })
+        Ok(Written { data: reply.data, replayed: reply.replayed, idempotency_key: reply.key })
     }
 }

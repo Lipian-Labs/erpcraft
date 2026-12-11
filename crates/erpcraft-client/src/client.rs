@@ -147,14 +147,15 @@ impl Client {
         &self.session
     }
 
-    /// Sends `call` with its retries; a write gets one fresh idempotency key for all of them.
+    /// Sends a call to a sign-in route with its retries, without an idempotency key: the server
+    /// takes none there (`erpcraft-server`'s `auth/routes.rs`: sign-in and refresh issue new
+    /// tokens a replay would hand out spent, and signing out twice changes nothing). So nothing
+    /// can fail before the request is sent.
     ///
     /// # Errors
-    /// [`ClientError::Random`] without random bytes for the key; [`ClientError::Transport`] and
-    /// [`ClientError::BodyTooLarge`].
+    /// [`ClientError::Transport`] and [`ClientError::BodyTooLarge`].
     pub(crate) async fn exchange(&self, call: Call) -> Result<Answer, ClientError> {
-        let key = if is_write(&call.method) { Some(IdempotencyKey::random()?) } else { None };
-        self.transport.send(&prepare(call, key)).await
+        self.transport.send(&prepare(call, None)).await
     }
 
     /// As [`Client::exchange`] for a record route: a write sends the caller's key when this
@@ -215,7 +216,9 @@ fn http_client() -> Result<reqwest::Client, reqwest::Error> {
 /// # Errors
 /// [`ClientError::Convert`] if it cannot be written as JSON.
 pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<Option<Vec<u8>>, ClientError> {
-    serde_json::to_vec(value).map(Some).map_err(ClientError::Convert)
+    serde_json::to_vec(value)
+        .map(Some)
+        .map_err(|source| ClientError::Convert { source, idempotency_key: None })
 }
 
 #[cfg(test)]

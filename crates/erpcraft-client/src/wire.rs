@@ -108,6 +108,8 @@ pub(crate) struct Reply<T> {
     pub(crate) meta: Option<Meta>,
     /// Whether the server replayed an earlier answer for the same idempotency key.
     pub(crate) replayed: bool,
+    /// The idempotency key the request was sent with.
+    pub(crate) key: Option<IdempotencyKey>,
 }
 
 /// The envelope's data of `answer`.
@@ -119,11 +121,12 @@ pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<Reply<T>, Cl
     if !SUCCESS.contains(&answer.status) {
         return Err(failure(answer));
     }
-    let status = answer.status;
-    let envelope: Envelope<T> = serde_json::from_slice(&answer.body)
-        .map_err(|source| ClientError::Decode { status, source: Some(source) })?;
-    let data = envelope.data.ok_or(ClientError::Decode { status, source: None })?;
-    Ok(Reply { data, meta: Some(envelope.meta), replayed: answer.replayed })
+    let Answer { status, replayed, key, body, .. } = answer;
+    let undecoded = |source| ClientError::Decode { status, source, idempotency_key: key.clone() };
+    let envelope: Envelope<T> =
+        serde_json::from_slice(&body).map_err(|source| undecoded(Some(source)))?;
+    let data = envelope.data.ok_or_else(|| undecoded(None))?;
+    Ok(Reply { data, meta: Some(envelope.meta), replayed, key })
 }
 
 /// A successful answer with no data (`204`, or a body that is ignored).
@@ -141,7 +144,7 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
             .ok()
             .map(|envelope| envelope.meta)
     };
-    Ok(Reply { data: (), meta, replayed: answer.replayed })
+    Ok(Reply { data: (), meta, replayed: answer.replayed, key: answer.key })
 }
 
 /// The error of a failed answer: the server's error envelope, or just its status.
@@ -247,7 +250,12 @@ mod tests {
     #[test]
     fn a_success_that_is_not_the_envelope_or_lacks_data_is_a_decode_error() {
         let not_envelope = decode::<Record>(answer(200, &json!([1, 2])));
-        assert!(matches!(not_envelope, Err(ClientError::Decode { status: 200, source: Some(_) })));
+        let Err(error @ ClientError::Decode { status: 200, source: Some(_), .. }) = &not_envelope
+        else {
+            panic!("{not_envelope:?}");
+        };
+        // A write's answer that could not be read keeps the write's key.
+        assert_eq!(error.idempotency_key(), Some(&key()));
         let body = json!({"data": null, "error": null,
             "meta": {"request_id": "r3", "cursor": null, "has_more": null}});
         let no_data = decode::<Record>(answer(200, &body));

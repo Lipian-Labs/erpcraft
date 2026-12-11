@@ -7,12 +7,17 @@
 //!   Refreshes wait their turn on an async mutex (`futures-util`'s, which needs no runtime and
 //!   so works in a browser too), and a refresh whose session was refreshed while it waited uses
 //!   that pair instead of exchanging again.
-//! - **Generations.** Every change of the credentials starts a new generation; a refresh
-//!   installs its reply only if the generation is still the one it started from, so a sign-in,
-//!   sign-out or API key that came meanwhile wins.
-//! - **Sign-out always signs out here.** The credentials are forgotten first; when the server
-//!   was not reached or its answer was lost, the error carries a [`Revocation`] for
-//!   [`Client::revoke`] to try again.
+//! - **Generations and lineages.** Every change of the credentials starts a new generation; a
+//!   refresh installs its reply only if the generation is still the one it started from, so a
+//!   sign-in, sign-out or API key that came meanwhile wins. A waiting refresh uses another's
+//!   pair only when it rotated the same session (same lineage), never a new sign-in's.
+//! - **A lost refresh spends the token.** When a refresh may have reached the server but its
+//!   answer did not arrive whole, the server may have rotated the token, and presenting it
+//!   again would look like reuse; the session is marked before the next refresh's turn, and
+//!   refreshing it gives [`ClientError::RefreshSpent`] without asking the server.
+//! - **Sign-out always signs out here.** The credentials are forgotten first; unless the server
+//!   answered with a refusal, the error carries a [`Revocation`] for [`Client::revoke`] to try
+//!   again.
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -24,6 +29,7 @@ use crate::client::{Client, to_json};
 use crate::credentials::{AfterWait, Bearer, Credentials, RefreshTicket, Store};
 use crate::error::ClientError;
 use crate::path::auth_path;
+use crate::transport::certainly_unsent;
 use crate::wire::{Signature, decode, decode_empty};
 
 /// The credentials every clone of a client shares, and the turn refreshes wait for.
@@ -88,14 +94,15 @@ impl Client {
     }
 
     /// Exchanges the session's refresh token for a new pair (`POST /api/v1/auth/refresh`) and
-    /// keeps it. Clones refresh one at a time; one that waited while another refreshed returns
-    /// that pair without asking the server.
+    /// keeps it. Clones refresh one at a time; one that waited while another refreshed the same
+    /// session returns that pair without asking the server.
     ///
     /// # Errors
     /// [`ClientError::NotSignedIn`] without a session (an API key has none to refresh);
     /// [`ClientError::CredentialsChanged`] when a sign-out, sign-in or API key replaced the
-    /// session meanwhile; [`ClientError::Api`] with `UNAUTHENTICATED` when the refresh token
-    /// was used or expired.
+    /// session meanwhile; [`ClientError::RefreshSpent`] when an earlier refresh may have spent
+    /// the token without its answer arriving; [`ClientError::Api`] with `UNAUTHENTICATED` when
+    /// the refresh token was used or expired.
     pub async fn refresh(&self) -> Result<SessionResponse, ClientError> {
         let state = self.session_state();
         let ticket = state.with(|store| store.refresh_ticket()).ok_or(ClientError::NotSignedIn)?;
@@ -104,8 +111,18 @@ impl Client {
             AfterWait::Proceed => {}
             AfterWait::Current(session) => return Ok(session),
             AfterWait::Changed => return Err(ClientError::CredentialsChanged),
+            AfterWait::Spent => return Err(ClientError::RefreshSpent),
         }
-        let session = self.exchange_refresh(&ticket).await?;
+        let session = match self.exchange_refresh(&ticket).await {
+            Ok(session) => session,
+            Err(error) => {
+                // Marked before the turn is released, so no waiter presents the token.
+                if may_have_rotated(&error) {
+                    state.with(|store| store.mark_spent(&ticket));
+                }
+                return Err(error);
+            }
+        };
         if state.with(|store| store.install_refreshed(&ticket, session.clone())) {
             Ok(session)
         } else {
@@ -118,9 +135,10 @@ impl Client {
     /// revoked where it was made.
     ///
     /// # Errors
-    /// [`ClientError::NotSignedIn`] without credentials; [`ClientError::SignOutIncomplete`] when
-    /// the server was not reached or its answer was lost (retry with [`Client::revoke`]); the
-    /// server's refusal otherwise.
+    /// [`ClientError::NotSignedIn`] without credentials; the server's refusal (an API error with
+    /// a client status other than `429`); else [`ClientError::SignOutIncomplete`] (retry with
+    /// [`Client::revoke`]), whether the request was not sent, not answered or answered with a
+    /// failure.
     pub async fn sign_out(&self) -> Result<(), ClientError> {
         let credentials = self.session_state().with(Store::take);
         let bearer = credentials.bearer().ok_or(ClientError::NotSignedIn)?;
@@ -163,10 +181,24 @@ impl Client {
 /// The error of a sign-out whose server call failed: [`ClientError::SignOutIncomplete`] with
 /// `revocation` when the server may not have ended the session, else the server's refusal.
 fn sign_out_error(error: ClientError, revocation: Revocation) -> ClientError {
-    if error.server_unreached() {
-        ClientError::SignOutIncomplete { revocation, source: Box::new(error) }
-    } else {
+    if error.server_refused() {
         error
+    } else {
+        ClientError::SignOutIncomplete { revocation, source: Box::new(error) }
+    }
+}
+
+/// Whether a failed refresh may have reached the server and rotated the token, so the stored
+/// refresh token may be spent. Conservative: only a failure that certainly sent nothing (the
+/// body could not be written, the request could not be built or, natively, no connection was
+/// made) or the server's own refusal (a client status: it rotated nothing) leaves it usable.
+fn may_have_rotated(error: &ClientError) -> bool {
+    const SERVER_ERRORS: u16 = 500;
+    match error {
+        ClientError::Transport { source, .. } => !certainly_unsent(source),
+        ClientError::Api { status, .. } => *status >= SERVER_ERRORS,
+        ClientError::Convert { idempotency_key: None, .. } | ClientError::InvalidPath(_) => false,
+        _ => true,
     }
 }
 
@@ -203,6 +235,44 @@ mod tests {
         };
         let error = sign_out_error(refused, revocation());
         assert_eq!(error.code(), Some(ErrorCode::Unauthenticated));
+    }
+
+    #[test]
+    fn a_sign_out_that_failed_before_sending_keeps_its_revocation() {
+        let unsent = ClientError::InvalidPath("sign-out".to_owned());
+        let error = sign_out_error(unsent, revocation());
+        assert!(matches!(error, ClientError::SignOutIncomplete { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_refresh_whose_answer_may_be_lost_counts_as_rotated() {
+        let lost = [
+            ClientError::Http { status: 502, request_id: None, idempotency_key: None },
+            ClientError::BodyTooLarge { status: 200, limit: 1, idempotency_key: None },
+            ClientError::Decode { status: 200, source: None, idempotency_key: None },
+            unauthenticated(500),
+        ];
+        for error in lost {
+            assert!(may_have_rotated(&error), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_refused_or_never_sent_leaves_the_token_usable() {
+        let unbuilt = reqwest::Client::new().get("not a url").build().unwrap_err();
+        assert!(certainly_unsent(&unbuilt));
+        let unsent = ClientError::Transport { source: unbuilt, idempotency_key: None };
+        assert!(!may_have_rotated(&unsent));
+        assert!(!may_have_rotated(&unauthenticated(401)));
+    }
+
+    fn unauthenticated(status: u16) -> ClientError {
+        ClientError::Api {
+            status,
+            error: ApiError::new(ErrorCode::Unauthenticated, "Sign in again."),
+            request_id: None,
+            idempotency_key: None,
+        }
     }
 
     #[test]
