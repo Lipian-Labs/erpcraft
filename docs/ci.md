@@ -51,7 +51,10 @@ flowchart LR
     lean --> gate
     blueprint --> gate
     gate[CI gate] --> status([Posts the commit status ci:<br/>the one required check])
+    blueprint -. on develop only .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
+
+On a push to `develop`, the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. It never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
 Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.
 
@@ -83,7 +86,7 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 
 | Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
 |---|---|---|---|---|---|
-| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci` | posts the `ci` commit status | no |
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write` and `id-token: write` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
 | `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
 | `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |

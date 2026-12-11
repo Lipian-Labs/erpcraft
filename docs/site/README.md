@@ -29,7 +29,7 @@ python3 -m venv ~/.venvs/erpcraft-docs
 
 The task puts `~/.venvs/erpcraft-docs/bin` ahead of the distribution's `PATH`. It tries every distribution `wsl --list` names and takes the first with the tools; `ERPCRAFT_WSL_DISTRO` names one instead.
 
-Serve it over HTTP: on `file://` browsers block the dependency graph's WebAssembly. `site/` is never committed; CI keeps it as the `docs-site` artifact. This server stands in until the ERP app serves its own documentation.
+Serve it over HTTP: on `file://` browsers block the dependency graph's WebAssembly. `site/` is never committed; CI keeps it as the `docs-site` artifact, and on every push to `develop` publishes it to GitHub Pages at <https://lipian-labs.github.io/erpcraft/> (`docs/ci.md`). This server stands in until the ERP app serves its own documentation.
 
 ## Pages
 

@@ -6,7 +6,7 @@ An open-source ERP suite in Rust, ported from ERPNext (PostgreSQL, a GPUI deskto
 
 - [The plan](docs/plan.md): scope, licence, architecture, the proof layers, the standards and the phases.
 - [What the proofs cost](docs/phase0-proof-cost.md): the Phase 0 spike's measurements.
-- The blueprint and the proof reports as a site: `cargo xtask docs --serve` ([docs/site](docs/site/README.md)).
+- The blueprint and the proof reports as a site: published from `develop` at <https://lipian-labs.github.io/erpcraft/>, or built locally with `cargo xtask docs --serve` ([docs/site](docs/site/README.md)).
 
 ## Where it comes from
 
