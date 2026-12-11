@@ -12,3 +12,7 @@ ERPCraft's Rust crates, one folder per crate, named `erpcraft-*` (see `docs/plan
 | `erpcraft-permissions` | Permission checks over Postgres: loads what the decision reads, and filters lists in SQL |
 | `erpcraft-audit` | The audit log over Postgres: one row per operation on a record in the change's own transaction, and a record's history read with the permission to read the record |
 | `erpcraft-files` | Attachments: upload checks (names, sizes, kinds by content), content storage on a shared folder or S3 keyed by tenant and SHA-256, and the attachment service |
+| `erpcraft-api` | The shapes the HTTP API puts on the wire: the response envelope, error codes, pagination and the sign-in bodies, shared by the server and the client |
+| `erpcraft-records` | Create, read, change, list and delete for any record type over Postgres, from its definition: names and links turned into ids, child rows, permissions and the audit row on every operation |
+| `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness |
+| `erpcraft-client` | The typed client of the HTTP API, for the Dashboard, station programs and the phone; native and wasm32 |
