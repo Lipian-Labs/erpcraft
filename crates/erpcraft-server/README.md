@@ -129,7 +129,8 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 
 - A trusted-proxy setting, so a deployment behind a reverse proxy can take the client address from a forwarded header it trusts; until then every request behind a proxy shares the proxy's address limit.
 - The clean-up job for expired idempotency keys and old rate-limit windows (the queries are above; the indexes are in place).
-- CORS: the browser UI decides its origins.
+- CORS: the browser UI decides its origins; the browser test of the client settles the headers (issue #48).
+- A test that connects to Postgres over TLS: `sslmode=require` and `verify-full` build but nothing connects that way yet (issue #47).
 - Deleting a record through the API can leave its attachments' content queued for erpcraft-files' sweep, and nothing in this server runs the sweep: the sweeper needs a consumer (issue #45).
 - The change feed (WebSocket), background jobs and the history route of the audit log.
 - Tenant names outside ASCII in `x-tenant`.
