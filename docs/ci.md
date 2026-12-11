@@ -83,9 +83,9 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 
 | Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
 |---|---|---|---|---|---|
-| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request | `contents: read`; `statuses: write` in the two jobs that post `ci` | posts the `ci` commit status | no |
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci` | posts the `ci` commit status | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
-| `triage.yml` | pull request (`pull_request_target`), issue | the base branch only, never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
+| `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
 | `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |
 
 What keeps an outside pull request from doing harm:
