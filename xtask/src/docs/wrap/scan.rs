@@ -147,15 +147,6 @@ pub(super) fn first_between(text: &str, open: &str, close: &str) -> Option<Range
     Some(start..cursor.position())
 }
 
-/// `range`, made longer by the white space that follows it in `text`.
-pub(super) fn with_space_after(text: &str, range: Range<usize>) -> Range<usize> {
-    let Some(mut cursor) = Cursor::at(text, range.end) else {
-        return range;
-    };
-    cursor.space();
-    range.start..cursor.position()
-}
-
 /// `text` with `replacement` in place of the bytes in `range`.
 pub(super) fn replaced(text: &str, range: &Range<usize>, replacement: &str) -> String {
     let before = text.get(..range.start).unwrap_or(text);
@@ -222,11 +213,10 @@ mod tests {
     }
 
     #[test]
-    fn stretches_are_found_lengthened_and_replaced() {
+    fn stretches_are_found_and_replaced() {
         let text = "one <nav>links</nav>  \n two";
         let nav = first_between(text, "<nav>", "</nav>").unwrap();
         assert_eq!(replaced(text, &nav, ""), "one   \n two");
-        assert_eq!(replaced(text, &with_space_after(text, nav), "[]"), "one []two");
         assert!(first_between(text, "<nav>", "</header>").is_none());
     }
 }

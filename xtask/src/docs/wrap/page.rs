@@ -159,7 +159,8 @@ mod tests {
         assert_eq!((&chapter["number"], &chapter["current"]), (&json!("1"), &json!(true)));
         assert_eq!(labels(&chapter["children"]), ["Posting & journal", "Theorem"]);
         let body = &record.body;
-        assert!(!body.contains("<header>") && !body.contains("prev_up_next"), "{body}");
+        // plasTeX's page header goes; the header inside a Lean pop-up stays.
+        assert!(!body.contains("doc_title") && !body.contains("prev_up_next"), "{body}");
         assert!(body.contains(&format!("<a href=\"{POSTING}\" class=\"lean_decl\">")), "{body}");
         assert!(body.contains("<script type=\"text/javascript\" src=\"js/plastex.js\"></script>"));
     }

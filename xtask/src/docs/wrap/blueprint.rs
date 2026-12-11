@@ -133,11 +133,7 @@ fn theorem_entries(page: &str) -> Result<Vec<Entry>, WrapError> {
 }
 
 /// The contents menu of the blueprint page `name`, whose body, cleaned, is `page`.
-fn blueprint_contents(
-    name: &str,
-    page: &str,
-    chapters: &[Chapter],
-) -> Result<Contents, WrapError> {
+fn blueprint_contents(name: &str, page: &str, chapters: &[Chapter]) -> Result<Contents, WrapError> {
     let mut entries =
         vec![Entry { is_current: name == OVERVIEW, ..Entry::link(OVERVIEW, "Overview") }];
     for Chapter { href, number, title } in chapters {
@@ -254,11 +250,13 @@ mod tests {
 
     /// The numbers, labels and current marks of `entries`, and of the entries under each.
     fn shape(entries: &[Entry]) -> Vec<(Option<&str>, &str, bool, usize)> {
-        let shape = |entry: &Entry| {
-            let number = entry.number.as_deref();
-            (number, entry.label.as_str(), entry.is_current, entry.children.len())
-        };
-        entries.iter().map(shape).collect()
+        entries
+            .iter()
+            .map(|entry| {
+                let number = entry.number.as_deref();
+                (number, entry.label.as_str(), entry.is_current, entry.children.len())
+            })
+            .collect()
     }
 
     #[test]

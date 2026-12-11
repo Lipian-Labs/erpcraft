@@ -57,7 +57,8 @@ pub(crate) fn build(project: &Path) -> Result<PathBuf, XtaskError> {
         return Err(XtaskError::Missing { path: lock, hint: LOCK_HINT });
     }
     if needs_install(project) {
-        Step { name: "site packages", words: &[npm(), "ci"], hint: INSTALL_HINT }.run_in(project)?;
+        Step { name: "site packages", words: &[npm(), "ci"], hint: INSTALL_HINT }
+            .run_in(project)?;
     }
     Step { name: "site", words: &[npm(), "run", "build"], hint: BUILD_HINT }.run_in(project)?;
     let built = project.join("dist");
