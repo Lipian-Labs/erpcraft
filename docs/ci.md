@@ -77,21 +77,21 @@ flowchart TD
 | `LARGE_PROOFS_RUNNER_32GB` | 32 GB | `blacksmith-8vcpu-ubuntu-2404` |
 | `LARGE_PROOFS_RUNNER_64GB` | 64 GB | `blacksmith-16vcpu-ubuntu-2404` |
 
-Only a maintainer can start it by hand, and the run's summary names the branch and commit it checked, so a result from a feature branch is not mistaken for `develop`'s. The workflow does not gate merging: a failed large proof is found within a month, or at once when a maintainer runs it after changing that code. Its timeouts cap one full run at 14 runner-hours in the worst case; the measured proofs take 13 to 37 minutes each, and the three never-run ones are unknown.
+Only a maintainer can start it by hand, and the run's summary names the branch and commit it checked, so a result from a feature branch is not mistaken for `develop`'s. The workflow does not gate merging. A broken large proof is found by the next monthly run, or at once when a maintainer runs it after changing that code; that holds only while both runner variables are set and the monthly run itself completes, so a skipped or failed run needs looking at, not ignoring. Its timeouts cap one full run at 14 runner-hours in the worst case; the measured proofs take 13 to 37 minutes each, and the three never-run ones are unknown.
 
 ## Who can start what
 
-| Workflow | Starts on | Runs code from | Token can write | Paid runners |
-|---|---|---|---|---|
-| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request | the `ci` status only | no |
-| `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | auto-merge on that pull request | no |
-| `triage.yml` | pull request, issue | the base branch only, never the pull request | labels | no |
-| `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | nothing | yes |
+| Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
+|---|---|---|---|---|---|
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request | `contents: read`; `statuses: write` in the two jobs that post `ci` | posts the `ci` commit status | no |
+| `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
+| `triage.yml` | pull request (`pull_request_target`), issue | the base branch only, never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
+| `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |
 
 What keeps an outside pull request from doing harm:
 
-- **Approval before anything runs.** The repository requires a maintainer's approval for workflow runs from every outside contributor.
-- **No secrets.** The repository has none, and a fork's pull request gets a read-only token whatever the workflow asks for.
+- **Approval before the pull request's code runs.** The repository requires a maintainer's approval for workflow runs from every outside contributor. This does not cover `triage.yml`: it runs on `pull_request_target`, which GitHub starts without that approval (see the last point).
+- **No secrets.** The repository has none. On the `pull_request` event a fork's pull request gets a read-only token whatever the workflow asks for; `triage.yml` is the exception, with a token that can write.
 - **No paid minutes.** The only workflow on paid runners cannot be started by a pull request.
 - **Labels are maintainers' only.** `ci-approved` and `merge-approved` cannot be added by the author of an outside pull request.
 - **`triage.yml` runs on `pull_request_target`,** which has a token that can write. It is safe only while it never checks out or runs the pull request's code; keep it that way.
