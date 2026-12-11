@@ -1,0 +1,364 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * Adapted from the Lipian Labs website (src/styles/fonts.css), Copyright (c) 2026 Lipian Labs, MIT
+ * (see NOTICE). Modified by the ERPCraft contributors: relative font paths, the docs site's own
+ * reading and code fonts, and the text font setting, 2026-12-11.
+ *
+ * ERPCraft's docs site: every font file and the font settings. The page wrapper
+ * (xtask/src/docs/wrap/) links it first, before erpcraft-themes.css and erpcraft.css.
+ *
+ * A font set (Settings: "Font set", data-fonts on <html>) is the website's pair: a display face for
+ * headings, the header and the navigation labels (--display), and a text face for body copy and
+ * the chrome's small labels (--text). Their scales even out how large each face looks at the same
+ * size. The selectors are not tied to :root, so a sample on the settings page can show its own set.
+ * "Text font" (data-text-font) can put another face on body copy for comfortable reading; code is
+ * always in a monospace face ("Code font", data-code-font).
+ *
+ * Every file is self-hosted under fonts/, with its licence beside it; all are SIL OFL 1.1:
+ * fonts/<name>/OFL.txt for the website's faces, fonts/OFL.txt for IBM Plex,
+ * fonts/OFL-atkinson-hyperlegible.txt and fonts/OFL-jetbrains-mono.txt. A browser downloads a file
+ * only when the page uses its face.
+ */
+
+/* ---- The website's faces ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: "Silkscreen";
+  src: url("fonts/silkscreen/silkscreen-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Silkscreen";
+  src: url("fonts/silkscreen/silkscreen-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("fonts/space-mono/space-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("fonts/space-mono/space-mono-latin-700-normal.woff2") format("woff2");
+  font-weight: 500 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Tektur";
+  src: url("fonts/tektur/tektur-latin-wght-normal.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("fonts/chakra-petch/chakra-petch-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("fonts/chakra-petch/chakra-petch-latin-700-normal.woff2") format("woff2");
+  font-weight: 500 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Michroma";
+  src: url("fonts/michroma/michroma-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Oxanium";
+  src: url("fonts/oxanium/oxanium-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Orbitron";
+  src: url("fonts/orbitron/orbitron-latin-wght-normal.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("fonts/rajdhani/rajdhani-latin-500-normal.woff2") format("woff2");
+  font-weight: 400 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("fonts/rajdhani/rajdhani-latin-700-normal.woff2") format("woff2");
+  font-weight: 600 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Zen Dots";
+  src: url("fonts/zen-dots/zen-dots-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Bruno Ace";
+  src: url("fonts/bruno-ace/bruno-ace-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* ---- The docs site's reading and code faces (Text font, Code font) ------------------------ */
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-sans-latin-400-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: italic;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-sans-latin-600-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Serif";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-serif-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Serif";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-serif-latin-400-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Serif";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/ibm-plex-serif-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Serif";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-serif-latin-600-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Serif";
+  font-style: italic;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-serif-latin-600-italic.woff2") format("woff2");
+}
+
+/* Atkinson Hyperlegible comes in 400 and 700 only: medium and bold use the 700. */
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-latin-400-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: italic;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-latin-700-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+}
+
+/* ---- Font sets: the website's six, Pixel the default (also without JavaScript) ------------- */
+
+:root,
+[data-fonts="pixel"] {
+  --fallback: ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
+  --display: "Silkscreen", var(--fallback);
+  --display-weight: 400;
+  --display-scale: 0.82;
+  --text: "Space Mono", var(--fallback);
+  --text-scale: 0.95;
+}
+
+[data-fonts="techno"] {
+  --display: "Tektur", var(--fallback);
+  --display-weight: 700;
+  --display-scale: 1;
+  --text: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  --text-scale: 1.05;
+}
+
+[data-fonts="wide"] {
+  --display: "Michroma", ui-sans-serif, system-ui, sans-serif;
+  --display-weight: 400;
+  --display-scale: 0.74;
+  --text: "Oxanium", ui-sans-serif, system-ui, sans-serif;
+  --text-scale: 1.05;
+}
+
+[data-fonts="orbital"] {
+  --display: "Orbitron", ui-sans-serif, system-ui, sans-serif;
+  --display-weight: 800;
+  --display-scale: 0.86;
+  --text: "Rajdhani", ui-sans-serif, system-ui, sans-serif;
+  --text-scale: 1.16;
+}
+
+[data-fonts="zen"] {
+  --display: "Zen Dots", ui-sans-serif, system-ui, sans-serif;
+  --display-weight: 400;
+  --display-scale: 0.74;
+  --text: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  --text-scale: 1.05;
+}
+
+[data-fonts="ace"] {
+  --display: "Bruno Ace", ui-sans-serif, system-ui, sans-serif;
+  --display-weight: 400;
+  --display-scale: 0.76;
+  --text: "Oxanium", ui-sans-serif, system-ui, sans-serif;
+  --text-scale: 1.05;
+}
+
+/* ---- What the pages use -------------------------------------------------------------------- */
+
+/* --k-display: headings, the wordmark, the header's links. --k-ui: the chrome's small labels
+   (buttons, captions, chips, the contents menu), always the set's text face so the chrome is the
+   same whatever the Text font. --k-sans: body copy. --k-mono: code. --k-body-scale evens out the
+   body face's size; the other Text fonts need none. */
+:root {
+  --k-display: var(--display);
+  --k-display-weight: var(--display-weight);
+  --k-display-scale: var(--display-scale);
+  --k-ui: var(--text);
+  --k-sans: var(--text);
+  --k-body-scale: var(--text-scale);
+  --k-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+html[data-text-font="atkinson"] {
+  --k-sans: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --k-body-scale: 1;
+}
+
+html[data-text-font="plex-sans"] {
+  --k-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --k-body-scale: 1;
+}
+
+html[data-text-font="plex-serif"] {
+  --k-sans: "IBM Plex Serif", Georgia, "Times New Roman", serif;
+  --k-body-scale: 1;
+}
+
+html[data-text-font="system"] {
+  --k-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --k-body-scale: 1;
+}
+
+html[data-code-font="jetbrains"] {
+  --k-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+html[data-code-font="system"] {
+  --k-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
