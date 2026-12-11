@@ -116,7 +116,7 @@ Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic c
 |---|---|---|
 | Passwords | argon2id, 16-byte salt | Safe: a memory-hard hash; a quantum computer gains little on a guessing attack |
 | Access tokens, refresh tokens, API keys | 32 random bytes from the operating system, stored as SHA-256 | Safe: 256-bit secrets, and no signature to forge. This is one more reason tokens stay opaque and are not JWTs |
-| Attachments' content key | SHA-256 | Safe. The HTTP API's idempotency request hash (#13, not merged yet) is proposed as SHA-256 too |
+| Attachments' content key | SHA-256 | Safe. The HTTP API's idempotency request hash ([#13](https://github.com/lipian-labs/erpcraft/issues/13), not merged yet) is proposed as SHA-256 too |
 
 ### What is exposed
 
@@ -133,7 +133,7 @@ Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic c
 
 - **Hybrid key exchange on every TLS connection ERPCraft makes or accepts.** The server offers `X25519MLKEM768` (X25519 together with ML-KEM-768, FIPS 203) first and still accepts classical groups, so an old client keeps working and a new one is safe against recording. Hybrid, not ML-KEM alone: if either half holds, the session holds. Checked in a test that reads the negotiated group, and stated in the installation manual for the reverse proxy if one terminates TLS.
 - **The same for the database and storage links.** Postgres, replication between the three servers, and object storage connections use TLS 1.3 with a hybrid group where both ends support it; the manual names the minimum versions, and the readiness check can report the negotiated group.
-- **One TLS stack that can do it.** The workspace's HTTP clients use the operating system's TLS today (`native-tls`; the choice is still open in #27), whose post-quantum support differs by platform. Decide in the issue for this work whether the server and the client crate move to `rustls` with a provider that has ML-KEM, or stay native and document each platform's minimum. No hand-written cryptography either way, and nothing that `cargo deny` refuses.
+- **One TLS stack that can do it.** The workspace's HTTP clients use the operating system's TLS today (`native-tls`; the choice is still open in [#27](https://github.com/lipian-labs/erpcraft/issues/27)), whose post-quantum support differs by platform. Decide in the issue for this work whether the server and the client crate move to `rustls` with a provider that has ML-KEM, or stay native and document each platform's minimum. No hand-written cryptography either way, and nothing that `cargo deny` refuses.
 - **Tokens stay opaque, 256 bits, hashed with SHA-256.** No signed tokens, so there is no signing key to migrate. If a signed token is ever needed (a station working offline), it is signed with ML-DSA (FIPS 204), alone or in a hybrid with Ed25519.
 - **Whatever ERPCraft signs is signed with a post-quantum signature from its first release:** ML-DSA (FIPS 204) by default, SLH-DSA (FIPS 205) where a hash-based scheme with larger signatures is worth its conservative assumptions (release signing), each alongside a classical signature while tools still expect one.
 - **Passkeys and single sign-on are added through the standards and follow them.** They are a second factor or a convenience on top of a session that already runs over hybrid TLS, and the plan for each names the day its standard carries a post-quantum algorithm as the day to switch it on.
@@ -145,8 +145,8 @@ Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic c
 | Step | What | When |
 |---|---|---|
 | 1 | Write down the inventory above as a test list: every place a key is exchanged or a signature made, with its algorithm | With the server's TLS set-up, in Phase 1 |
-| 2 | Hybrid key exchange on the API (server and `erpcraft-client`), with the test that reads the negotiated group | Phase 1, after the HTTP API (#13) |
-| 3 | Hybrid TLS to Postgres, between servers and to object storage; encrypted backups whose key wrapping is hybrid | With the three-server deployment (#22) |
+| 2 | Hybrid key exchange on the API (server and `erpcraft-client`), with the test that reads the negotiated group | Phase 1, after the HTTP API ([#13](https://github.com/lipian-labs/erpcraft/issues/13)) |
+| 3 | Hybrid TLS to Postgres, between servers and to object storage; encrypted backups whose key wrapping is hybrid | With the three-server deployment ([#22](https://github.com/lipian-labs/erpcraft/issues/22)) |
 | 4 | Post-quantum signatures on release artifacts and the software bill of materials | Phase 12, with the first release |
 | 5 | Passkeys and single sign-on, each switched to a post-quantum algorithm when its standard has one | When those features are built |
 | 6 | Post-quantum certificates for the server's identity | When public certificate authorities issue them |
