@@ -2,7 +2,7 @@
 
 > This copy is the one kept up to date.
 >
-> Issue and pull request numbers up to #108 in this plan and in code comments refer to the project's earlier private tracker, kept as an archive; the open ones were filed again in this repository.
+> Issue and pull request numbers up to #108 in this plan and in code comments refer to the project's earlier private tracker, kept as an archive; the open ones were filed again in this repository, and [`issue-map.md`](issue-map.md) lists their new numbers.
 
 Written 2026-12-09. Supersedes the "adopt ERPNext" part of the Dashboard repository's `.claude/plans/2026-12-04-erp-integration.md` (its CAD, help-desk and Dashboard-link sections still hold). **Phase 0 done (2026-12-09); Phase 1 started (2026-12-09, issue #9).**
 
