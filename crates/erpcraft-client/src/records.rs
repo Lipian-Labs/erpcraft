@@ -51,7 +51,7 @@ impl Client {
     ) -> Result<Page<Record>, ClientError> {
         let path = format!("{}{}", collection_path(record_type)?, list_query(query));
         let call = self.call(Method::GET, &path, (self.signed()?, None));
-        let reply = decode::<Vec<Record>>(self.exchange(call).await?)?;
+        let reply = decode::<Vec<Record>>(self.exchange_record(call).await?)?;
         let cursor = reply.meta.and_then(|meta| meta.cursor);
         Ok(Page { records: reply.data, cursor })
     }
@@ -123,7 +123,7 @@ impl Client {
     ) -> Result<Written<()>, ClientError> {
         let path = record_path(record_type, record)?;
         let call = self.call(Method::DELETE, &path, (self.signed()?, None));
-        let reply = decode_empty(self.exchange(call).await?)?;
+        let reply = decode_empty(self.exchange_record(call).await?)?;
         Ok(Written { data: (), replayed: reply.replayed })
     }
 
@@ -152,7 +152,7 @@ impl Client {
 
     async fn read_record(&self, path: &str) -> Result<Record, ClientError> {
         let call = self.call(Method::GET, path, (self.signed()?, None));
-        Ok(decode::<Record>(self.exchange(call).await?)?.data)
+        Ok(decode::<Record>(self.exchange_record(call).await?)?.data)
     }
 
     async fn write_record(
@@ -163,7 +163,7 @@ impl Client {
     ) -> Result<Written<Record>, ClientError> {
         let body = to_json(body)?;
         let call = self.call(method, path, (self.signed()?, body));
-        let reply = decode::<Record>(self.exchange(call).await?)?;
+        let reply = decode::<Record>(self.exchange_record(call).await?)?;
         Ok(Written { data: reply.data, replayed: reply.replayed })
     }
 }

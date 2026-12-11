@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! [`Client`]: one server, its credentials, and the sign-in routes. The record routes are in
-//! `records` and the typed layer in `typed`; both go through [`Client::exchange`].
+//! [`Client`]: one server, how calls reach it, and the credentials its clones share. The
+//! sign-in routes are in `session`, the record routes in `records` and the typed layer in
+//! `typed`; all go through [`Client::exchange`] or [`Client::exchange_record`].
+//!
+//! Tokens and keys must not cross a network in clear, nor follow a redirect elsewhere: the base
+//! URL is `https`, or plain `http` only to this machine unless the caller opts in by name
+//! ([`Client::new_insecure_http`]); natively, redirects are not followed at all. In a browser
+//! `fetch` follows redirects itself, and drops the `Authorization` header when one leads to
+//! another origin.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use erpcraft_api::{RefreshRequest, SessionResponse, SignInRequest};
 use reqwest::{Method, Url};
 use serde::Serialize;
 
 use crate::credentials::Credentials;
 use crate::error::ClientError;
-use crate::key::new_key;
-use crate::path::auth_path;
+use crate::key::IdempotencyKey;
 use crate::retry::RetryPolicy;
-use crate::transport::Transport;
-use crate::wire::{Answer, Call, Signature, decode, decode_empty, is_write, prepare};
+use crate::session::SessionState;
+use crate::transport::{DEFAULT_MAX_BODY, Transport};
+use crate::wire::{Answer, Call, Signature, is_write, prepare};
 
 /// How long one try of a call may take by default (native targets).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,31 +35,46 @@ pub struct Client {
     base: Arc<str>,
     /// How calls are sent.
     transport: Transport,
-    /// What calls are signed with.
-    credentials: Arc<Mutex<Credentials>>,
+    /// What calls are signed with, shared by clones.
+    session: Arc<SessionState>,
+    /// The idempotency key record writes use, when the caller gave one.
+    record_key: Option<IdempotencyKey>,
 }
 
 impl Client {
     /// A client of the server at `base_url` (`https://erp.example`, or a prefix such as
-    /// `https://example.org/erp`), not signed in, retrying as [`RetryPolicy::default`].
+    /// `https://example.org/erp`), not signed in, retrying as [`RetryPolicy::default`]. Plain
+    /// `http` is taken only to this machine (`localhost`, `127.0.0.1`, `[::1]`).
     ///
     /// # Errors
     /// [`ClientError::InvalidBaseUrl`] for anything but an absolute `http` or `https` URL without
-    /// a query or fragment; [`ClientError::Transport`] if the HTTP client cannot be built (no TLS).
+    /// a query or fragment; [`ClientError::InsecureBaseUrl`] for plain `http` to another host;
+    /// [`ClientError::Transport`] if the HTTP client cannot be built (no TLS).
     pub fn new(base_url: &str) -> Result<Self, ClientError> {
-        let invalid = || ClientError::InvalidBaseUrl(base_url.to_owned());
-        let url = Url::parse(base_url).map_err(|_| invalid())?;
-        let plain = url.query().is_none() && url.fragment().is_none();
-        if !matches!(url.scheme(), "http" | "https") || !plain || url.cannot_be_a_base() {
-            return Err(invalid());
-        }
-        let http = reqwest::Client::builder().build().map_err(ClientError::Transport)?;
+        Self::build(base_url, false)
+    }
+
+    /// As [`Client::new`], but also taking plain `http` to any host. Tokens, keys and records
+    /// then cross the network in clear: only for a network the caller trusts end to end.
+    ///
+    /// # Errors
+    /// As [`Client::new`], without [`ClientError::InsecureBaseUrl`].
+    pub fn new_insecure_http(base_url: &str) -> Result<Self, ClientError> {
+        Self::build(base_url, true)
+    }
+
+    fn build(base_url: &str, allow_plain_http: bool) -> Result<Self, ClientError> {
+        let base = check_base_url(base_url, allow_plain_http)?;
+        let http = http_client()
+            .map_err(|source| ClientError::Transport { source, idempotency_key: None })?;
         let policy = RetryPolicy::default();
-        let transport = Transport { http, policy, timeout: DEFAULT_TIMEOUT };
+        let transport =
+            Transport { http, policy, timeout: DEFAULT_TIMEOUT, max_body: DEFAULT_MAX_BODY };
         Ok(Self {
-            base: Arc::from(base_url.trim_end_matches('/')),
+            base: Arc::from(base),
             transport,
-            credentials: Arc::new(Mutex::new(Credentials::None)),
+            session: Arc::new(SessionState::new()),
+            record_key: None,
         })
     }
 
@@ -60,7 +82,7 @@ impl Client {
     #[must_use]
     pub fn with_api_key(self, tenant: &str, key: &str) -> Self {
         let credentials = Credentials::ApiKey { tenant: tenant.to_owned(), key: key.to_owned() };
-        self.set_credentials(credentials);
+        self.session.with(|store| store.set(credentials));
         self
     }
 
@@ -79,57 +101,26 @@ impl Client {
         self
     }
 
+    /// The same client reading answer bodies of at most `bytes` ([`DEFAULT_MAX_BODY`] unless
+    /// set); a larger one fails with [`ClientError::BodyTooLarge`].
+    #[must_use]
+    pub fn with_max_body(mut self, bytes: usize) -> Self {
+        self.transport.max_body = bytes;
+        self
+    }
+
+    /// A clone whose record writes (create, replace, update, delete, typed or not) send `key`
+    /// instead of a fresh one: for sending one change again, with the key a failed write gave
+    /// back ([`ClientError::idempotency_key`]) or one the caller made and kept. Use it for that
+    /// one change only: the server refuses a key reused for a different request.
+    #[must_use]
+    pub fn with_idempotency_key(&self, key: IdempotencyKey) -> Self {
+        Self { record_key: Some(key), ..self.clone() }
+    }
+
     /// Whether the client has credentials (a session or an API key).
     pub fn is_signed_in(&self) -> bool {
-        self.credentials().bearer().is_some()
-    }
-
-    /// Signs in (`POST /api/v1/auth/sign-in`) and keeps the session's tokens and tenant for the
-    /// calls that follow. Returns the session, whose expiry times say when to [`Client::refresh`].
-    ///
-    /// # Errors
-    /// [`ClientError::Api`] with `UNAUTHENTICATED` for a wrong email, password or tenant, and
-    /// the other errors of any call.
-    pub async fn sign_in(&self, request: SignInRequest) -> Result<SessionResponse, ClientError> {
-        let body = to_json(&request)?;
-        let call = self.call(Method::POST, &auth_path("sign-in"), (Signature::Anonymous, body));
-        let session: SessionResponse = decode(self.exchange(call).await?)?.data;
-        self.keep_session(request.tenant, &session);
-        Ok(session)
-    }
-
-    /// Exchanges the session's refresh token for a new pair (`POST /api/v1/auth/refresh`) and
-    /// keeps it.
-    ///
-    /// # Errors
-    /// [`ClientError::NotSignedIn`] without a session (an API key has none to refresh);
-    /// [`ClientError::Api`] with `UNAUTHENTICATED` when the refresh token was used or expired.
-    pub async fn refresh(&self) -> Result<SessionResponse, ClientError> {
-        let (tenant, refresh_token) =
-            self.credentials().refresh().ok_or(ClientError::NotSignedIn)?;
-        let body = to_json(&RefreshRequest { refresh_token })?;
-        let signature = Signature::Tenant(tenant.clone());
-        let call = self.call(Method::POST, &auth_path("refresh"), (signature, body));
-        let session: SessionResponse = decode(self.exchange(call).await?)?.data;
-        self.keep_session(tenant, &session);
-        Ok(session)
-    }
-
-    /// Ends the session on the server (`POST /api/v1/auth/sign-out`) and forgets the
-    /// credentials. With an API key, only forgets it: a key is revoked where it was made.
-    ///
-    /// # Errors
-    /// [`ClientError::NotSignedIn`] without credentials; the errors of any call. The
-    /// credentials are forgotten whatever the server answers.
-    pub async fn sign_out(&self) -> Result<(), ClientError> {
-        let credentials = std::mem::take(&mut *self.lock());
-        let bearer = credentials.bearer().ok_or(ClientError::NotSignedIn)?;
-        if matches!(credentials, Credentials::ApiKey { .. }) {
-            return Ok(());
-        }
-        let call =
-            self.call(Method::POST, &auth_path("sign-out"), (Signature::Bearer(bearer), None));
-        decode_empty(self.exchange(call).await?).map(|_| ())
+        self.session.with(|store| store.credentials().bearer().is_some())
     }
 
     /// A call to `path` of this server.
@@ -147,40 +138,76 @@ impl Client {
     /// # Errors
     /// [`ClientError::NotSignedIn`] without credentials.
     pub(crate) fn signed(&self) -> Result<Signature, ClientError> {
-        self.credentials().bearer().map(Signature::Bearer).ok_or(ClientError::NotSignedIn)
+        let bearer = self.session.with(|store| store.credentials().bearer());
+        bearer.map(Signature::Bearer).ok_or(ClientError::NotSignedIn)
     }
 
-    /// Sends `call` with its retries; a write gets one idempotency key, made here, for all of
-    /// them.
+    /// The state clones share.
+    pub(crate) fn session_state(&self) -> &SessionState {
+        &self.session
+    }
+
+    /// Sends `call` with its retries; a write gets one fresh idempotency key for all of them.
     ///
     /// # Errors
-    /// [`ClientError::Random`] without random bytes for the key; [`ClientError::Transport`].
+    /// [`ClientError::Random`] without random bytes for the key; [`ClientError::Transport`] and
+    /// [`ClientError::BodyTooLarge`].
     pub(crate) async fn exchange(&self, call: Call) -> Result<Answer, ClientError> {
-        let key = if is_write(&call.method) { Some(new_key()?) } else { None };
+        let key = if is_write(&call.method) { Some(IdempotencyKey::random()?) } else { None };
         self.transport.send(&prepare(call, key)).await
     }
 
-    fn keep_session(&self, tenant: String, session: &SessionResponse) {
-        self.set_credentials(Credentials::Session {
-            tenant,
-            access_token: session.access_token.clone(),
-            refresh_token: session.refresh_token.clone(),
-        });
+    /// As [`Client::exchange`] for a record route: a write sends the caller's key when this
+    /// clone has one ([`Client::with_idempotency_key`]).
+    ///
+    /// # Errors
+    /// As [`Client::exchange`].
+    pub(crate) async fn exchange_record(&self, call: Call) -> Result<Answer, ClientError> {
+        let key = match (&self.record_key, is_write(&call.method)) {
+            (_, false) => None,
+            (Some(key), true) => Some(key.clone()),
+            (None, true) => Some(IdempotencyKey::random()?),
+        };
+        self.transport.send(&prepare(call, key)).await
     }
+}
 
-    fn credentials(&self) -> Credentials {
-        self.lock().clone()
+/// The base URL without a trailing `/`, if it is one the client may use.
+fn check_base_url(base_url: &str, allow_plain_http: bool) -> Result<&str, ClientError> {
+    let invalid = || ClientError::InvalidBaseUrl(base_url.to_owned());
+    let url = Url::parse(base_url).map_err(|_| invalid())?;
+    let plain = url.query().is_none() && url.fragment().is_none();
+    if !matches!(url.scheme(), "http" | "https") || !plain || url.cannot_be_a_base() {
+        return Err(invalid());
     }
+    let loopback = url.host_str().is_some_and(is_loopback);
+    if url.scheme() == "http" && !loopback && !allow_plain_http {
+        return Err(ClientError::InsecureBaseUrl(base_url.to_owned()));
+    }
+    Ok(base_url.trim_end_matches('/'))
+}
 
-    fn set_credentials(&self, credentials: Credentials) {
-        *self.lock() = credentials;
+/// Whether `host` (as a URL writes it, an IPv6 address in brackets) is this machine.
+fn is_loopback(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
     }
+    let address = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host);
+    address.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+}
 
-    /// The credentials, even after a panic elsewhere while they were held: they are replaced
-    /// whole, never left half written.
-    fn lock(&self) -> std::sync::MutexGuard<'_, Credentials> {
-        self.credentials.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// The HTTP client: natively, one that follows no redirect, so a token never reaches a host or
+/// scheme it was not given to.
+#[cfg(not(target_arch = "wasm32"))]
+fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()
+}
+
+/// The HTTP client: in a browser `fetch` handles redirects (and drops `Authorization` on one to
+/// another origin); reqwest offers no redirect policy there.
+#[cfg(target_arch = "wasm32")]
+fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().build()
 }
 
 /// `value` as a JSON body.
@@ -207,6 +234,17 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_is_taken_only_to_this_machine_unless_asked_for_by_name() {
+        for url in ["http://localhost:8000", "http://127.0.0.1", "http://[::1]:8080/erp"] {
+            assert!(Client::new(url).is_ok(), "{url}");
+        }
+        for url in ["http://erp.example", "http://10.0.0.5", "http://localhost.example"] {
+            assert!(matches!(Client::new(url), Err(ClientError::InsecureBaseUrl(_))), "{url}");
+            assert!(Client::new_insecure_http(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
     fn an_api_key_signs_record_calls_with_its_tenant() {
         let client = Client::new("https://erp.example").unwrap().with_api_key("acme", "key-1");
         let Ok(Signature::Bearer(bearer)) = client.signed() else { panic!("not signed") };
@@ -216,16 +254,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_kept_with_the_tenant_named_at_sign_in() {
+    fn a_kept_key_is_used_only_by_the_clone_it_was_given_to() {
         let client = Client::new("https://erp.example").unwrap();
-        let session = SessionResponse {
-            access_token: "a1".to_owned(),
-            access_expires_at: "2026-12-11T10:00:00Z".to_owned(),
-            refresh_token: "r1".to_owned(),
-            refresh_expires_at: "2026-12-18T10:00:00Z".to_owned(),
-        };
-        client.clone().keep_session("acme".to_owned(), &session);
-        assert_eq!(client.credentials().refresh(), Some(("acme".to_owned(), "r1".to_owned())));
-        assert!(client.is_signed_in());
+        let key = IdempotencyKey::parse("change-7").unwrap();
+        let keyed = client.with_idempotency_key(key.clone());
+        assert_eq!(keyed.record_key, Some(key));
+        assert_eq!(client.record_key, None);
     }
 }
