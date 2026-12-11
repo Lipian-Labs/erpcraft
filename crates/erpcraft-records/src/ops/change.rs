@@ -195,11 +195,7 @@ async fn write_changes(
 /// The positions of the writable table fields whose rows' writable fields differ from the
 /// stored ones. A read-only table field is never rewritten, and a row's read-only fields are
 /// not compared: a body never sets them.
-fn changed_tables(
-    shape: &Shape<'_>,
-    checked: &CheckedBody,
-    before: &Record,
-) -> Vec<usize> {
+fn changed_tables(shape: &Shape<'_>, checked: &CheckedBody, before: &Record) -> Vec<usize> {
     let empty = Value::Array(Vec::new());
     shape
         .children

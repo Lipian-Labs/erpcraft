@@ -91,7 +91,7 @@ fn too_large() -> ApiError {
 
 /// What the client sees for a record store's error.
 fn record_error(error: &RecordError) -> ApiError {
-    match error {
+    match error.for_client() {
         RecordError::UnknownRecordType(_) => {
             ApiError::new(ErrorCode::NotFound, "No such record type.")
         }

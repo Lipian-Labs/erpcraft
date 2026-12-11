@@ -104,7 +104,7 @@ pub(crate) fn writable_rows(child: &ChildTable<'_>, rows: &Value) -> Value {
         Value::Object(values) => Value::Object(
             values
                 .iter()
-                .filter(|(key, _)| writable(*key))
+                .filter(|(key, _)| writable(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         ),

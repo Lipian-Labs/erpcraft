@@ -99,7 +99,8 @@ impl Store {
         &self.credentials
     }
 
-    /// The current generation.
+    /// The current generation (read by the tests).
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }

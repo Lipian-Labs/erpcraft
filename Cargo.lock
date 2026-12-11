@@ -485,6 +485,7 @@ name = "erpcraft-client"
 version = "0.0.0"
 dependencies = [
  "erpcraft-api",
+ "futures-util",
  "getrandom 0.4.4",
  "gloo-timers",
  "reqwest",
