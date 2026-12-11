@@ -1,30 +1,49 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: CI after a label merge
 
-# A pull request merged through the merge-approved label is merged by GitHub's own bot, and a
-# push made by that bot starts no workflow. So develop would get no CI run and the docs site
-# would never be published. This starts ci.yml on develop by hand after such a merge.
+# A pull request merged through the merge-approved label is merged by GitHub's own bot, and
+# nothing that bot does starts a workflow: not its push to develop, not the pull request closing.
+# So develop would get no CI run and the docs site would never be published.
 #
-# pull_request_target, so that it also works for a pull request from a fork: it runs this file
-# from the base branch, checks nothing out and passes nothing from the pull request to a shell.
+# Two things are exempt from that rule: a run started by hand (workflow_dispatch), and a workflow
+# that follows another one (workflow_run). This follows the two workflows that can end in such a
+# merge: CI, whose green status lets a waiting auto-merge go through, and Merge when approved,
+# which merges at once when everything is already green. After either, if the tip of develop has
+# no CI run, it starts one. It runs this file from the default branch and checks nothing out.
 on:
-  pull_request_target:
-    types: [closed]
-    branches: [develop]
+  workflow_run:
+    workflows: ["CI", "Merge when approved"]
+    types: [completed]
 
 permissions: {}
 
+# One at a time, so two finishing runs cannot both start CI for the same commit.
+concurrency:
+  group: after-merge
+  cancel-in-progress: false
+
 jobs:
   run-ci:
-    name: Start CI on develop
-    # A merge by a person already starts CI through its push.
-    if: github.event.pull_request.merged == true && github.event.pull_request.merged_by.login == 'github-actions[bot]' && github.repository == 'lipian-labs/erpcraft'
+    name: Start CI on develop if its tip has none
+    # A run of CI on develop is what this starts: following it would only ask the question again.
+    if: github.repository == 'lipian-labs/erpcraft' && !(github.event.workflow_run.name == 'CI' && github.event.workflow_run.head_branch == 'develop' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Start ci.yml on develop
-        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref develop
+      - name: Start ci.yml on develop when its tip has no run
+        run: |
+          # The merge follows the green status by a moment.
+          sleep 30
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/develop" --jq .sha)"
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=develop&head_sha=$tip" --jq .total_count)"
+          if [ "$runs" -gt 0 ]; then
+            echo "develop is at $tip, which has $runs CI run(s); nothing to do."
+            exit 0
+          fi
+          echo "develop is at $tip with no CI run; starting one."
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref develop
