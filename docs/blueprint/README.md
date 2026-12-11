@@ -23,7 +23,7 @@ docs/blueprint/build.sh
 | `check-kernel-names.sh` | Fails on a `\kernel{...}` that is not a `pub fn` of the kernel |
 | `build.sh` | PDF, HTML, then both name checks |
 
-`src/macros/web.tex` also sets the dependency graph's colours (the site's blues, black labels; the graph sits on a white card in every theme).
+`src/macros/web.tex` also sets the dependency graph's colours (the site's blues, black labels; the graph sits on a light card in every theme, the theme's own light colour).
 
 ## Decisions
 

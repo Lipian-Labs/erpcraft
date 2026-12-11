@@ -4,7 +4,7 @@ Gives every page of the assembled docs site (`site/`) the same header, contents 
 
 For each page, `wrap_site`:
 
-- puts `erpcraft-theme.js` first in `<head>` (saved settings apply before the page paints) and ERPCraft's stylesheets last, after plasTeX's or Quarto's own, then the deferred scripts (Motion and `erpcraft-motion.js` for the animations, `erpcraft-backdrop.js` for the page backdrop);
+- puts `erpcraft-theme.js` first in `<head>` (saved settings apply before the page paints) and ERPCraft's stylesheets last, after plasTeX's or Quarto's own (the fonts and the colour themes first, the corners after the chrome, then the page kind's own), then the deferred scripts (`erpcraft-page.js` for the contents menu, the scroll region and the Copy buttons, `erpcraft-settings-form.js` for the settings form, both first so they never wait for Motion; Motion and `erpcraft-motion.js` for the animations; `erpcraft-backdrop.js` for the Shimmer background);
 - links each Lean name in the blueprint to its line in `erpcraft-spec` on GitHub, where leanblueprint would link to a doc-gen4 site ERPCraft does not have yet;
 - removes the generators' own navigation (plasTeX's header, chapter list and previous/next arrows; the report has no contents list of its own, see `reports/_quarto.yml`);
 - wraps the body in one header (the contents button, the wordmark, the site links and Settings) and, under it, one scroll region (`div.k-scroll`) holding a contents menu and one centred article column, the same markup on every page, so only the menu's entries change;
@@ -19,7 +19,7 @@ A site put together without the blueprint (`cargo xtask docs --reports-only`) ha
 | `mod.rs` | The module list; gives the rest of the crate `wrap_site` and `WrapError` |
 | `site.rs` | `wrap_site`: reads the run facts, the blueprint's chapters and the Lean names, then wraps every `*.html` under `site/` in place |
 | `page.rs` | One page: where it is in the site, its head, its body cut out and put back inside the header and the scroll region |
-| `head.rs` | The theme script, stylesheets and deferred scripts added to `<head>` |
+| `head.rs` | The theme script, stylesheets and deferred scripts added to `<head>`, in order; `assemble.rs` copies every `.css` and `.js` file of `docs/style/` and its `fonts/` and `vendor/` folders, so a new file there needs only its line here |
 | `chrome.rs` | The header, the contents menu and its entries |
 | `blueprint.rs` | Blueprint pages: the chapter list, plasTeX's navigation removed, the menu of chapters and theorems |
 | `lean_links.rs` | Replaces leanblueprint's links to Lean names with links to their source lines |
