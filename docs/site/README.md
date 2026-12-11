@@ -51,7 +51,7 @@ Each page keeps the address its generator gave it, so the links plasTeX and Quar
 
 | File | What it holds |
 |---|---|
-| `package.json` | The project: Astro, the website's shell (`lipian-labs-website`, pinned to a commit of the website's repository), Motion; the versions are the website's |
+| `package.json` | The project: Astro, the website's shell (`lipian-labs-website`, pinned to a commit of the website's repository, by the address of that commit's tarball: a `github:` dependency is recorded in the lock file as an SSH address, which CI cannot fetch), Motion; the versions are the website's |
 | `package-lock.json` | npm's lock file, made with `npm install` and committed |
 | `astro.config.mjs` | Static output for `https://lipian-labs.github.io/erpcraft/`; pages as `name.html`; the public files from `generated/public/` |
 | `tsconfig.json` | Astro's strict TypeScript settings |

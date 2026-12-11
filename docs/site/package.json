@@ -15,11 +15,12 @@
   },
   "dependencies": {
     "astro": "7.5.0",
-    "lipian-labs-website": "github:lipian-labs/lipian-labs.github.io#WEBSITE_COMMIT",
+    "lipian-labs-website": "https://codeload.github.com/lipian-labs/lipian-labs.github.io/tar.gz/15703d1ebbd83aff13f917a3b498d58ed0ef4fc8",
     "motion": "15.0.2"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@types/node": "22.20.8",
     "typescript": "6.0.3"
   }
 }
