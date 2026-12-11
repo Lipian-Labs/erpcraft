@@ -156,15 +156,9 @@ pub(crate) async fn save(
 ) -> Result<(), ServerError> {
     let status = i16::try_from(reply.status.as_u16())
         .map_err(|_| ServerError::Internal("a status does not fit in smallint"))?;
-    let body = reply
-        .data
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|source| ServerError::StoredJson {
-            what: "a response could not be written as JSON",
-            source,
-        })?;
+    let body = reply.data.as_ref().map(serde_json::to_string).transpose().map_err(|source| {
+        ServerError::StoredJson { what: "a response could not be written as JSON", source }
+    })?;
     sqlx::query(SAVE)
         .bind(claim.principal.tenant_id.0)
         .bind(claim.principal.user_id.0)
@@ -190,12 +184,9 @@ fn stored_reply(
         .and_then(|status| u16::try_from(status).ok())
         .and_then(|status| StatusCode::from_u16(status).ok())
         .ok_or(ServerError::Internal("a stored idempotent response has no status"))?;
-    let data = body
-        .map(|text| serde_json::from_str::<Value>(&text))
-        .transpose()
-        .map_err(|source| ServerError::StoredJson {
-            what: "a stored idempotent response is not JSON",
-            source,
+    let data =
+        body.map(|text| serde_json::from_str::<Value>(&text)).transpose().map_err(|source| {
+            ServerError::StoredJson { what: "a stored idempotent response is not JSON", source }
         })?;
     Ok(Reply { status, data, location })
 }

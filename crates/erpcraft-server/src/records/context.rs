@@ -127,10 +127,7 @@ async fn record_key(
     if param == NAME_PARAM {
         return Ok(RecordKey::Name(value));
     }
-    value
-        .parse::<i64>()
-        .map(RecordKey::Id)
-        .map_err(|source| {
-            ServerError::malformed("The id in the path is not a whole number.", source)
-        })
+    value.parse::<i64>().map(RecordKey::Id).map_err(|source| {
+        ServerError::malformed("The id in the path is not a whole number.", source)
+    })
 }

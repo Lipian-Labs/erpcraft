@@ -75,8 +75,9 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
     let pool = connect_lazy(options, &settings.pool);
     let state = AppState::new(pool, settings.config.clone()).map_err(ServeError::Start)?;
     let address = settings.listen;
-    let listener =
-        TcpListener::bind(address).await.map_err(|source| ServeError::Listen { address, source })?;
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|source| ServeError::Listen { address, source })?;
     tracing::info!(listen = %address, "serving");
     axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
