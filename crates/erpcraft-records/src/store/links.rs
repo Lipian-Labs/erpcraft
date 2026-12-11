@@ -128,11 +128,7 @@ impl Resolver<'_> {
     }
 
     /// The id of the record of `target` named `name` in the tenant, if there is one.
-    async fn lookup(
-        &mut self,
-        target: &SqlIdent,
-        name: &str,
-    ) -> Result<Option<i64>, RecordError> {
+    async fn lookup(&mut self, target: &SqlIdent, name: &str) -> Result<Option<i64>, RecordError> {
         let key = (target.as_str().to_owned(), name.to_owned());
         if let Some(found) = self.cache.get(&key) {
             return Ok(*found);

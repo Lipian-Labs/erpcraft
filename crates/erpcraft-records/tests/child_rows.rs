@@ -26,22 +26,19 @@ fn schema_with_jobs() -> Schema {
         None,
         vec![Field::link("company", "Company", "company"), Field::int("qty", "Qty").required()],
     );
-    let job = RecordType::standalone(
-        "job",
-        "Job",
-        NamingRule::Field { field: "job_name".to_owned() },
-    )
-    .section(
-        None,
-        vec![
-            Field::data("job_name", "Job Name").required().unique(),
-            Field::link("company", "Company", "company").required(),
-            Field::link("currency", "Currency", "currency"),
-            Field::currency("amount", "Amount", "currency"),
-            Field::date("due", "Due"),
-            Field::table("lines", "Lines", "job_line"),
-        ],
-    );
+    let job =
+        RecordType::standalone("job", "Job", NamingRule::Field { field: "job_name".to_owned() })
+            .section(
+                None,
+                vec![
+                    Field::data("job_name", "Job Name").required().unique(),
+                    Field::link("company", "Company", "company").required(),
+                    Field::link("currency", "Currency", "currency"),
+                    Field::currency("amount", "Amount", "currency"),
+                    Field::date("due", "Due"),
+                    Field::table("lines", "Lines", "job_line"),
+                ],
+            );
     let mut record_types = platform().record_types().to_vec();
     record_types.extend([line, job]);
     Schema::new(record_types).expect("the schema with jobs is accepted")

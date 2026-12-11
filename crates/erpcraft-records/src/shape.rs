@@ -108,9 +108,7 @@ fn columns_of<'s>(
     let mut columns = Vec::new();
     for field in record_type.fields() {
         let kind = match &field.kind {
-            FieldKind::Data { .. } | FieldKind::Text | FieldKind::Select { .. } => {
-                ColumnKind::Text
-            }
+            FieldKind::Data { .. } | FieldKind::Text | FieldKind::Select { .. } => ColumnKind::Text,
             FieldKind::Int => ColumnKind::Int,
             FieldKind::Currency { .. } => ColumnKind::Money,
             FieldKind::Check { .. } => ColumnKind::Bool,

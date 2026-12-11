@@ -74,10 +74,8 @@ pub(crate) struct PageParams {
 /// One page of a list, in id order: the permission `filter` (which names the tenant, with
 /// unqualified columns of the record's table), then the rows after the cursor.
 pub(crate) fn select_page(shape: &Shape<'_>, filter: &str, params: PageParams) -> String {
-    let after = params
-        .after
-        .map(|param| format!(" AND {RECORD}.\"id\" > ${param}"))
-        .unwrap_or_default();
+    let after =
+        params.after.map(|param| format!(" AND {RECORD}.\"id\" > ${param}")).unwrap_or_default();
     format!(
         "SELECT {} FROM {} AS {RECORD} WHERE {filter}{after} ORDER BY {RECORD}.\"id\" LIMIT ${}",
         record_list(shape),
@@ -146,9 +144,7 @@ mod tests {
         ));
         assert!(sql.contains("r.\"total\"::text"));
         assert!(sql.contains("to_char(r.\"due\", 'YYYY-MM-DD')"));
-        assert!(sql.ends_with(
-            "FROM \"order\" AS r WHERE r.\"tenant_id\" = $1 AND r.\"id\" = $2"
-        ));
+        assert!(sql.ends_with("FROM \"order\" AS r WHERE r.\"tenant_id\" = $1 AND r.\"id\" = $2"));
     }
 
     #[test]

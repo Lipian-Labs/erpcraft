@@ -37,11 +37,7 @@ impl Schema {
     /// # Errors
     /// [`MetaError::UnknownRecordType`] if the schema has no such record type, and
     /// [`MetaError::UnknownField`] if it has no such table field.
-    pub fn child_table_ident(
-        &self,
-        record_type: &str,
-        field: &str,
-    ) -> Result<SqlIdent, MetaError> {
+    pub fn child_table_ident(&self, record_type: &str, field: &str) -> Result<SqlIdent, MetaError> {
         let found = self.require(record_type)?;
         let is_table = found
             .field(field)

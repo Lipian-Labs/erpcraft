@@ -32,11 +32,7 @@ pub(crate) enum NameValue {
 
 /// Inserts a standalone record: `$1` the tenant, then the name (`$2` when bound), then the
 /// values of `columns` in order. Returns the new id and name.
-pub(crate) fn insert_record(
-    shape: &Shape<'_>,
-    columns: &[&Column<'_>],
-    name: NameValue,
-) -> String {
+pub(crate) fn insert_record(shape: &Shape<'_>, columns: &[&Column<'_>], name: NameValue) -> String {
     let (name_value, first) = match name {
         NameValue::Bound => ("$2", LEADING_PARAMS.saturating_add(1)),
         NameValue::Random => ("gen_random_uuid()::text", LEADING_PARAMS),
@@ -86,11 +82,7 @@ pub(crate) fn update_record(shape: &Shape<'_>, changes: Changes<'_, '_>) -> Stri
         sets.push(format!("\"name\" = ${}", numbers.next().unwrap_or_default()));
     }
     sets.push("\"modified_at\" = now()".to_owned());
-    format!(
-        "UPDATE {} SET {} WHERE \"tenant_id\" = $1{key}",
-        shape.table.quoted(),
-        sets.join(", ")
-    )
+    format!("UPDATE {} SET {} WHERE \"tenant_id\" = $1{key}", shape.table.quoted(), sets.join(", "))
 }
 
 /// Deletes a standalone record: `$1` the tenant, `$2` the id. Its child rows go with it
@@ -107,8 +99,7 @@ pub(crate) fn delete_rows(child: &ChildTable<'_>) -> String {
 /// Inserts one row of table field `child`: `$1` the tenant, `$2` the parent, `$3` its `idx`,
 /// then the values of its writable columns in order.
 pub(crate) fn insert_row(child: &ChildTable<'_>) -> String {
-    let mut names =
-        vec!["\"tenant_id\"".to_owned(), "\"parent\"".to_owned(), "\"idx\"".to_owned()];
+    let mut names = vec!["\"tenant_id\"".to_owned(), "\"parent\"".to_owned(), "\"idx\"".to_owned()];
     let mut values = vec!["$1".to_owned(), "$2".to_owned(), "$3".to_owned()];
     let writable = child.columns.iter().filter(|column| !column.field.read_only);
     for (number, column) in (FIRST_ROW_PARAM..).zip(writable) {

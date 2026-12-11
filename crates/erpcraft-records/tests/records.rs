@@ -19,8 +19,7 @@ use sqlx::PgConnection;
 
 use common::{COMPANY, OTHER_COMPANY, TENANT, TestDb, usd_row};
 use support::{
-    UNITED_STATES, add_user, audit_operations, body, grant_system_manager, platform, records,
-    scope,
+    UNITED_STATES, add_user, audit_operations, body, grant_system_manager, platform, records, scope,
 };
 
 /// A company to create: no abbreviation, so the server gives it the initials, `LL`.

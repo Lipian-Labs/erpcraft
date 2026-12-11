@@ -420,6 +420,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "erpcraft-client"
+version = "0.0.0"
+dependencies = [
+ "erpcraft-api",
+ "getrandom 0.4.4",
+ "gloo-timers",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "erpcraft-core"
 version = "0.0.0"
 dependencies = [
@@ -494,6 +508,23 @@ dependencies = [
  "erpcraft-meta",
  "sqlx",
  "thiserror",
+]
+
+[[package]]
+name = "erpcraft-records"
+version = "0.0.0"
+dependencies = [
+ "erpcraft-api",
+ "erpcraft-audit",
+ "erpcraft-auth",
+ "erpcraft-core",
+ "erpcraft-db",
+ "erpcraft-meta",
+ "erpcraft-permissions",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -696,9 +727,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "rand_core 0.10.1",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "gloo-timers"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]

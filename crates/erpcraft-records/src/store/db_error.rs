@@ -111,9 +111,7 @@ fn field_at_fault(shape: &Shape<'_>, refusal: Refusal<'_>) -> Option<String> {
     if table != shape.table.as_str() {
         return None;
     }
-    let names = || {
-        shape.columns.iter().map(|column| column.field.name.as_str()).chain([NAME_KEY])
-    };
+    let names = || shape.columns.iter().map(|column| column.field.name.as_str()).chain([NAME_KEY]);
     if let Some(column) = refusal.column {
         return names().find(|name| *name == column).map(str::to_owned);
     }

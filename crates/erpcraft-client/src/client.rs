@@ -105,7 +105,8 @@ impl Client {
     /// [`ClientError::NotSignedIn`] without a session (an API key has none to refresh);
     /// [`ClientError::Api`] with `UNAUTHENTICATED` when the refresh token was used or expired.
     pub async fn refresh(&self) -> Result<SessionResponse, ClientError> {
-        let (tenant, refresh_token) = self.credentials().refresh().ok_or(ClientError::NotSignedIn)?;
+        let (tenant, refresh_token) =
+            self.credentials().refresh().ok_or(ClientError::NotSignedIn)?;
         let body = to_json(&RefreshRequest { refresh_token })?;
         let signature = Signature::Tenant(tenant.clone());
         let call = self.call(Method::POST, &auth_path("refresh"), (signature, body));

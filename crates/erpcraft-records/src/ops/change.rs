@@ -167,8 +167,8 @@ async fn write_changes(
     let mut values = Vec::new();
     let paired = shape.columns.iter().zip(&checked.columns).zip(resolved.columns);
     for ((column, value), bound) in paired {
-        let unchanged = column.field.read_only
-            || same(&value.to_json(), target.before.get(&column.field.name));
+        let unchanged =
+            column.field.read_only || same(&value.to_json(), target.before.get(&column.field.name));
         if !unchanged {
             columns.push(column);
             values.push(bound);

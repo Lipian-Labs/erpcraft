@@ -31,10 +31,7 @@ pub(crate) fn collection_path(record_type: &str) -> Result<String, ClientError> 
 }
 
 /// The path of one record.
-pub(crate) fn record_path(
-    record_type: &str,
-    record: RecordRef<'_>,
-) -> Result<String, ClientError> {
+pub(crate) fn record_path(record_type: &str, record: RecordRef<'_>) -> Result<String, ClientError> {
     let collection = collection_path(record_type)?;
     match record {
         RecordRef::Name(name) => Ok(format!("{collection}/{}", name_segment(name)?)),
