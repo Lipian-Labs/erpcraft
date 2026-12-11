@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The Kani proofs that need more memory than a standard runner has (16 GB). They are compiled
+# only with `--cfg erpcraft_kani_large`, so ci.yml never sees them; this workflow runs each one
+# on its own larger runner.
+#
+# - It runs on the first day of each month and when a maintainer starts it by hand. It never
+#   runs on a pull request, so a fork cannot start it, and it does nothing in a fork.
+# - The runner labels are two repository variables, so the provider can change without an edit
+#   here, and nothing runs until both are set:
+#     LARGE_PROOFS_RUNNER_32GB  for example blacksmith-8vcpu-ubuntu-2404
+#     LARGE_PROOFS_RUNNER_64GB  for example blacksmith-16vcpu-ubuntu-2404
+# - Larger runners are paid by the minute. The timeouts below are the most one proof can cost;
+#   set a spending limit with the provider as well.
+# - Each proof's time and peak memory go to the run's summary. Copy them into
+#   reports/kani-money-proofs.qmd when they change.
+name: Large proofs
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+    inputs:
+      proofs:
+        description: Which proof to run
+        type: choice
+        default: all
+        options:
+          - all
+          - text-en_us
+          - text-de_de
+          - text-en_in
+          - text-fr_ca
+          - text-fr_fr
+          - text-de_ch
+          - reading-fr_fr
+          - reading-fr_ca
+          - series-name
+
+permissions:
+  contents: read
+
+concurrency:
+  group: large-proofs
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Choose the proofs
+    if: ${{ github.repository == 'lipian-labs/erpcraft' && vars.LARGE_PROOFS_RUNNER_32GB != '' && vars.LARGE_PROOFS_RUNNER_64GB != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+    steps:
+      - id: choose
+        name: Filter the list by the proof asked for
+        env:
+          WANTED: ${{ inputs.proofs || 'all' }}
+          # memory is the runner size in GB; minutes is the job's timeout. Measured peaks
+          # (docs in crates/erpcraft-core/src/money/proofs.rs): en_us and de_de 9.5 GB, en_in
+          # 10.7 GB, fr_ca 22.9 GB, the two reading proofs 9.5 GB. fr_fr's and de_ch's text
+          # proofs and the series name proof have never been run: their sizes are guesses.
+          PROOFS: >-
+            [
+            {"proofs":"text-en_us","package":"erpcraft-core","harness":"money::proofs::en_us::writing_digits_then_scanning_gives_them_back","memory":32,"minutes":60},
+            {"proofs":"text-de_de","package":"erpcraft-core","harness":"money::proofs::de_de::writing_digits_then_scanning_gives_them_back","memory":32,"minutes":60},
+            {"proofs":"text-en_in","package":"erpcraft-core","harness":"money::proofs::en_in::writing_digits_then_scanning_gives_them_back","memory":32,"minutes":60},
+            {"proofs":"text-fr_ca","package":"erpcraft-core","harness":"money::proofs::fr_ca::writing_digits_then_scanning_gives_them_back","memory":32,"minutes":90},
+            {"proofs":"text-fr_fr","package":"erpcraft-core","harness":"money::proofs::fr_fr::writing_digits_then_scanning_gives_them_back","memory":64,"minutes":180},
+            {"proofs":"text-de_ch","package":"erpcraft-core","harness":"money::proofs::de_ch::writing_digits_then_scanning_gives_them_back","memory":64,"minutes":180},
+            {"proofs":"reading-fr_fr","package":"erpcraft-core","harness":"money::proofs::fr_fr::reading_never_panics_or_overflows","memory":32,"minutes":60},
+            {"proofs":"reading-fr_ca","package":"erpcraft-core","harness":"money::proofs::fr_ca::reading_never_panics_or_overflows","memory":32,"minutes":60},
+            {"proofs":"series-name","package":"erpcraft-meta","harness":"naming::proofs::name::formatting_then_parsing_gives_the_number_and_prefix_back","memory":32,"minutes":90}
+            ]
+        run: |
+          matrix="$(jq -c --arg wanted "$WANTED" '{include: map(select($wanted == "all" or .proofs == $wanted))}' <<<"$PROOFS")"
+          if [ "$(jq '.include | length' <<<"$matrix")" -eq 0 ]; then
+            echo "::error::No proof is called '$WANTED'."
+            exit 1
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  prove:
+    name: Kani (${{ matrix.proofs }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.memory == 64 && vars.LARGE_PROOFS_RUNNER_64GB || vars.LARGE_PROOFS_RUNNER_32GB }}
+    timeout-minutes: ${{ matrix.minutes }}
+    defaults:
+      run:
+        # An explicit bash shell runs with -o pipefail, so Kani failing before `| tee` still
+        # fails its step.
+        shell: bash
+    env:
+      # Keep in step with ci.yml's kani job.
+      KANI_VERSION: 0.68.0
+      PROOFS: ${{ matrix.proofs }}
+      PACKAGE: ${{ matrix.package }}
+      HARNESS: ${{ matrix.harness }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+      - name: Check the proof
+        # GNU time's report gives the peak memory of the largest process, which is the solver.
+        run: |
+          export RUSTFLAGS="--cfg erpcraft_kani_large"
+          /usr/bin/time -v -o "$RUNNER_TEMP/time-$PROOFS.txt" \
+            cargo kani -p "$PACKAGE" --harness "$HARNESS" --output-format terse \
+            2>&1 | tee "$RUNNER_TEMP/kani-$PROOFS.log"
+      - name: Check that the harness ran
+        # A filter that matches no harness would pass with nothing checked.
+        run: grep -Eq 'Complete - [1-9][0-9]* successfully verified harnesses, 0 failures' "$RUNNER_TEMP/kani-$PROOFS.log"
+      - name: Write the time and peak memory to the summary
+        if: ${{ !cancelled() }}
+        run: |
+          report="$RUNNER_TEMP/time-$PROOFS.txt"
+          elapsed="$(sed -n 's/.*Elapsed (wall clock) time.*: //p' "$report" 2>/dev/null || true)"
+          peak_kb="$(sed -n 's/.*Maximum resident set size (kbytes): //p' "$report" 2>/dev/null || true)"
+          peak="not measured"
+          if [ -n "$peak_kb" ]; then
+            peak="$(awk -v kb="$peak_kb" 'BEGIN { printf "%.1f GB", kb / 1048576 }')"
+          fi
+          {
+            echo "### $PROOFS"
+            echo
+            echo "| Harness | Time | Peak memory |"
+            echo "|---|---|---|"
+            echo "| \`$HARNESS\` | ${elapsed:-not measured} | $peak |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: large-proof-${{ matrix.proofs }}
+          path: |
+            ${{ runner.temp }}/kani-${{ matrix.proofs }}.log
+            ${{ runner.temp }}/time-${{ matrix.proofs }}.txt
+          retention-days: 30
