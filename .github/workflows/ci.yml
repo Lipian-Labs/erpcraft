@@ -458,6 +458,8 @@ jobs:
       # GitHub Pages takes the deployment through this job's own short-lived token: no secret.
       pages: write
       id-token: write
+      # deploy-pages looks the uploaded site up among this run's artifacts.
+      actions: read
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

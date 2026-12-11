@@ -88,7 +88,7 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 
 | Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
 |---|---|---|---|---|---|
-| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write` and `id-token: write` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write`, `id-token: write` and `actions: read` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
 | `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
 | `after-merge.yml` | `ci.yml` or `merge-approved.yml` finishing (`workflow_run`) | nothing: it runs from the default branch and checks out no code | `actions: write`, `contents: read` | starts `ci.yml` on `develop` when its tip has no CI run | no |
