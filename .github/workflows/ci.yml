@@ -427,6 +427,14 @@ jobs:
         with:
           name: docs-site
           path: site/
+      # On develop the site also goes up in the form GitHub Pages takes; the publish job deploys
+      # it. Uploading it here, a job ahead, gives the artifact time to show in the run's list:
+      # uploaded and deployed in one job, the deploy step did not find it yet.
+      - name: Hand the site to GitHub Pages
+        if: ${{ !cancelled() && steps.site.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
       - name: Keep the run results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -464,15 +472,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - name: Fetch the docs site
-        uses: actions/download-artifact@v4
-        with:
-          name: docs-site
-          path: site
-      - name: Hand the site to GitHub Pages
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
       - name: Publish
         id: deploy
         uses: actions/deploy-pages@v4
