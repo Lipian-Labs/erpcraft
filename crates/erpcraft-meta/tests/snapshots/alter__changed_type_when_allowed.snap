@@ -1,0 +1,9 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(vec![item(vec![data(10)])], vec![item(vec![code_as_int])],\n&options)"
+---
+ALTER TABLE "item" DROP COLUMN "code";
+
+ALTER TABLE "item" ADD COLUMN "code" BIGINT;
+
+ALTER TABLE "item" ADD UNIQUE ("tenant_id", "code");

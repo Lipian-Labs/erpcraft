@@ -1,0 +1,22 @@
+ERPCraft
+Copyright (C) 2026 the ERPCraft contributors
+
+ERPCraft as a whole is licensed under the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only); see LICENSE.
+
+ERPCraft contains code ported from ERPNext (https://github.com/frappe/erpnext),
+Copyright (c) Frappe Technologies Pvt. Ltd. and contributors, licensed under the GNU General
+Public License, version 3 (GPL-3.0); see LICENSES/GPL-3.0-only.txt. Each ported file says so in
+its header, names the ERPNext files it came from, and states that the ERPCraft contributors modified it
+and when. Those files remain under GPL-3.0-only and are combined with the rest of ERPCraft as
+section 13 of the GPL-3.0 permits.
+
+ERPCraft also contains code ported from the Frappe framework (https://github.com/frappe/frappe),
+Copyright (c) 2016-2021 Frappe Technologies Pvt. Ltd., licensed under the MIT License; see
+LICENSES/MIT.txt. Each such file says so in its header, keeps Frappe's copyright line, names the
+Frappe files it came from, and states that the ERPCraft contributors modified it and when. The MIT
+License permits using that code in ERPCraft under the AGPL-3.0, provided its copyright and
+permission notice are kept.
+
+ERPNext is a trademark of Frappe Technologies Pvt. Ltd. ERPCraft is not affiliated with or
+endorsed by Frappe Technologies.

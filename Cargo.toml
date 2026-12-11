@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+authors = ["The ERPCraft contributors"]
+repository = "https://github.com/lipian-labs/erpcraft"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+# Verus sets `verus_only` while it verifies; proof-only imports are guarded by it.
+# Kani sets `kani` while it proves; proof harnesses are guarded by it. `erpcraft_kani_large` is
+# ours: it compiles the Kani harnesses that need more memory than CI has
+# (crates/erpcraft-core/src/money/proofs.rs).
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(verus_only)",
+    "cfg(kani)",
+    "cfg(erpcraft_kani_large)",
+] }
+
+# Never crash: no panicking shortcuts outside tests (clippy.toml allows them in tests).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+float_arithmetic = "deny"
+
+[profile.dev.package."*"]
+debug = "line-tables-only"

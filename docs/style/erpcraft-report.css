@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft: the proof run report (Quarto). Load after erpcraft.css and erpcraft-chrome.css.
+ * The report is rendered with page-layout: custom and no contents list of its own
+ * (reports/_quarto.yml); the page wrapper (xtask/src/docs/wrap/) builds the sidebar from its sections. This
+ * removes what is left of Quarto's page frame inside the article and styles the content.
+ */
+
+.k-article #quarto-content,
+.k-article main.content,
+.k-article #quarto-document-content {
+  display: block;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.k-article #title-block-header {
+  margin: 0 0 1.5rem;
+}
+
+.k-article #title-block-header .subtitle {
+  font-family: var(--k-sans);
+  font-size: 1.125rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--k-muted);
+  margin: 0;
+}
+
+.k-article .quarto-title-meta-heading {
+  font-family: var(--k-ui-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+
+.k-article .quarto-title-meta-contents {
+  color: var(--k-body);
+}
+
+/* Quarto's anchor links on headings. */
+.k-article .anchorjs-link {
+  color: var(--k-muted);
+  text-decoration: none;
+}
+
+.k-article ul,
+.k-article ol {
+  padding-left: 1.5rem;
+  margin: 0 0 1rem;
+}

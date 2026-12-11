@@ -1,0 +1,18 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% Macros and theorem environments shared by the PDF and the HTML blueprint.
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+% A function of the verified kernel crate. `check-kernel-names.sh` fails the build when the
+% name is not a `pub fn` of crates/erpcraft-ledger-kernel.
+\newcommand{\kernel}[1]{\texttt{erpcraft\_ledger\_kernel::#1}}
+
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\floor}[1]{\left\lfloor #1 \right\rfloor}

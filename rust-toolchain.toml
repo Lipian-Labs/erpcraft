@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# One Rust for every build, local and CI. The workflows read this file; change it on purpose,
+# never as a side effect. Verus pins its own toolchain for verification only.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

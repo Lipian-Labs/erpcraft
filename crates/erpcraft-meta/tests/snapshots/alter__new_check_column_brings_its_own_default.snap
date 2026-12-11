@@ -1,0 +1,5 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], vec![item(vec![enabled])])"
+---
+ALTER TABLE "item" ADD COLUMN "enabled" BOOLEAN NOT NULL DEFAULT true;

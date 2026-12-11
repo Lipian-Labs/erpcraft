@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Shared by the Postgres test binaries (`ledger_constraints`, `ledger_roles`, `companies`,
+//! `currencies`, `countries`, `tenant_settings`, `schema_drift`, `alter_apply`): a freshly
+//! migrated database per test, seeded with one tenant, its US dollar and two companies in the
+//! United States, an empty one for the tests that build tables without the migrations, and the
+//! few helpers they share.
+//!
+//! Needs `ERPCRAFT_TEST_DATABASE_URL`: the URL of a throwaway Postgres as a superuser, who may
+//! create databases and roles and act as any role (CI's service container, or a scratch cluster).
+//! Each test makes its own database, migrates it and drops it, so tests share nothing but the
+//! cluster-wide roles `erpcraft_owner` and `erpcraft_app`, which the migrations create only if
+//! missing. Tests that need a role with bad privileges make a throwaway one of their own.
+// Each test binary compiles this module and uses only part of it.
+#![allow(dead_code)]
+
+use std::process;
+use std::str::FromStr;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Row};
+use tokio::sync::RwLock;
+
+use erpcraft_db::MIGRATOR;
+
+pub const DATABASE_URL_VAR: &str = "ERPCRAFT_TEST_DATABASE_URL";
+pub const CHECK_VIOLATION: &str = "23514";
+pub const RESTRICT_VIOLATION: &str = "23001";
+pub const FOREIGN_KEY_VIOLATION: &str = "23503";
+pub const NOT_NULL_VIOLATION: &str = "23502";
+pub const INSUFFICIENT_PRIVILEGE: &str = "42501";
+pub const INVALID_ROLE_SPECIFICATION: &str = "0P000";
+pub const APP_ROLE: &str = "erpcraft_app";
+pub const OWNER_ROLE: &str = "erpcraft_owner";
+pub const TENANT: i64 = 1;
+/// A second tenant, made by the tests that need one ([`add_other_tenant`]).
+pub const OTHER_TENANT: i64 = 2;
+pub const COMPANY: i64 = 1;
+pub const OTHER_COMPANY: i64 = 2;
+pub const UNIQUE_VIOLATION: &str = "23505";
+pub const USD: i16 = 840;
+pub const EUR: i16 = 978;
+
+static NEXT_NAME: AtomicU32 = AtomicU32::new(0);
+
+/// Held shared by every migration run, and exclusively by the one test that makes a non-superuser
+/// runner a member of the cluster-wide `erpcraft_owner` while it migrates: any other migration
+/// running meanwhile would see a member that is not its own runner and refuse, as it should.
+/// The lock is per process, which covers `cargo test` (one process per test binary, the binaries
+/// one after another); a runner that starts a process per test would need its own serialisation.
+pub static MIGRATIONS: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::new(()));
+
+/// The superuser connection options from `ERPCRAFT_TEST_DATABASE_URL`.
+pub fn admin_options() -> PgConnectOptions {
+    let url = std::env::var(DATABASE_URL_VAR).unwrap_or_else(|_| {
+        panic!("set {DATABASE_URL_VAR} to a Postgres URL whose role can create databases")
+    });
+    PgConnectOptions::from_str(&url).expect("parse the database URL")
+}
+
+/// A name no other database or role of this test run has: `prefix`, the process id and a counter.
+/// Safe to splice into SQL: a fixed lowercase prefix and two integers.
+pub fn unique_name(prefix: &str) -> String {
+    let n = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{}_{n}", process::id())
+}
+
+/// A freshly migrated database of its own, dropped by [`TestDb::drop_db`].
+pub struct TestDb {
+    pub admin: PgConnectOptions,
+    pub name: String,
+    pub pool: PgPool,
+}
+
+impl TestDb {
+    pub async fn new() -> Self {
+        Self::with_setup("").await
+    }
+
+    /// Like [`TestDb::new`], but runs `setup` (SQL from the test itself) in the empty database
+    /// before the migrations, to stand for what an existing database may already hold.
+    pub async fn with_setup(setup: &'static str) -> Self {
+        let db = Self::empty().await;
+        sqlx::raw_sql(setup).execute(&db.pool).await.expect("run the test's setup");
+        let shared = MIGRATIONS.read().await;
+        MIGRATOR.run(&db.pool).await.expect("run the migrations");
+        drop(shared);
+        seed(&db.pool).await;
+        db
+    }
+
+    /// A database migrated as far as `version`, given `rows` (SQL from the test itself), then
+    /// migrated the rest of the way: what the later migrations make of rows that were there
+    /// first. Not seeded; the second value is how the later migrations ended.
+    pub async fn migrated_over(version: i64, rows: &'static str) -> (Self, Result<(), String>) {
+        let db = Self::empty().await;
+        let shared = MIGRATIONS.read().await;
+        MIGRATOR.run_to(version, &db.pool).await.expect("run the earlier migrations");
+        sqlx::raw_sql(rows).execute(&db.pool).await.expect("insert the test's rows");
+        let rest = MIGRATOR.run(&db.pool).await.map_err(|error| format!("{error:?}"));
+        drop(shared);
+        (db, rest)
+    }
+
+    /// A new, empty database and a pool on it: no migrations, no rows. Dropped by
+    /// [`TestDb::drop_db`] like the others.
+    pub async fn empty() -> Self {
+        let admin = admin_options();
+        let name = unique_name("erpcraft_test");
+
+        let mut conn = PgConnection::connect_with(&admin).await.expect("connect");
+        // The name is built above from a fixed prefix and two integers.
+        conn.execute(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .await
+            .expect("create the test database");
+        conn.close().await.expect("close");
+
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(admin.clone().database(&name))
+            .await
+            .expect("connect to the test database");
+        Self { admin, name, pool }
+    }
+
+    pub async fn drop_db(self) {
+        self.pool.close().await;
+        let mut conn = PgConnection::connect_with(&self.admin).await.expect("connect");
+        conn.execute(AssertSqlSafe(format!("DROP DATABASE {} WITH (FORCE)", self.name)))
+            .await
+            .expect("drop the test database");
+    }
+
+    /// A connection of its own (not from the pool) acting as the application role, so the role
+    /// never leaks into another test's connection.
+    pub async fn connect_as_app(&self) -> PgConnection {
+        let mut conn = PgConnection::connect_with(&self.admin.clone().database(&self.name))
+            .await
+            .expect("connect to the test database");
+        conn.execute(AssertSqlSafe(format!("SET ROLE {APP_ROLE}")))
+            .await
+            .expect("act as the application role");
+        conn
+    }
+
+    /// Rows in `table`, one of the ledger tables named by the tests.
+    pub async fn count(&self, table: &'static str) -> i64 {
+        sqlx::query(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&self.pool)
+            .await
+            .expect("count rows")
+            .get(0)
+    }
+}
+
+/// Moves each identity past the ids that inserts with `OVERRIDING SYSTEM VALUE` set by hand, so
+/// the next generated id is free.
+pub const SYNC_IDS: &str = "SELECT setval(pg_get_serial_sequence('tenants', 'id'), max(id)) FROM tenants; \
+     SELECT setval(pg_get_serial_sequence('currency', 'id'), max(id)) FROM currency; \
+     SELECT setval(pg_get_serial_sequence('company', 'id'), max(id)) FROM company";
+
+/// SQL for the id of `tenant`'s US dollar row in `currency`, which every tenant gets when it is
+/// created (`20261211100000_currencies.sql`).
+pub fn usd_row_sql(tenant: i64) -> String {
+    format!("SELECT id FROM currency WHERE tenant_id = {tenant} AND code = 'USD'")
+}
+
+/// The id of `tenant`'s US dollar row in `currency`.
+pub async fn usd_row(pool: &PgPool, tenant: i64) -> i64 {
+    sqlx::query(AssertSqlSafe(usd_row_sql(tenant)))
+        .fetch_one(pool)
+        .await
+        .expect("every tenant has the US dollar")
+        .get(0)
+}
+
+/// SQL for the id of `tenant`'s country with ISO code `code` (a test's constant), which every
+/// tenant gets when it is created (`20261214090000_countries.sql`).
+pub fn country_row_sql(tenant: i64, code: &str) -> String {
+    format!("SELECT id FROM country WHERE tenant_id = {tenant} AND code = '{code}'")
+}
+
+/// The id of `tenant`'s country with ISO code `code`.
+pub async fn country_row(pool: &PgPool, tenant: i64, code: &str) -> i64 {
+    sqlx::query(AssertSqlSafe(country_row_sql(tenant, code)))
+        .fetch_one(pool)
+        .await
+        .expect("every tenant has the ISO countries")
+        .get(0)
+}
+
+/// Creates `TENANT` (which gets its currencies and countries with it) and its companies `COMPANY`
+/// and `OTHER_COMPANY` in the United States, with fixed ids, so journals can name them. Ids are
+/// identities, so the inserts override them, then [`SYNC_IDS`] moves the identities on.
+async fn seed(pool: &PgPool) {
+    let usd = usd_row_sql(TENANT);
+    let us = country_row_sql(TENANT, "US");
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "INSERT INTO tenants (id, name) OVERRIDING SYSTEM VALUE VALUES ({TENANT}, 'Test tenant'); \
+         INSERT INTO company \
+           (tenant_id, id, name, company_name, abbr, country, default_currency) \
+           OVERRIDING SYSTEM VALUE VALUES \
+           ({TENANT}, {COMPANY}, 'Test Co', 'Test Co', 'TC', ({us}), ({usd})), \
+           ({TENANT}, {OTHER_COMPANY}, 'Other Co', 'Other Co', 'OC', ({us}), ({usd})); \
+         {SYNC_IDS}"
+    )))
+    .execute(pool)
+    .await
+    .expect("create the test tenant, currency and companies");
+}
+
+/// Creates `OTHER_TENANT`, which gets its own currencies, countries and settings row with it.
+pub async fn add_other_tenant(db: &TestDb) {
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "INSERT INTO tenants (id, name) OVERRIDING SYSTEM VALUE VALUES ({OTHER_TENANT}, 'Other'); \
+         {SYNC_IDS}"
+    )))
+    .execute(&db.pool)
+    .await
+    .expect("create the other tenant");
+}
+
+/// The SQLSTATE of a database error, if `err` is one.
+pub fn sqlstate(err: &sqlx::Error) -> Option<String> {
+    err.as_database_error().and_then(|db| db.code()).map(|code| code.into_owned())
+}
+
+/// Inserts a journal for `TENANT`'s `COMPANY` and returns its id.
+pub async fn insert_journal(conn: &mut PgConnection) -> Result<i64, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO ledger_journals (tenant_id, company_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(TENANT)
+    .bind(COMPANY)
+    .fetch_one(conn)
+    .await?
+    .get(0))
+}
+
+/// Inserts a journal and its `(account, currency, amount)` lines in one transaction and commits.
+pub async fn post(pool: &PgPool, lines: &[(i64, i16, &str)]) -> Result<i64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let journal = insert_journal(&mut tx).await?;
+    for &(account, currency, amount) in lines {
+        // The balance check waits for COMMIT; a line's own checks and keys (its currency's range,
+        // the tenant having that currency) refuse it here.
+        sqlx::query(
+            "INSERT INTO ledger_postings \
+             (tenant_id, company_id, journal_id, account_id, currency, amount) \
+             VALUES ($1, $2, $3, $4, $5, $6::numeric)",
+        )
+        .bind(TENANT)
+        .bind(COMPANY)
+        .bind(journal)
+        .bind(account)
+        .bind(currency)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(journal)
+}

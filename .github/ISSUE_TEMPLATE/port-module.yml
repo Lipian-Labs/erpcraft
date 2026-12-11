@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Port from ERPNext
+description: Port a module, record type or feature from ERPNext to Rust.
+title: "Port: "
+labels: ["port"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Port the logic and the rules, fitted to ERPCraft's typed crates; don't translate Frappe's
+        dynamic Python line by line. Header rules are in `CLAUDE.md`.
+  - type: input
+    id: plan
+    attributes:
+      label: Plan section
+      description: Link to the phase or module in docs/plan.md.
+      placeholder: https://github.com/lipian-labs/erpcraft/blob/develop/docs/plan.md#modules-and-order
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: ERPNext source files
+      description: Every file in ../erpnext this draws on. They go in the ported files' headers.
+      placeholder: |
+        erpnext/accounts/general_ledger.py
+        erpnext/accounts/doctype/journal_entry/journal_entry.py
+    validations:
+      required: true
+  - type: input
+    id: crate
+    attributes:
+      label: Target crate
+      placeholder: erpcraft-accounts
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: What it does
+      description: The behaviour being ported, in our own words. This becomes the module's spec.
+    validations:
+      required: true
+  - type: textarea
+    id: proofs
+    attributes:
+      label: Proof obligations
+      description: Theorems from the plan this touches, or "none".
+  - type: textarea
+    id: difftests
+    attributes:
+      label: Differential tests against ERPNext
+      description: Transactions to run through both, and the reports that must match.
+  - type: checkboxes
+    id: licence
+    attributes:
+      label: Licence checklist
+      options:
+        - label: Every ported file starts with the GPL-3.0-only header, Frappe's notice and the ERPNext files it came from
+        - label: Files written new start with the AGPL-3.0-only header
+        - label: No ERPNext name or logo in crate names, UI or branding

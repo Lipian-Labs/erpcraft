@@ -1,0 +1,9 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(old, new, &options)"
+---
+UPDATE "item" SET "qty" = 0 WHERE "qty" IS NULL;
+
+ALTER TABLE "item" ALTER COLUMN "qty" SET NOT NULL;
+
+ALTER TABLE "item" ALTER COLUMN "code" DROP NOT NULL;

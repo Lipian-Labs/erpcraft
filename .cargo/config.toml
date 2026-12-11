@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# `cargo xtask <task>` runs the workspace's own task runner (xtask/README.md).
+[alias]
+xtask = "run --quiet --package xtask --"

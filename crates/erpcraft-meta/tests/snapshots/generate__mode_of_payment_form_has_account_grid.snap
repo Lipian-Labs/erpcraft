@@ -1,0 +1,87 @@
+---
+source: crates/erpcraft-meta/tests/generate.rs
+expression: "pretty_json(&form_view(&schema, \"mode_of_payment\").unwrap())"
+---
+{
+  "record_type": "mode_of_payment",
+  "label": "Mode of Payment",
+  "sections": [
+    {
+      "label": null,
+      "fields": [
+        {
+          "name": "mode_of_payment",
+          "label": "Mode of Payment",
+          "kind": {
+            "type": "data",
+            "max_length": 140
+          },
+          "required": true,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "enabled",
+          "label": "Enabled",
+          "kind": {
+            "type": "check",
+            "default": true
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "type",
+          "label": "Type",
+          "kind": {
+            "type": "select",
+            "options": [
+              "Cash",
+              "Bank",
+              "General",
+              "Phone"
+            ]
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "accounts",
+          "label": "Accounts",
+          "kind": {
+            "type": "table",
+            "child": "mode_of_payment_account"
+          },
+          "required": false,
+          "read_only": false,
+          "columns": [
+            {
+              "name": "company",
+              "label": "Company",
+              "kind": {
+                "type": "link",
+                "target": "company"
+              },
+              "required": false,
+              "read_only": false,
+              "columns": null
+            },
+            {
+              "name": "default_account",
+              "label": "Default Account",
+              "kind": {
+                "type": "link",
+                "target": "account"
+              },
+              "required": false,
+              "read_only": false,
+              "columns": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

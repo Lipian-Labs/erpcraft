@@ -1,0 +1,525 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft's site chrome: the header, the contents menu, the article column and the run facts
+ * band that the page wrapper (xtask/src/docs/wrap/) puts on every page. Load after erpcraft.css (themes) and
+ * before the page's layout file. Every size here is in px, the fonts are IBM Plex whatever the
+ * font settings, and every property the generators' own styles might set (margins, padding,
+ * fonts, line heights, list styles) is set explicitly, so the chrome is pixel-identical on
+ * plasTeX and Quarto pages.
+ *
+ * The header is a full-width colour band: the Contents button at the left edge, the wordmark,
+ * the site links in uppercase mono, and Settings at the far right. It fits on one row from
+ * 600px (short link labels below 1000px) and takes two rows below that, so nothing scrolls
+ * sideways. The contents menu starts closed (Settings: "Contents open by default") and opens
+ * over the page at a fixed position, translucent with a blur: opening it never moves the
+ * article. Without JavaScript it sits in the page above the article instead.
+ */
+
+/* ---- Header ------------------------------------------------------------------------------ */
+
+/* Sticky for the page without JavaScript, where the document scrolls under it. With JavaScript
+   it is the fixed top of erpcraft-scroll.css's shell and nothing scrolls past it. */
+.k-header {
+  position: sticky;
+  top: 0;
+  z-index: 1040;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 16px;
+  height: var(--k-header-h);
+  margin: 0;
+  padding: 0 16px;
+  background: var(--k-header-bg);
+  color: var(--k-header-fg);
+  border: 0;
+  border-bottom: 1px solid var(--k-header-line);
+  font: 400 14px/1 var(--k-ui-sans);
+  text-shadow: none;
+  box-shadow: none;
+}
+
+.k-header a,
+.k-header button {
+  margin: 0;
+  font-family: var(--k-ui-mono);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: none;
+  text-shadow: none;
+}
+
+.k-header :focus-visible {
+  outline: 2px solid var(--k-header-fg);
+  outline-offset: 2px;
+}
+
+/* The Contents button: three bars, and its label on wide screens. */
+.k-contents-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  min-width: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--k-header-fg);
+  border-radius: var(--k-ctl-radius);
+  background: transparent;
+  color: var(--k-header-fg);
+  cursor: pointer;
+}
+
+.k-contents-button:hover,
+.k-contents-button[aria-expanded="true"] {
+  background: var(--k-nav-on-bg);
+  border-color: var(--k-nav-on-bg);
+  color: var(--k-nav-on-fg);
+}
+
+.k-bars {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 2px;
+  background: currentColor;
+  box-shadow: 0 -5px 0 currentColor, 0 5px 0 currentColor;
+}
+
+.k-header .k-wordmark,
+.k-header .k-wordmark:visited {
+  flex: none;
+  width: 76px; /* fixed, so the links do not shift while the web font loads */
+  white-space: nowrap;
+  font-family: var(--k-ui-sans);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  text-transform: none;
+  color: var(--k-header-fg);
+}
+
+.k-nav {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.k-nav ul {
+  display: flex;
+  flex-wrap: wrap; /* a last resort: never wider than the header */
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.k-nav li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-nav a,
+.k-nav a:visited {
+  display: block;
+  padding: 10px 12px;
+  border-radius: var(--k-ctl-radius);
+  color: var(--k-header-fg);
+  white-space: nowrap;
+}
+
+.k-nav a:hover {
+  color: var(--k-header-fg);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* The page you are on. */
+.k-nav a[aria-current="page"],
+.k-nav a[aria-current="page"]:hover {
+  background: var(--k-nav-on-bg);
+  color: var(--k-nav-on-fg);
+  text-decoration: none;
+}
+
+.k-nav-short {
+  display: none;
+}
+
+/* Settings: the one action, at the far right. */
+.k-header .k-action,
+.k-header .k-action:visited {
+  flex: none;
+  margin-left: auto;
+  padding: 10px 14px;
+  border-radius: var(--k-ctl-radius);
+  background: var(--k-action-bg);
+  color: var(--k-action-fg);
+  white-space: nowrap;
+}
+
+.k-header .k-action:hover,
+.k-header .k-action[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.k-skip {
+  position: absolute;
+  left: 8px;
+  top: -100px;
+  z-index: 1100;
+  padding: 8px 12px;
+  background: var(--k-btn-bg);
+  color: var(--k-btn-fg);
+  border-radius: var(--k-ctl-radius);
+  font: 400 12px/1 var(--k-ui-mono);
+}
+
+.k-skip:focus {
+  top: 8px;
+}
+
+/* ---- Layout: one centred column; the contents menu does not take part in it -------------- */
+
+.k-layout {
+  width: 100%;
+  max-width: var(--k-layout-max);
+  margin: 0 auto;
+  padding: var(--k-gap) 16px 48px;
+}
+
+.k-main {
+  min-width: 0;
+  outline: none;
+}
+
+/* The article: one ruled panel; headings, prose, tables and code share its left edge. */
+.k-article {
+  max-width: calc(var(--k-measure) + 64px);
+  margin: 0 auto;
+  padding: 32px;
+  background: var(--k-panel);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  color: var(--k-body);
+}
+
+.k-article--wide,
+html[data-width="full"] .k-article {
+  max-width: none;
+}
+
+/* ---- Contents menu: opens over the left edge, fixed position and width ------------------- */
+
+.k-sidebar {
+  position: fixed;
+  top: calc(var(--k-header-h) + 12px);
+  left: 12px;
+  bottom: 12px;
+  z-index: 1030;
+  width: var(--k-sidebar-w);
+  max-width: calc(100vw - 28px); /* 12px each side and the 4px shadow */
+  height: auto;
+  float: none;
+  overflow-y: auto;
+  margin: 0;
+  padding: 10px 0 12px;
+  background: var(--k-panel);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  box-shadow: var(--k-raised);
+  font: 400 14px/1.35 var(--k-ui-sans);
+  color: var(--k-body);
+}
+
+/* Translucent with a blur where supported (text on it keeps 4.5:1, see erpcraft.css), solid
+   otherwise. */
+@supports ((backdrop-filter: blur(10px)) or (-webkit-backdrop-filter: blur(10px))) {
+  .k-sidebar {
+    background: var(--k-glass);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+html.k-js:not([data-contents="open"]) .k-sidebar {
+  display: none;
+}
+
+.k-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0 10px 8px 16px;
+  border-bottom: 1px solid var(--k-line);
+}
+
+.k-sidebar-title {
+  margin: 0;
+  padding: 0;
+  font: 400 11px/1.4 var(--k-ui-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+
+.k-sidebar-close {
+  margin: 0;
+  padding: 6px 10px;
+  font: 400 11px/1 var(--k-ui-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--k-ink);
+  background: transparent;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-ctl-radius);
+  cursor: pointer;
+}
+
+.k-sidebar-close:hover {
+  background: var(--k-hover);
+}
+
+.k-sidebar ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+.k-sidebar li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-sidebar a,
+.k-sidebar a:visited {
+  display: block;
+  padding: 7px 16px 7px 13px;
+  border-left: 3px solid transparent;
+  color: var(--k-body);
+  text-decoration: none;
+  font-family: var(--k-ui-sans);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.k-sidebar a:hover {
+  background: var(--k-hover);
+  color: var(--k-ink);
+}
+
+.k-sidebar .k-toc-sub a {
+  padding: 5px 16px 5px 29px;
+  font-size: 13px;
+  color: var(--k-muted);
+}
+
+.k-toc-num {
+  font-family: var(--k-ui-mono);
+  font-size: 12px;
+  color: var(--k-muted);
+}
+
+/* The current page (blueprint chapter) and the section being read. */
+.k-sidebar a[aria-current="page"],
+.k-sidebar a.is-active,
+.k-sidebar .k-toc-sub a.is-active {
+  border-left-color: var(--k-side-bar);
+  background: var(--k-side-on-bg);
+  color: var(--k-side-on-fg);
+}
+
+.k-sidebar a[aria-current="page"] .k-toc-num,
+.k-sidebar a.is-active .k-toc-num {
+  color: var(--k-side-on-fg);
+}
+
+/* ---- Run facts: a full-width accent band of dark chips (landing page and report) ---------- */
+
+.k-ticker {
+  margin: 0;
+  padding: 14px 0;
+  background: var(--k-accent);
+  color: var(--k-accent-fg);
+  border-top: 1px solid var(--k-header-line);
+  border-bottom: 1px solid var(--k-header-line);
+}
+
+.k-ticker-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  max-width: var(--k-layout-max);
+  margin: 0 auto;
+  padding: 0 16px;
+  font: 400 12px/1 var(--k-ui-mono);
+}
+
+.k-ticker .k-ticker-title,
+.k-ticker .k-ticker-title:visited {
+  color: var(--k-accent-fg);
+  font: 400 12px/1 var(--k-ui-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.k-ticker :focus-visible {
+  outline: 2px solid var(--k-accent-fg);
+  outline-offset: 2px;
+}
+
+.k-ticker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-chip {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--k-ctl-radius);
+  background: var(--k-chip-bg);
+  color: var(--k-chip-fg);
+  font: 400 11px/1 var(--k-ui-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  list-style: none;
+}
+
+/* ---- Narrower screens: one row, short link labels, the Contents button without its label -- */
+
+@media (max-width: 999px) {
+  :root {
+    --k-header-h: 52px;
+    --k-gap: 12px;
+  }
+
+  .k-header {
+    gap: 10px;
+    padding: 0 12px;
+  }
+
+  .k-header a,
+  .k-header button {
+    font-size: 11px;
+  }
+
+  .k-header .k-wordmark {
+    width: 70px;
+    font-size: 18px;
+  }
+
+  .k-contents-label,
+  .k-nav-full {
+    display: none;
+  }
+
+  .k-nav-short {
+    display: inline;
+  }
+
+  .k-nav a,
+  .k-nav a:visited {
+    padding: 9px 9px;
+  }
+
+  .k-header .k-action,
+  .k-header .k-action:visited {
+    padding: 9px 11px;
+  }
+
+  .k-layout {
+    padding: var(--k-gap) 8px 32px;
+  }
+
+  .k-article {
+    padding: 16px;
+  }
+
+  .k-sidebar {
+    left: 8px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .k-ticker-inner {
+    padding: 0 12px;
+  }
+}
+
+/* ---- Phones: two rows (button, wordmark, Settings; then the links) ------------------------ */
+
+@media (max-width: 599px) {
+  :root {
+    --k-header-h: 88px;
+  }
+
+  .k-header {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    grid-template-rows: 48px 39px;
+    grid-template-areas:
+      "button mark . action"
+      "nav nav nav nav";
+    column-gap: 10px;
+    row-gap: 0;
+    align-items: center;
+  }
+
+  .k-contents-button {
+    grid-area: button;
+  }
+
+  .k-header .k-wordmark {
+    grid-area: mark;
+  }
+
+  .k-header .k-action {
+    grid-area: action;
+  }
+
+  .k-nav {
+    grid-area: nav;
+    align-self: start;
+  }
+
+  .k-nav ul {
+    justify-content: space-between;
+  }
+}
+
+/* ---- Without JavaScript ------------------------------------------------------------------ */
+
+/* Nothing could open or close the menu, so it sits in the page above the article instead. */
+html:not(.k-js) .k-contents-button {
+  display: none;
+}
+
+html:not(.k-js) .k-sidebar {
+  position: static;
+  width: auto;
+  max-width: calc(var(--k-measure) + 64px);
+  max-height: none;
+  margin: 0 auto var(--k-gap);
+  box-shadow: none;
+}
+
+html:not(.k-js) .k-sidebar-close {
+  display: none;
+}

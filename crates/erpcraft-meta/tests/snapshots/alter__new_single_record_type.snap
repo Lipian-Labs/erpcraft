@@ -1,0 +1,15 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], vec![item(vec![]), settings])"
+---
+CREATE TABLE "settings" (
+    "tenant_id" BIGINT NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "default_item" BIGINT,
+    PRIMARY KEY ("tenant_id"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id")
+);
+
+ALTER TABLE "settings" ADD FOREIGN KEY ("tenant_id", "default_item")
+    REFERENCES "item" ("tenant_id", "id");

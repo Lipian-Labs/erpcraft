@@ -1,0 +1,7 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(vec![item(vec![])], vec![item(vec![qty])], &options)"
+---
+ALTER TABLE "item" ADD COLUMN "qty" BIGINT NOT NULL DEFAULT 1;
+
+ALTER TABLE "item" ALTER COLUMN "qty" DROP DEFAULT;

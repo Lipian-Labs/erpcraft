@@ -1,0 +1,5 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(vec![item(vec![data(10)])], vec![item(vec![])], &options)"
+---
+ALTER TABLE "item" DROP COLUMN "code";

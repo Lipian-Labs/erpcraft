@@ -1,0 +1,13 @@
+/target/
+/reports/_output/
+/docs/blueprint/print/
+/docs/blueprint/web/
+.lake/
+*.olean
+.env
+.env.*
+/docs/blueprint/lean_decls
+/docs/blueprint/src/*.paux
+/reports/logs/
+/reports/.quarto/
+/site/

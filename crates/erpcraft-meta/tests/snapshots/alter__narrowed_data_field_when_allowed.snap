@@ -1,0 +1,5 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(vec![item(vec![data(140)])], vec![item(vec![data(3)])], &options)"
+---
+ALTER TABLE "item" ALTER COLUMN "code" TYPE VARCHAR(3) USING left("code", 3);

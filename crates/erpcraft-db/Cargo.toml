@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-db"
+description = "ERPCraft's Postgres schema: migrations and the constraints that guard the books."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Compiles the tests that need a live Postgres (ERPCRAFT_TEST_DATABASE_URL). CI's Postgres job
+# turns it on; without it `cargo test --workspace` needs no database.
+postgres-tests = []
+
+[dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+] }
+
+[dev-dependencies]
+# The record-type definitions and the generator, for the tests that compare the migrations with
+# the generated tables (no cycle: neither depends on erpcraft-db).
+erpcraft-core = { path = "../erpcraft-core" }
+erpcraft-meta = { path = "../erpcraft-meta" }
+# The sign-in service, tested against these migrations in tests/users_sign_in.rs.
+erpcraft-auth = { path = "../erpcraft-auth" }
+# The permission checks, tested against these migrations in tests/roles_permissions.rs.
+erpcraft-permissions = { path = "../erpcraft-permissions" }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+# The audit log's writer and reader, tested against these migrations in tests/audit_log.rs, and
+# the JSON its records' values are given in.
+erpcraft-audit = { path = "../erpcraft-audit" }
+serde_json = "1"
+# The attachment service, tested against these migrations in tests/attachments.rs, with its
+# content in a temporary folder.
+erpcraft-files = { path = "../erpcraft-files" }
+bytes = "1.12.2"
+tempfile = "3.27.0"
+
+[[test]]
+name = "ledger_constraints"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "ledger_roles"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "companies"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "currencies"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "schema_drift"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "alter_apply"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "users_sign_in"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "roles_permissions"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "audit_log"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "attachments"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "tenant_settings"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "countries"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "numbering_series"
+required-features = ["postgres-tests"]
+
+[lints]
+workspace = true

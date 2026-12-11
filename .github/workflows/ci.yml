@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: CI
+
+# One required check, `ci`, gathers every job below (after SolidFab's ci.yml). It is a commit status
+# that the last job, "CI gate", posts, not a job's own check, so it can be pending.
+# - Fast checks (format, clippy on Linux, licences) run on every pull request push.
+# - Heavy checks (tests on Linux and Windows, Postgres, Lean, Verus, Kani, the blueprint) wait for the
+#   owner's ci-approved label, so CodeRabbit reviews first and runner minutes go to changes the owner
+#   has looked at. Adding the label starts them in this same workflow; every later push runs them too.
+# - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
+#   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
+#   about every failed run, and waiting for a review is not a failure.
+# - GitHub can't filter label events by label name, so adding or removing any other label
+#   (merge-approved, CodeRabbit's, the triage ones) starts a run whose jobs all skip. It gets a
+#   concurrency group of its own so it never cancels the real run, and it posts nothing: the commit's
+#   `ci` status stays what the real run set.
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    # unlabeled: removing ci-approved reruns the fast checks and turns ci red again.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push or ci-approved replaces a pull request's running CI; another label's run is alone.
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  start:
+    # Every real run marks `ci` pending first, so a commit never keeps an earlier result while
+    # this run decides: above all after ci-approved is removed, when an old success could
+    # otherwise let auto-merge go ahead.
+    name: Mark ci pending
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post ci as pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=ci \
+            -f description="Checks are running" -f target_url="$RUN_URL" > /dev/null
+
+  checks:
+    name: Format and clippy (fast)
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Test
+        run: cargo test --workspace
+      - name: Kernel builds for wasm32
+        run: cargo build -p erpcraft-ledger-kernel --target wasm32-unknown-unknown
+
+  postgres:
+    name: Postgres (ledger constraints)
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # A throwaway container that lives for this job only; not a real credential.
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ERPCRAFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (with the Postgres tests)
+        run: cargo clippy -p erpcraft-db --all-targets --features postgres-tests
+      - name: Test against Postgres
+        run: cargo test -p erpcraft-db --features postgres-tests
+
+  licences:
+    name: Licences and SPDX headers
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: SPDX header on every source file
+        run: scripts/check-spdx.sh
+      - name: No company name and no old project name
+        run: scripts/check-names.sh
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  lean:
+    name: Lean model (erpcraft-spec)
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: No sorry and no axiom of our own
+        # A quick text check; the audit after the build is the real one.
+        run: |
+          if grep -rnw sorry erpcraft-spec --include='*.lean' || grep -rnwE 'axiom' erpcraft-spec/ERPCraftSpec erpcraft-spec/ERPCraftSpec.lean; then
+            echo "erpcraft-spec must not use sorry or declare axioms"
+            exit 1
+          fi
+      - name: Build and check every proof
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: erpcraft-spec
+          test: false
+          lint: false
+      - name: Axiom audit
+        # Fails on any axiom declared in ERPCraftSpec (private ones included) and on a headline
+        # theorem that uses an axiom beyond propext, Quot.sound and Classical.choice.
+        working-directory: erpcraft-spec
+        run: lake env lean Audit.lean
+
+  verus:
+    name: Verus (erpcraft-ledger-kernel)
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        # An explicit bash shell runs with -o pipefail, so a tool that fails before `| tee`
+        # still fails its step.
+        shell: bash
+    env:
+      # Keep in step with the vstd version pinned in crates/erpcraft-ledger-kernel/Cargo.toml.
+      VERUS_RELEASE: release/0.2026.12.06.d8ac11a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Verus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$VERUS_RELEASE" -R verus-lang/verus -p '*-x86-linux.zip' -D "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP"/verus-*-x86-linux.zip -d "$RUNNER_TEMP/verus"
+          VERUS_DIR="$(dirname "$(find "$RUNNER_TEMP/verus" -name verus -type f | head -n 1)")"
+          echo "$VERUS_DIR" >> "$GITHUB_PATH"
+          # Verus verifies with its own pinned rustc, named in its version.json.
+          rustup toolchain install --profile minimal "$(jq -r '.verus.toolchain | split(" ")[0]' "$VERUS_DIR/version.json")"
+      - name: Verify the kernel
+        working-directory: crates/erpcraft-ledger-kernel
+        # Verus's generated helper methods carry no docs; the stable build keeps -D warnings.
+        env:
+          RUSTFLAGS: ""
+        # The log feeds the run report (blueprint job); bash's pipefail keeps Verus's exit code.
+        run: |
+          echo "${VERUS_RELEASE#release/}" > "$RUNNER_TEMP/verus-release.txt"
+          cargo verus verify 2>&1 | tee "$RUNNER_TEMP/verus.log"
+      - name: Keep the Verus log for the run report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verus-log
+          path: |
+            ${{ runner.temp }}/verus.log
+            ${{ runner.temp }}/verus-release.txt
+          retention-days: 7
+
+  kani:
+    name: Kani (${{ matrix.proofs }})
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One runner for each module of crates/erpcraft-core/src/money/proofs.rs: a harness
+        # takes minutes and up to 10 GB, so the modules run side by side and the harnesses of
+        # one module one after the other. The numbering series proofs
+        # (crates/erpcraft-meta/src/naming/proofs.rs) are small, so one runner takes them all.
+        include:
+          - { proofs: arithmetic, package: erpcraft-core, harness: "money::proofs::arithmetic::" }
+          - { proofs: plain, package: erpcraft-core, harness: "money::proofs::plain::" }
+          - { proofs: en_us, package: erpcraft-core, harness: "money::proofs::en_us::" }
+          - { proofs: de_de, package: erpcraft-core, harness: "money::proofs::de_de::" }
+          - { proofs: de_ch, package: erpcraft-core, harness: "money::proofs::de_ch::" }
+          - { proofs: en_in, package: erpcraft-core, harness: "money::proofs::en_in::" }
+          - { proofs: series, package: erpcraft-meta, harness: "naming::proofs::" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        # An explicit bash shell runs with -o pipefail, so Kani failing before `| tee` still
+        # fails its step.
+        shell: bash
+    env:
+      # Keep in step with reports/kani-money-proofs.json, whose timings come from this version.
+      KANI_VERSION: 0.68.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+      - name: Check the proofs
+        env:
+          PROOFS: ${{ matrix.proofs }}
+          PACKAGE: ${{ matrix.package }}
+          HARNESS: ${{ matrix.harness }}
+        # The log feeds the run report (blueprint job).
+        # Kani builds with its own nightly toolchain, which warns about the features it turns
+        # on, so the workflow's `-D warnings` must go. It has to be unset, not set to nothing:
+        # Kani passes an empty RUSTFLAGS on to rustc as an empty argument, which rustc refuses.
+        run: |
+          unset RUSTFLAGS
+          cargo kani -p "$PACKAGE" --harness "$HARNESS" --output-format terse \
+            2>&1 | tee "$RUNNER_TEMP/kani-$PROOFS.log"
+      - name: Check that harnesses ran
+        env:
+          PROOFS: ${{ matrix.proofs }}
+        # A filter that matches no harness would pass with nothing checked.
+        run: grep -Eq 'Complete - [1-9][0-9]* successfully verified harnesses, 0 failures' "$RUNNER_TEMP/kani-$PROOFS.log"
+      - name: Keep the Kani log for the run report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: kani-log-${{ matrix.proofs }}
+          path: ${{ runner.temp }}/kani-${{ matrix.proofs }}.log
+          retention-days: 7
+
+  blueprint:
+    name: Blueprint and proof report
+    # Runs after Verus and Kani so the report can include their results, and also when they failed.
+    needs: [verus, kani]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        # An explicit bash shell runs with -o pipefail, so a tool that fails before `| tee`
+        # still fails its step.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install TeX, Graphviz and leanblueprint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends latexmk texlive-latex-base \
+            texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
+            texlive-science lmodern graphviz libgraphviz-dev
+          python3 -m venv "$RUNNER_TEMP/venv"
+          # leanblueprint builds the blueprint; nbclient and ipykernel let Quarto run the report.
+          "$RUNNER_TEMP/venv/bin/pip" install leanblueprint==0.0.20 nbclient nbformat ipykernel pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Install elan
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: docs/blueprint
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+      - name: Build the Lean model
+        working-directory: erpcraft-spec
+        run: lake build 2>&1 | tee "$RUNNER_TEMP/lean-build.log"
+      - name: Build the blueprint (PDF, HTML) and check every name it uses
+        run: docs/blueprint/build.sh
+      - name: Keep the checkdecls output for the run report
+        if: ${{ !cancelled() }}
+        working-directory: docs/blueprint
+        run: lake exe checkdecls lean_decls 2>&1 | tee "$RUNNER_TEMP/checkdecls.log"
+      - name: Kernel unit tests
+        if: ${{ !cancelled() }}
+        run: cargo test -p erpcraft-ledger-kernel 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+      - name: Fetch the Verus log
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: verus-log
+          path: ${{ runner.temp }}/verus
+      - name: Fetch the Kani logs
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kani-log-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/kani
+      - name: Collect the results
+        if: ${{ !cancelled() }}
+        run: |
+          kani_logs=()
+          for log in "$RUNNER_TEMP"/kani/kani-*.log; do
+            [ -f "$log" ] && kani_logs+=(--kani-log "$log")
+          done
+          # --kani-expected is the number of entries in the kani job's matrix: a module whose
+          # job left no log must not read as a pass.
+          python3 reports/collect-results.py "${kani_logs[@]}" --kani-expected 7 \
+            --lean-log "$RUNNER_TEMP/lean-build.log" \
+            --checkdecls-log "$RUNNER_TEMP/checkdecls.log" \
+            --verus-log "$RUNNER_TEMP/verus/verus.log" \
+            --verus-version "$(cat "$RUNNER_TEMP/verus/verus-release.txt" 2>/dev/null || echo unknown)" \
+            --test-log "$RUNNER_TEMP/cargo-test.log" \
+            --where "CI, GitHub Actions run ${{ github.run_id }}"
+      - uses: quarto-dev/quarto-actions/setup@v2
+        if: ${{ !cancelled() }}
+      - name: Render the run report
+        if: ${{ !cancelled() }}
+        run: quarto render reports
+      # The report and the site are built and kept even when a layer failed (the collect step
+      # exits 1 then, which already fails the job).
+      - name: Put the docs site together
+        id: site
+        if: ${{ !cancelled() }}
+        run: cargo xtask docs --assemble-only
+      - name: Keep the docs site
+        # Only a site that was put together whole: a failed assembly leaves part of one.
+        if: ${{ !cancelled() && steps.site.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-site
+          path: site/
+      - name: Keep the run results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-results
+          path: |
+            reports/results.json
+            ${{ runner.temp }}/lean-build.log
+            ${{ runner.temp }}/checkdecls.log
+            ${{ runner.temp }}/cargo-test.log
+            ${{ runner.temp }}/verus/
+
+  gate:
+    # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
+    name: CI gate
+    needs: [start, checks, licences, rust, postgres, lean, verus, kani, blueprint]
+    # Not on a cancelled run (a newer push or ci-approved replaced it), so it can't overwrite the
+    # newer run's status; not on a run another label started.
+    if: ${{ !cancelled() && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To post the `ci` commit status.
+      statuses: write
+    steps:
+      - name: Check every job and post ci
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          APPROVED: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # post STATE DESCRIPTION: sets this commit's `ci` status (a description holds 140 characters).
+          post() {
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context=ci \
+              -f description="${2:0:140}" -f target_url="$RUN_URL" > /dev/null
+          }
+          result() { jq -r --arg job "$1" '.[$job].result' <<<"$NEEDS"; }
+          failed=""
+          for job in start checks licences; do
+            [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
+          done
+          if [ "$APPROVED" = true ]; then
+            for job in rust postgres lean verus kani blueprint; do
+              [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
+            done
+          fi
+          if [ -n "$failed" ]; then
+            post failure "Jobs that did not pass:$failed"
+            echo "::error title=CI failed::Jobs that did not pass:$failed"
+            exit 1
+          fi
+          if [ "$APPROVED" != true ]; then
+            msg="Fast checks passed; the heavy checks wait for the ci-approved label"
+            post pending "$msg"
+            echo "$msg (add it once CodeRabbit's review is done)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          post success "Every job passed"
+          echo "Every job passed." >> "$GITHUB_STEP_SUMMARY"

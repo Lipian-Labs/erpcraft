@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! ERPCraft's audit log over Postgres (#62): a library the API server (#65) calls on every
+//! create, change, delete, submit and cancel; it has no routes.
+//!
+//! - [`record`] writes one row for an operation on a record, on the caller's connection: called
+//!   inside the transaction that makes the change, the row commits or rolls back with it. What
+//!   changed comes from `erpcraft_core::audit::Diff`, which leaves sensitive fields out and keeps
+//!   personal fields only as "changed"; a change that changes nothing writes no row.
+//! - [`history`] reads a record's rows, newest first and a page at a time, only when
+//!   `erpcraft_permissions::authorize` lets the principal read that record.
+//!
+//! The table, its insert-only trigger, the grants and the design for lawful erasure are in
+//! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
+//! `erpcraft-db`'s `tests/audit_log.rs`. Every value is a bind; the SQL is fixed text.
+
+mod error;
+mod read;
+mod write;
+
+pub use error::AuditLogError;
+pub use read::{
+    DEFAULT_LIMIT, HistoryEntry, HistoryRequest, MAX_LIMIT, Page, StoredActor, history,
+};
+pub use write::{Actor, AuditId, Entry, record};

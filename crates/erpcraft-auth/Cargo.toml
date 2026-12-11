@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-auth"
+description = "ERPCraft's users and sign-in: argon2id passwords, opaque revocable tokens, API keys and sign-in limits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Password hashing (argon2id, PHC strings). `std` for its error types; no `rand`, because the
+# salt comes from getrandom below.
+argon2 = { version = "0.5.3", default-features = false, features = ["password-hash", "std"] }
+# The operating system's random source, for salts and tokens.
+getrandom = "0.4.4"
+# Tokens are written as lower-case hexadecimal.
+hex = "0.4.3"
+# The length of the User record's data fields.
+erpcraft-meta = { path = "../erpcraft-meta" }
+# Stored token hashes.
+sha2 = "0.11.3"
+# The same sqlx as erpcraft-db, with the same features.
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+] }
+# Constant-time comparison of secrets.
+subtle = "2.6.1"
+thiserror = "2"
+# Password hashing is slow on purpose, so it runs on tokio's blocking threads.
+tokio = { version = "1.54.1", features = ["rt"] }
+# Passwords and fresh tokens are wiped from memory when dropped.
+zeroize = "1.8.2"
+
+[dev-dependencies]
+# To check that `UserType` matches the User record type's select options.
+erpcraft-core = { path = "../erpcraft-core" }
+
+[lints]
+workspace = true

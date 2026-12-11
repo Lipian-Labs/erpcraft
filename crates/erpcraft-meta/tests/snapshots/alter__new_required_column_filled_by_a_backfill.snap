@@ -1,0 +1,9 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(vec![item(vec![])], vec![item(vec![data(10).required()])],\n&options)"
+---
+ALTER TABLE "item" ADD COLUMN "code" VARCHAR(10);
+
+UPDATE "item" SET "code" = 'O''Brien';
+
+ALTER TABLE "item" ALTER COLUMN "code" SET NOT NULL;

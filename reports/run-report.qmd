@@ -1,0 +1,203 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-only
+title: "ERPCraft proof run report"
+subtitle: "What the Lean model, Verus, Kani and proptest showed on one run"
+jupyter: python3
+---
+
+```{python}
+#| label: load
+import html
+import json
+from pathlib import Path
+
+results = json.loads(Path("results.json").read_text(encoding="utf-8"))
+run = results["run"]
+
+
+def cell(value):
+    if value is None:
+        return "–"
+    return str(value).replace("|", "\\|")
+
+
+def code(value):
+    """A name or path as inline code that may break after "/", "." and "::" only."""
+    if value is None:
+        return None
+    text = html.escape(str(value))
+    for sep in ("::", "/", "."):
+        text = text.replace(sep, sep + "<wbr>")
+    return f"<code>{text}</code>"
+
+
+def table(headers, rows):
+    # The fenced div is the scroll wrapper (.erpcraft-table in docs/style/erpcraft.css).
+    lines = ["::: {.erpcraft-table}", ""]
+    lines += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows]
+    lines += ["", ":::"]
+    print("\n".join(lines))
+    print()
+```
+
+This report is rendered from `reports/results.json`, which `reports/collect-results.py` writes from the tools' own output. Nothing in the tables below is typed by hand: a layer with no output says so.
+
+What these proofs cover, and what they do not, is set out in the blueprint (`docs/blueprint/`): the posting rules of the kernel crate `erpcraft-ledger-kernel` and the Lean model of them. They say nothing about the user interface, tax rates or what a user types.
+
+## The run
+
+```{python}
+#| output: asis
+commit = run["commit"] or "unknown"
+if run.get("uncommitted_changes"):
+    commit += " (with changes not yet committed)"
+table(
+    ["", "This run"],
+    [
+        ["Date (UTC)", run["date"]],
+        ["Commit", commit],
+        ["Where", run["where"]],
+        ["Lean", run["lean_toolchain"]],
+        ["Verus", run["verus"]],
+        ["Rust", run["rustc"]],
+    ],
+)
+```
+
+## Layers
+
+Each proof layer of `docs/plan.md` ("How we prove the books are right"), with the result of this run.
+
+```{python}
+#| output: asis
+table(
+    ["Layer", "Status", "Result"],
+    [[layer["layer"], layer["status"], layer["summary"]] for layer in results["layers"]],
+)
+```
+
+Kani checks how money is read and written as text (`crates/erpcraft-core/src/money/proofs.rs`), which is not one of the blueprint's theorems: it is a layer above, and its column in the table below stays "not run yet". How those proofs were made fast enough to run on every pull request is in [the Kani money proofs report](kani-money-proofs.html). proptest is part of the plan but has no properties yet, so this run has no results for it.
+
+## Theorems
+
+Each theorem of the blueprint, the Lean declaration that proves it and the kernel function whose Verus `ensures` clause carries it. "Proven" means Lean checked the declaration on this run, with no `sorry` and no axiom of our own, and the blueprint names it correctly; "verified" means Verus reported no errors for the kernel crate and the function's source names the theorem.
+
+```{python}
+#| output: asis
+table(
+    ["Theorem", "Lean declaration", "Lean", "Kernel function", "Verus", "Kani", "proptest"],
+    [
+        [
+            t["theorem"],
+            code(t["lean_name"]),
+            t["lean"],
+            code(t["kernel_function"]),
+            t["verus"],
+            t["kani"],
+            t["proptest"],
+        ]
+        for t in results["theorems"]
+    ],
+)
+```
+
+### Where they are
+
+```{python}
+#| output: asis
+table(
+    ["Lean declaration", "Lean source", "Kernel source"],
+    [
+        [code(t["lean_name"]), code(t["lean_source"]), code(t["kernel_source"])]
+        for t in results["theorems"]
+    ],
+)
+```
+
+## The statements, as written
+
+The Lean statement of each theorem and the signature and Verus `ensures` clause of each kernel function, copied at render time from the source files named above (proofs and function bodies left out). They come from the tree the report was rendered from, which is the run's commit unless "The run" says there were uncommitted changes.
+
+```{python}
+#| output: asis
+REPO = Path("..")
+NEWLINE = "\n"
+FENCE = "`" * 3
+
+
+def source_lines(source):
+    """The file's lines, or none when results.json has no source for it or the file is gone."""
+    if not source or not (REPO / source).is_file():
+        return []
+    return (REPO / source).read_text(encoding="utf-8").splitlines()
+
+
+def lean_statement(source, name):
+    """From `theorem <name>` up to its `:=`, or None if the file has no such theorem."""
+    lines = source_lines(source)
+    start = next((i for i, l in enumerate(lines) if l.startswith(f"theorem {name} ")), None)
+    if start is None:
+        return None
+    out = []
+    for line in lines[start:]:
+        if ":=" in line:
+            out.append(line.split(":=")[0].rstrip())
+            return NEWLINE.join(out)
+        out.append(line)
+    return None
+
+
+def kernel_signature(source, name):
+    """From `pub fn <name>(` up to the `{` that opens its body, or None if it is not there."""
+    lines = source_lines(source)
+    start = next((i for i, l in enumerate(lines) if l.startswith(f"pub fn {name}(")), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(lines)) if lines[i].strip() == "{"), None)
+    return None if end is None else NEWLINE.join(lines[start:end])
+
+
+def block(language, text, missing):
+    if text:
+        print(NEWLINE.join([FENCE + language, text, FENCE, ""]))
+    else:
+        print(missing + NEWLINE)
+
+
+for t in results["theorems"]:
+    print(f"### {t['theorem']}" + NEWLINE)
+    short = t["lean_name"].removeprefix("ERPCraft.")
+    block("lean", lean_statement(t["lean_source"], short), f"`{short}`: source not found.")
+
+seen = set()
+for t in results["theorems"]:
+    if not t["kernel_function"]:
+        continue
+    fn = t["kernel_function"].split("::")[-1]
+    if fn in seen:
+        continue
+    seen.add(fn)
+    print(f"### Kernel: `{fn}`" + NEWLINE)
+    block("rust", kernel_signature(t["kernel_source"], fn), f"`{fn}`: source not found.")
+```
+
+## Reproducing this run
+
+From the repository root, with elan, the pinned Rust toolchain and the Verus release named above on the path. Kani runs on Linux or in WSL only (install it with `cargo install --locked kani-verifier --version 0.68.0` and `cargo kani setup`, as CI does), takes about three quarters of an hour and up to 10 GB for its largest harness; leave its two lines out (the `cargo kani` line and `--kani-log reports/logs/kani.log`) and the report shows Kani as not run:
+
+```bash
+mkdir -p reports/logs
+(cd erpcraft-spec && lake build) 2>&1 | tee reports/logs/lean-build.log
+docs/blueprint/build.sh 2>&1 | tee reports/logs/blueprint.log
+(cd docs/blueprint && lake exe checkdecls lean_decls) 2>&1 | tee reports/logs/checkdecls.log
+(cd crates/erpcraft-ledger-kernel && cargo verus verify) 2>&1 | tee reports/logs/verus.log
+cargo test -p erpcraft-ledger-kernel 2>&1 | tee reports/logs/cargo-test.log
+unset RUSTFLAGS  # Kani fails on an empty value and CI runs it with none
+cargo kani -p erpcraft-core --output-format terse 2>&1 | tee reports/logs/kani.log
+python3 reports/collect-results.py --kani-log reports/logs/kani.log --lean-log reports/logs/lean-build.log --checkdecls-log reports/logs/checkdecls.log --verus-log reports/logs/verus.log --test-log reports/logs/cargo-test.log --verus-version 0.2026.12.06.d8ac11a
+quarto render reports
+cargo xtask docs --assemble-only --serve
+```
+
+The blueprint build needs `latexmk`, `pdflatex`, Graphviz and `pip install leanblueprint`. The report is written to `reports/_output/run-report.html`; `quarto render reports` renders it from the results just collected, and the last line renders nothing itself: it puts the rendered reports and the blueprint together in `site/` and serves them at http://127.0.0.1:8000/ (`cargo xtask docs` alone runs the blueprint build and Quarto too, without keeping their logs for the collector). CI runs the same steps in the "Blueprint and proof report" job and keeps the site (with the PDF) as an artifact.

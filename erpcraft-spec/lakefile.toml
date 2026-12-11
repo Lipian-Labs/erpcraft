@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name = "erpcraft-spec"
+version = "0.0.0"
+defaultTargets = ["ERPCraftSpec"]
+
+[leanOptions]
+autoImplicit = false
+# A `sorry` is a warning in Lean; this makes it, and every other warning, fail the build.
+warningAsError = true
+
+[[lean_lib]]
+name = "ERPCraftSpec"

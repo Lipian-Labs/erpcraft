@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! ERPCraft's permission checks over Postgres (#61): a library the API server (#65) calls on
+//! every request; it has no routes.
+//!
+//! - [`authorize`]: may this user do this to this record (by id or by name), to a record being
+//!   created, or to the record type? It loads the user's roles and user permissions, the
+//!   tenant's rules for the record type and the record's link values, and asks
+//!   `erpcraft_core::permissions` (a port of Frappe's `has_permission`, pure).
+//! - [`list_filter`]: the rows of a record type the user may read, as a parameterized `WHERE`
+//!   condition and its bind values ([`ListFilter`]), so lists are filtered in SQL and never after
+//!   fetching. A list never holds a row [`authorize`] would refuse to read.
+//!
+//! The decision lives in `erpcraft-core`, which has no database code and runs anywhere; this
+//! crate holds the queries, as `erpcraft-auth` holds sign-in's. Identifiers in the SQL come only
+//! from the checked schema (`erpcraft_meta::SqlIdent`); every value is a bind. The tables, the
+//! seeding of the standard roles and rules, and the grants are in `erpcraft-db`'s
+//! `migrations/20261214100000_roles_and_permissions.sql`, and the Postgres tests in `erpcraft-db`'s
+//! `tests/roles_permissions.rs`.
+
+mod error;
+mod filter;
+mod guard;
+mod load;
+
+pub use error::PermissionError;
+pub use filter::ListFilter;
+pub use guard::{Request, Subject, authorize, list_filter};
+pub use load::RecordKey;

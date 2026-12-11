@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+blank_issues_enabled: true
+contact_links:
+  - name: The plan (decisions, phases, proof obligations)
+    url: https://github.com/lipian-labs/erpcraft/blob/develop/docs/plan.md
+    about: Decisions live in docs/plan.md; issues track the work and link to it.

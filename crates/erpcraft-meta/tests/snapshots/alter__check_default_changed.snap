@@ -1,0 +1,5 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(old, new)"
+---
+ALTER TABLE "item" ALTER COLUMN "enabled" SET DEFAULT false;

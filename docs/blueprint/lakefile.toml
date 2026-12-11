@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The blueprint's Lean side: imports the model (erpcraft-spec, by path) and builds `checkdecls`,
+# which fails when the blueprint names a Lean declaration that does not exist. Kept apart from
+# erpcraft-spec so the model itself stays core-only with no dependencies.
+name = "erpcraft-blueprint"
+version = "0.0.0"
+defaultTargets = ["ERPCraftBlueprint"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "erpcraft-spec"
+path = "../../erpcraft-spec"
+
+[[lean_lib]]
+name = "ERPCraftBlueprint"
+
+# Our own small replacement for leanblueprint's checkdecls package (see CheckDecls.lean).
+[[lean_exe]]
+name = "checkdecls"
+root = "CheckDecls"
+supportInterpreter = true

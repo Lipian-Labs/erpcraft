@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Merge when approved
+
+# The owner adds the merge-approved label to a pull request; GitHub then squash-merges it on its
+# own as soon as every required check passes and every review thread is resolved. Removing the
+# label turns auto-merge off again. Auto-merge is only turned on when ci-approved is there too:
+# `ci` is a commit status, so another pull request with the same head commit could have left it
+# green, and a pull request whose heavy checks were never approved must not merge on that.
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions:
+  contents: read
+
+# Runs for one pull request queue in order, and each reads the label as it is now, so a slow
+# "labeled" run can never turn auto-merge back on after the label was removed.
+concurrency:
+  group: merge-approved-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: Auto-merge
+    if: github.event.label.name == 'merge-approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.html_url }}
+    steps:
+      - name: Match auto-merge to the label
+        run: |
+          state="$(gh pr view "$PR" --json state --jq .state)"
+          if [ "$state" != "OPEN" ]; then
+            echo "Pull request is $state; nothing to do."
+            exit 0
+          fi
+          labels="$(gh pr view "$PR" --json labels --jq '.labels[].name')"
+          if printf '%s\n' "$labels" | grep -qx merge-approved; then
+            if ! printf '%s\n' "$labels" | grep -qx ci-approved; then
+              echo "::error::merge-approved needs ci-approved first; auto-merge stays off."
+              gh pr merge --disable-auto "$PR" || echo "Auto-merge was not on."
+              exit 1
+            fi
+            gh pr merge --auto --squash "$PR"
+          else
+            gh pr merge --disable-auto "$PR" || echo "Auto-merge was not on."
+          fi

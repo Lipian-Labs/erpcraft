@@ -1,0 +1,387 @@
+---
+source: crates/erpcraft-meta/tests/generate.rs
+expression: "pretty_json(&routes(&record_types::schema().unwrap()).unwrap())"
+---
+[
+  {
+    "record_type": "currency",
+    "collection_path": "/api/v1/currencies",
+    "item_path": "/api/v1/currencies/{name}",
+    "id_item_path": "/api/v1/currencies/by-id/{id}",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/v1/currencies",
+        "operation": "list",
+        "item_key": null,
+        "success_status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/currencies",
+        "operation": "create",
+        "item_key": null,
+        "success_status": 201
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/currencies/{name}",
+        "operation": "read",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/currencies/{name}",
+        "operation": "replace",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/currencies/{name}",
+        "operation": "update",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/currencies/{name}",
+        "operation": "delete",
+        "item_key": "name",
+        "success_status": 204
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/currencies/by-id/{id}",
+        "operation": "read",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/currencies/by-id/{id}",
+        "operation": "replace",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/currencies/by-id/{id}",
+        "operation": "update",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/currencies/by-id/{id}",
+        "operation": "delete",
+        "item_key": "id",
+        "success_status": 204
+      }
+    ],
+    "writable_fields": [
+      "code",
+      "currency_name",
+      "minor_units",
+      "symbol",
+      "enabled"
+    ],
+    "child_tables": [],
+    "links": []
+  },
+  {
+    "record_type": "company",
+    "collection_path": "/api/v1/companies",
+    "item_path": "/api/v1/companies/{name}",
+    "id_item_path": "/api/v1/companies/by-id/{id}",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/v1/companies",
+        "operation": "list",
+        "item_key": null,
+        "success_status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/companies",
+        "operation": "create",
+        "item_key": null,
+        "success_status": 201
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/companies/{name}",
+        "operation": "read",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/companies/{name}",
+        "operation": "replace",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/companies/{name}",
+        "operation": "update",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/companies/{name}",
+        "operation": "delete",
+        "item_key": "name",
+        "success_status": 204
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/companies/by-id/{id}",
+        "operation": "read",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/companies/by-id/{id}",
+        "operation": "replace",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/companies/by-id/{id}",
+        "operation": "update",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/companies/by-id/{id}",
+        "operation": "delete",
+        "item_key": "id",
+        "success_status": 204
+      }
+    ],
+    "writable_fields": [
+      "company_name",
+      "abbr",
+      "default_currency",
+      "is_group",
+      "tax_id",
+      "domain",
+      "date_of_establishment",
+      "parent_company",
+      "monthly_sales_target",
+      "credit_limit"
+    ],
+    "child_tables": [],
+    "links": [
+      {
+        "field": "default_currency",
+        "target": "currency"
+      },
+      {
+        "field": "parent_company",
+        "target": "company"
+      }
+    ]
+  },
+  {
+    "record_type": "account",
+    "collection_path": "/api/v1/accounts",
+    "item_path": "/api/v1/accounts/{name}",
+    "id_item_path": "/api/v1/accounts/by-id/{id}",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/v1/accounts",
+        "operation": "list",
+        "item_key": null,
+        "success_status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/accounts",
+        "operation": "create",
+        "item_key": null,
+        "success_status": 201
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/accounts/{name}",
+        "operation": "read",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/accounts/{name}",
+        "operation": "replace",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/accounts/{name}",
+        "operation": "update",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/accounts/{name}",
+        "operation": "delete",
+        "item_key": "name",
+        "success_status": 204
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/accounts/by-id/{id}",
+        "operation": "read",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/accounts/by-id/{id}",
+        "operation": "replace",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/accounts/by-id/{id}",
+        "operation": "update",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/accounts/by-id/{id}",
+        "operation": "delete",
+        "item_key": "id",
+        "success_status": 204
+      }
+    ],
+    "writable_fields": [
+      "disabled",
+      "account_name",
+      "account_number",
+      "is_group",
+      "company",
+      "account_currency",
+      "parent_account",
+      "account_type",
+      "freeze_account",
+      "balance_must_be"
+    ],
+    "child_tables": [],
+    "links": [
+      {
+        "field": "company",
+        "target": "company"
+      },
+      {
+        "field": "account_currency",
+        "target": "currency"
+      },
+      {
+        "field": "parent_account",
+        "target": "account"
+      }
+    ]
+  },
+  {
+    "record_type": "mode_of_payment",
+    "collection_path": "/api/v1/modes-of-payment",
+    "item_path": "/api/v1/modes-of-payment/{name}",
+    "id_item_path": "/api/v1/modes-of-payment/by-id/{id}",
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/api/v1/modes-of-payment",
+        "operation": "list",
+        "item_key": null,
+        "success_status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/modes-of-payment",
+        "operation": "create",
+        "item_key": null,
+        "success_status": 201
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/modes-of-payment/{name}",
+        "operation": "read",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/modes-of-payment/{name}",
+        "operation": "replace",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/modes-of-payment/{name}",
+        "operation": "update",
+        "item_key": "name",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/modes-of-payment/{name}",
+        "operation": "delete",
+        "item_key": "name",
+        "success_status": 204
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/modes-of-payment/by-id/{id}",
+        "operation": "read",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PUT",
+        "path": "/api/v1/modes-of-payment/by-id/{id}",
+        "operation": "replace",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/modes-of-payment/by-id/{id}",
+        "operation": "update",
+        "item_key": "id",
+        "success_status": 200
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/modes-of-payment/by-id/{id}",
+        "operation": "delete",
+        "item_key": "id",
+        "success_status": 204
+      }
+    ],
+    "writable_fields": [
+      "mode_of_payment",
+      "enabled",
+      "type",
+      "accounts"
+    ],
+    "child_tables": [
+      "accounts"
+    ],
+    "links": []
+  }
+]

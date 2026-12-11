@@ -1,0 +1,117 @@
+---
+source: crates/erpcraft-meta/tests/generate.rs
+expression: "create_tables(&record_types::schema().unwrap()).unwrap()"
+---
+CREATE TABLE "currency" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "code" VARCHAR(3) NOT NULL,
+    "currency_name" VARCHAR(140) NOT NULL,
+    "minor_units" BIGINT NOT NULL,
+    "symbol" VARCHAR(140),
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    UNIQUE ("tenant_id", "code")
+);
+
+CREATE TABLE "company" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "company_name" VARCHAR(140) NOT NULL,
+    "abbr" VARCHAR(140) NOT NULL,
+    "default_currency" BIGINT NOT NULL,
+    "is_group" BOOLEAN NOT NULL DEFAULT false,
+    "tax_id" VARCHAR(140),
+    "domain" VARCHAR(140),
+    "date_of_establishment" DATE,
+    "parent_company" BIGINT,
+    "monthly_sales_target" BIGINT,
+    "total_monthly_sales" BIGINT,
+    "credit_limit" BIGINT,
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    UNIQUE ("tenant_id", "company_name"),
+    UNIQUE ("tenant_id", "abbr")
+);
+
+CREATE TABLE "account" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "disabled" BOOLEAN NOT NULL DEFAULT false,
+    "account_name" VARCHAR(140) NOT NULL,
+    "account_number" VARCHAR(140),
+    "is_group" BOOLEAN NOT NULL DEFAULT false,
+    "company" BIGINT NOT NULL,
+    "root_type" VARCHAR(140),
+    "account_currency" BIGINT,
+    "parent_account" BIGINT,
+    "account_type" VARCHAR(140),
+    "freeze_account" VARCHAR(140),
+    "balance_must_be" VARCHAR(140),
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    CHECK ("root_type" IN ('Asset', 'Liability', 'Income', 'Expense', 'Equity')),
+    CHECK ("account_type" IN ('Accumulated Depreciation', 'Asset Received But Not Billed', 'Bank', 'Cash', 'Chargeable', 'Capital Work in Progress', 'Cost of Goods Sold', 'Current Asset', 'Current Liability', 'Depreciation', 'Direct Expense', 'Direct Income', 'Equity', 'Expense Account', 'Expenses Included In Asset Valuation', 'Expenses Included In Valuation', 'Fixed Asset', 'Income Account', 'Indirect Expense', 'Indirect Income', 'Liability', 'Payable', 'Receivable', 'Round Off', 'Round Off for Opening', 'Stock', 'Stock Adjustment', 'Stock Received But Not Billed', 'Stock Delivered But Not Billed', 'Service Received But Not Billed', 'Tax', 'Temporary')),
+    CHECK ("freeze_account" IN ('No', 'Yes')),
+    CHECK ("balance_must_be" IN ('Debit', 'Credit'))
+);
+
+CREATE TABLE "mode_of_payment" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "mode_of_payment" VARCHAR(140) NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "type" VARCHAR(140),
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    UNIQUE ("tenant_id", "mode_of_payment"),
+    CHECK ("type" IN ('Cash', 'Bank', 'General', 'Phone'))
+);
+
+CREATE TABLE "mode_of_payment__accounts" (
+    "tenant_id" BIGINT NOT NULL,
+    "parent" BIGINT NOT NULL,
+    "idx" INTEGER NOT NULL CHECK ("idx" > 0),
+    "company" BIGINT,
+    "default_account" BIGINT,
+    PRIMARY KEY ("tenant_id", "parent", "idx"),
+    FOREIGN KEY ("tenant_id", "parent") REFERENCES "mode_of_payment" ("tenant_id", "id") ON DELETE CASCADE
+);
+
+ALTER TABLE "company" ADD FOREIGN KEY ("tenant_id", "default_currency")
+    REFERENCES "currency" ("tenant_id", "id");
+
+ALTER TABLE "company" ADD FOREIGN KEY ("tenant_id", "parent_company")
+    REFERENCES "company" ("tenant_id", "id");
+
+ALTER TABLE "account" ADD FOREIGN KEY ("tenant_id", "company")
+    REFERENCES "company" ("tenant_id", "id");
+
+ALTER TABLE "account" ADD FOREIGN KEY ("tenant_id", "account_currency")
+    REFERENCES "currency" ("tenant_id", "id");
+
+ALTER TABLE "account" ADD FOREIGN KEY ("tenant_id", "parent_account")
+    REFERENCES "account" ("tenant_id", "id");
+
+ALTER TABLE "mode_of_payment__accounts" ADD FOREIGN KEY ("tenant_id", "company")
+    REFERENCES "company" ("tenant_id", "id");
+
+ALTER TABLE "mode_of_payment__accounts" ADD FOREIGN KEY ("tenant_id", "default_account")
+    REFERENCES "account" ("tenant_id", "id");

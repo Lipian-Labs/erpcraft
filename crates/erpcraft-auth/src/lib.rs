@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! ERPCraft's users and sign-in (#60): a library the API server (#65) calls; it has no routes.
+//!
+//! - Pure parts, with no I/O: [`password`] (the policy, argon2id hashing), [`token`] (opaque
+//!   tokens from the operating system's random source, stored only as SHA-256 hashes),
+//!   [`limits`] (the account lockout and per-address rate limit as functions of counts and
+//!   times), [`user`] (a new user's details and their checks) and [`clock`].
+//! - [`AuthService`], over Postgres: create users and set their passwords, sign in (email,
+//!   password and client address give an access token for 15 minutes and a refresh token for
+//!   7 days), refresh (the refresh token is spent; spending it twice revokes its session),
+//!   authenticate an access token, sign out, disable a user (revoking their sessions), and
+//!   create, revoke and authenticate API keys.
+//!
+//! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
+//! tenant's token is refused as unknown. The tables, and the grants that keep the application
+//! role away from password hashes, are in `erpcraft-db`'s
+//! `migrations/20261213100000_users_and_sign_in.sql`. Passwords, hashes and tokens never appear
+//! in `Debug` output or error messages, and a wrong email, a wrong password and a disabled user
+//! all read "invalid credentials".
+
+pub mod clock;
+mod error;
+mod ids;
+pub mod limits;
+pub mod password;
+pub mod token;
+pub mod user;
+
+mod api_key;
+mod service;
+mod session;
+mod sign_in;
+
+pub use api_key::NewApiKey;
+pub use error::{AuthError, CredentialRefusal, TokenRefusal};
+pub use ids::{ApiKeyId, Principal, TenantId, UserId};
+pub use service::AuthService;
+pub use session::SessionTokens;
+pub use sign_in::SignIn;

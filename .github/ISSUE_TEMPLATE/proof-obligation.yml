@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Proof obligation
+description: A theorem to state and prove in Lean, carry into the kernel with Verus, and write up.
+title: "Proof: "
+labels: ["proof"]
+body:
+  - type: textarea
+    id: statement
+    attributes:
+      label: The theorem in plain words
+      placeholder: Every posted journal's debits equal its credits, per currency.
+    validations:
+      required: true
+  - type: input
+    id: lean
+    attributes:
+      label: Lean declaration
+      placeholder: ERPCraft.journal_balance
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel function (Verus ensures clause)
+      placeholder: erpcraft_ledger_kernel::post
+  - type: input
+    id: blueprint
+    attributes:
+      label: Blueprint page
+      placeholder: docs/blueprint/src/content.tex, section "Journals"
+  - type: textarea
+    id: tests
+    attributes:
+      label: Kani and proptest checks
+      description: Bounded checks and property tests that back this theorem in the rest of the stack.
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Done when
+      options:
+        - label: Proven in Lean with no sorry
+        - label: Verus verifies the kernel function's ensures clause, same name
+        - label: Blueprint page written and linked to both
+        - label: Shows up as proven in the run report

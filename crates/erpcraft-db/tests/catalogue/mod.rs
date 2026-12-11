@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The tables of a database as Postgres's catalogue describes them, for the tests that compare
+//! what the migrations build with what `erpcraft-meta` generates (`schema_drift`, `alter_apply`).
+//!
+//! A [`Catalogue`] is one line per fact, so two of them compare as sets and a difference prints
+//! as the lines only one side has:
+//!
+//! - every column with its type, length, nullability, default and identity
+//!   (`information_schema.columns`);
+//! - every primary key, unique key, check and foreign key by name and definition
+//!   (`pg_get_constraintdef`);
+//! - every index by name and definition (`pg_indexes`).
+//!
+//! Column order is left out on purpose: Postgres appends a new column at the end and cannot move
+//! one, so a field added between two others ends in another position after `ALTER TABLE` than in
+//! a fresh `CREATE TABLE`, and nothing reads columns by position. Privileges and owners are left
+//! out too: `create_tables` generates neither (the migrations grant by hand).
+// Each test binary compiles this module and uses only part of it.
+#![allow(dead_code)]
+
+use std::collections::BTreeSet;
+
+use sqlx::{AssertSqlSafe, PgPool};
+
+/// The least `create_tables` needs before it runs: the table every standalone table's
+/// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`). It is left out of every comparison.
+pub const MINIMAL_TENANTS: &str =
+    "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);";
+
+/// Every table of the current schema but `tenants`, sorted.
+const RECORD_TABLES: &str = "SELECT table_name::text FROM information_schema.tables \
+     WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' \
+       AND table_name <> 'tenants' \
+     ORDER BY 1";
+
+const COLUMNS: &str = "SELECT format('column %s.%s %s(%s) nullable=%s default=%s identity=%s', \
+       table_name, column_name, udt_name, coalesce(character_maximum_length::text, '-'), \
+       is_nullable, coalesce(column_default::text, '-'), coalesce(identity_generation::text, '-')) \
+     FROM information_schema.columns \
+     WHERE table_schema = current_schema() AND table_name::text = ANY($1)";
+
+const CONSTRAINTS: &str = "SELECT format('constraint %s.%s %s', rel.relname, con.conname, \
+       pg_get_constraintdef(con.oid)) \
+     FROM pg_constraint AS con JOIN pg_class AS rel ON rel.oid = con.conrelid \
+     WHERE rel.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) \
+       AND rel.relname::text = ANY($1) AND con.contype IN ('p', 'u', 'c', 'f')";
+
+const INDEXES: &str = "SELECT format('index %s.%s %s', tablename, indexname, indexdef) \
+     FROM pg_indexes WHERE schemaname = current_schema() AND tablename::text = ANY($1)";
+
+/// Every table of the current schema but `tenants`, sorted.
+pub async fn record_tables(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(RECORD_TABLES).fetch_all(pool).await.expect("list the tables")
+}
+
+/// Runs `sql` (built by the test from generated DDL) in one go.
+pub async fn run(pool: &PgPool, sql: String) {
+    sqlx::raw_sql(AssertSqlSafe(sql.clone()))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|error| panic!("run the SQL: {error}\n{sql}"));
+}
+
+/// The columns, constraints and indexes of some tables.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Catalogue(BTreeSet<String>);
+
+impl Catalogue {
+    /// What the catalogue of the database behind `pool` says about `tables`.
+    pub async fn read(pool: &PgPool, tables: &[String]) -> Self {
+        let mut lines = BTreeSet::new();
+        for query in [COLUMNS, CONSTRAINTS, INDEXES] {
+            let rows: Vec<String> = sqlx::query_scalar(query)
+                .bind(tables)
+                .fetch_all(pool)
+                .await
+                .expect("read the catalogue");
+            lines.extend(rows);
+        }
+        Self(lines)
+    }
+
+    /// Takes out the constraint `name` of `table` and the index behind it, if any; `true` if the
+    /// constraint was there.
+    pub fn remove_constraint(&mut self, table: &str, name: &str) -> bool {
+        let constraint = format!("constraint {table}.{name} ");
+        let index = format!("index {table}.{name} ");
+        let before = self.0.len();
+        self.0.retain(|line| !line.starts_with(&constraint));
+        let found = self.0.len() < before;
+        self.0.retain(|line| !line.starts_with(&index));
+        found
+    }
+
+    /// Takes the default off the column `column` of `table`, so a default a migration sets by hand
+    /// compares equal to a generated column without one; `true` if the column had a default.
+    pub fn remove_default(&mut self, table: &str, column: &str) -> bool {
+        let prefix = format!("column {table}.{column} ");
+        let Some(line) = self.0.iter().find(|line| line.starts_with(&prefix)).cloned() else {
+            return false;
+        };
+        let (Some(start), Some(end)) = (line.find(" default="), line.rfind(" identity=")) else {
+            return false;
+        };
+        let without = format!("{} default=-{}", &line[..start], &line[end..]);
+        if without == line {
+            return false;
+        }
+        self.0.remove(&line);
+        self.0.insert(without);
+        true
+    }
+
+    /// The lines only this catalogue has.
+    fn lines_missing_from<'a>(&'a self, other: &'a Self) -> Vec<&'a str> {
+        self.0.difference(&other.0).map(String::as_str).collect()
+    }
+}
+
+/// Fails with every line only one side has, under the names given for the two sides.
+pub fn assert_same((left_name, left): (&str, &Catalogue), (right_name, right): (&str, &Catalogue)) {
+    assert!(!left.0.is_empty(), "the catalogue {left_name} is empty");
+    if left == right {
+        return;
+    }
+    let only_left = left.lines_missing_from(right).join("\n  ");
+    let only_right = right.lines_missing_from(left).join("\n  ");
+    panic!(
+        "the tables differ.\nonly {left_name}:\n  {only_left}\nonly {right_name}:\n  {only_right}"
+    );
+}

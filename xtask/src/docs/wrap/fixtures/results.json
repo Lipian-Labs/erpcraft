@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "run": {"date": "2026-12-09T18:09:05Z", "where": "local"},
+  "layers": [
+    {"layer": "Lean model", "status": "passed", "summary": "build ok"},
+    {"layer": "Verus", "status": "passed", "verified": 51, "errors": 0},
+    {"layer": "Unit tests", "status": "failed", "passed": 17, "failed": 1},
+    {"layer": "Kani", "status": "not run yet", "command": null}
+  ],
+  "theorems": [{"theorem": "Journal balance"}, {"theorem": "Allocation"}]
+}

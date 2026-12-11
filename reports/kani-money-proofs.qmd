@@ -1,0 +1,251 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-only
+title: "Making the Kani money proofs fast"
+subtitle: "Why the first proofs of money as text took most of an hour, what was changed, and what each change bought"
+jupyter: python3
+---
+
+```{python}
+#| label: load
+import html
+import json
+import math
+from pathlib import Path
+
+data = json.loads(Path("kani-money-proofs.json").read_text(encoding="utf-8"))
+attempts = data["attempts"]
+final = data["final"]["harnesses"]
+
+# Colours that read on the light and the dark theme alike.
+BLUE, ORANGE, GREY, RED = "#3b82c4", "#e08a2b", "#8a8f98", "#c9453d"
+LABEL_WIDTH, BAR_WIDTH, ROW, PAD = 330, 420, 26, 8
+
+
+def cell(value):
+    return "–" if value is None else str(value).replace("|", "\\|")
+
+
+def table(headers, rows):
+    lines = ["::: {.erpcraft-table}", ""]
+    lines += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows]
+    lines += ["", ":::"]
+    print("\n".join(lines))
+    print()
+
+
+def phases(harness):
+    """A harness's bar: its two phases, or one grey bar where the split was not recorded."""
+    if harness["unrolling_seconds"] is None:
+        return [(harness["seconds"], GREY)]
+    return [(harness["unrolling_seconds"], BLUE), (harness["other_seconds"], ORANGE)]
+
+
+def duration(seconds):
+    if seconds is None:
+        return "–"
+    if seconds < 90:
+        return f"{seconds:.0f} s"
+    return f"{seconds / 60:.0f} min" if seconds >= 600 else f"{seconds / 60:.1f} min"
+
+
+def text(x, y, content, anchor="start", size=13):
+    return (
+        f'<text x="{x}" y="{y}" font-size="{size}" text-anchor="{anchor}" '
+        f'fill="currentColor">{html.escape(content)}</text>'
+    )
+
+
+def bar_chart(rows, title, log=False, legend=()):
+    """Horizontal bars. Each row: (label, [(seconds, colour), ...], note); the parts stack."""
+    top = max(sum(seconds for seconds, _ in parts) for _, parts, _ in rows)
+    low = 1.0
+
+    def width(seconds):
+        if seconds <= 0:
+            return 0.0
+        if log:
+            return BAR_WIDTH * math.log10(max(seconds, low) / low) / math.log10(top / low)
+        return BAR_WIDTH * seconds / top
+
+    height = PAD * 2 + ROW * (len(rows) + (1 if legend else 0))
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{html.escape(title)}" '
+        f'viewBox="0 0 {LABEL_WIDTH + BAR_WIDTH + 150} {height}" '
+        'style="max-width:100%;height:auto;font-family:inherit">'
+    ]
+    for i, (label, parts, note) in enumerate(rows):
+        y = PAD + ROW * i
+        out.append(text(LABEL_WIDTH - 8, y + 17, label, anchor="end"))
+        x, total = float(LABEL_WIDTH), 0.0
+        for seconds, colour in parts:
+            # On a log scale the parts of a bar cannot be stacked: draw the total only.
+            total += seconds
+            if log:
+                continue
+            w = width(seconds)
+            out.append(f'<rect x="{x:.1f}" y="{y + 4}" width="{w:.1f}" height="16" fill="{colour}"/>')
+            x += w
+        if log:
+            w = width(total)
+            out.append(
+                f'<rect x="{LABEL_WIDTH}" y="{y + 4}" width="{w:.1f}" height="16" fill="{parts[0][1]}"/>'
+            )
+            x = LABEL_WIDTH + w
+        out.append(text(x + 6, y + 17, note or duration(total), size=12))
+    if legend:
+        y, x = PAD + ROW * len(rows), LABEL_WIDTH
+        for name, colour in legend:
+            out.append(f'<rect x="{x}" y="{y + 6}" width="12" height="12" fill="{colour}"/>')
+            out.append(text(x + 18, y + 17, name, size=12))
+            x += 30 + 8 * len(name)
+    out.append("</svg>")
+    print("```{=html}")
+    print("\n".join(out))
+    print("```")
+    print()
+```
+
+Issue #59 asks for two Kani proofs of `erpcraft-core::money`: that writing an amount as text and reading it back gives the same amount, and that reading any text never panics or overflows. The first version of those proofs took `{python} duration(data["before"]["total_seconds"])` to run, and one of the two failed without saying why. This report is the record of what was wrong, what was tried, and what the proofs cost now. Every time in it was measured on the machine and with the tools named under [The measurements](#the-measurements); the numbers are in `reports/kani-money-proofs.json`, and the charts are drawn from that file.
+
+## The short version
+
+```{python}
+#| output: asis
+before, after = data["before"], data["final"]
+table(
+    ["", "Before", "After"],
+    [
+        ["Harnesses", before["harnesses"], len(final)],
+        ["Result", before["result"], after["result"]],
+        ["Elapsed time, all harnesses added up", duration(before["total_seconds"]), duration(after["summed_seconds"])],
+        ["Slowest harness", duration(before["slowest_seconds"]), duration(after["slowest_seconds"])],
+        ["Most memory, one harness", "not measured", after["peak_memory"]],
+        ["Wall-clock in CI (one runner per format)", "not run in CI: too slow", after["ci_note"]],
+    ],
+)
+```
+
+```{python}
+#| output: asis
+bar_chart(
+    [
+        ("Before: 2 harnesses", [(data["before"]["total_seconds"], RED)], None),
+        (f"After: {len(final)} harnesses, added up", [(data["final"]["summed_seconds"], BLUE)], None),
+        ("After: the slowest one", [(data["final"]["slowest_seconds"], BLUE)], None),
+    ],
+    "Elapsed time, added up, before and after",
+)
+```
+
+## What the proofs say
+
+Writing an amount is two steps: take its decimal digits (`digits`), then lay them out as text with the sign, the group separators and the decimal separator (`write_digits`). Reading is the reverse: find the digits in the text, checking every separator (`Reading::scan`), then turn digits into a number (`number`).
+
+- **Text.** For the plain number format, in CI: any decimal digits, up to the 25 of the kernel's `MAX_AMOUNT`, written with either sign at any ISO 4217 scale and scanned, come back as the same digits and sign. For the six formats with grouping the same proof is written but **not run in CI**: it needs more memory than a runner has. Four of them have passed once on a larger machine and two have never been run (see "What is left").
+- **Arithmetic.** The digits of any amount are decimal digits; an amount the kernel allows has at most 25 of them; and taking a digit off a number (divide by ten, keep the remainder) is undone by putting it back (multiply by ten, add).
+- **No panic, no overflow.** For each format: any input of up to 28 bytes gives an amount or an error. CI runs this for five of the seven: the `fr_fr` and `fr_ca` proofs passed here and at times in CI, but the runner has stopped each for memory, so they are compiled only with `--cfg erpcraft_kani_large` until a runner with more memory exists.
+
+Two things are not checked by Kani in CI: the text half for those six formats, and the induction that joins the arithmetic step to whole numbers (reading puts back, most significant first, exactly the digits that writing took off). A unit test runs the whole round trip around every power of ten in every format and scale. The proofs say nothing about formats added at run time or inputs longer than 28 bytes.
+
+## What was wrong
+
+```{python}
+#| output: asis
+for problem in data["problems"]:
+    print(f"### {problem['title']}\n")
+    print(problem["what"] + "\n")
+    print("**Fix.** " + problem["fix"] + "\n")
+```
+
+## What each attempt cost
+
+Each row is one attempt at the same two properties, in the order they were made. "No result" means the run was stopped at the time shown, so the true cost is higher. The scale is logarithmic: each step to the right is ten times longer.
+
+```{python}
+#| output: asis
+bar_chart(
+    [
+        (
+            a["label"],
+            [(a["seconds"], BLUE if a["finished"] else GREY)],
+            duration(a["seconds"]) + ("" if a["finished"] else ", no result"),
+        )
+        for a in attempts
+    ],
+    "Time of each attempt",
+    log=True,
+    legend=[("finished", BLUE), ("stopped with no result", GREY)],
+)
+```
+
+```{python}
+#| output: asis
+table(
+    ["Attempt", "What changed", "Time", "Outcome"],
+    [[a["label"], a["change"], duration(a["seconds"]), a["outcome"]] for a in attempts],
+)
+```
+
+## What the proofs cost now
+
+Kani works in two phases. It first unrolls the program into one large formula ("unrolling" below; Kani calls it symbolic execution), then hands the formula to a SAT solver. The first proofs spent their time in the solver; the proofs now spend most of theirs unrolling.
+
+```{python}
+#| output: asis
+bar_chart(
+    [
+        (h["name"], phases(h), duration(h["seconds"]))
+        for h in final
+    ],
+    "Time of each harness now",
+    legend=[("unrolling", BLUE), ("solver and the rest", ORANGE), ("phases not recorded", GREY)],
+)
+```
+
+```{python}
+#| output: asis
+table(
+    ["Harness", "Result", "Unrolling", "Solver and the rest", "Total", "Peak memory"],
+    [
+        [
+            f"`{h['name']}`",
+            h["result"],
+            duration(h["unrolling_seconds"]),
+            duration(h["other_seconds"]),
+            duration(h["seconds"]),
+            f"{h['peak_gb']:.1f} GB",
+        ]
+        for h in final
+    ],
+)
+```
+
+## What is left
+
+```{python}
+#| output: asis
+for item in data["left"]:
+    print(f"- {item}")
+print()
+```
+
+## The measurements
+
+```{python}
+#| output: asis
+m = data["machine"]
+table(
+    ["", ""],
+    [
+        ["Date", m["date"]],
+        ["Commit before", m["commit_before"]],
+        ["Machine", m["machine"]],
+        ["Kani", m["kani"]],
+        ["Solver", m["solver"]],
+        ["How times were taken", m["method"]],
+    ],
+)
+```
+
+To run the proofs: `cargo kani -p erpcraft-core` on Linux (or in WSL on Windows), or one module of them with `--harness "money::proofs::de_ch::"`. The `fr_fr` and `fr_ca` proofs are left out of that build: run one with `RUSTFLAGS="--cfg erpcraft_kani_large" cargo kani -p erpcraft-core --harness money::proofs::fr_fr::reading_never_panics_or_overflows`, on a machine with 10 GB to spare. Name the whole harness: with that flag the module also holds the round trip, which needs far more memory.

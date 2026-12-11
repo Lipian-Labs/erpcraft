@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// ERPCraft's Quarto theme layer, on Bootstrap's default theme. The themes, layout and fonts are
+// CSS custom properties in docs/style/ (erpcraft.css and friends), which the page wrapper (xtask/src/docs/wrap/) links after
+// Bootstrap; this only gives Bootstrap the Light values for what it compiles, so the report
+// looks close to right even on its own. Keep the two in step.
+
+/*-- scss:defaults --*/
+$primary: #1f4e79;
+$body-color: #333333;
+$body-bg: #f5f5f5;
+$link-color: #1f4e79;
+$link-hover-color: #2e75b6;
+$text-muted: #555555;
+$border-color: #dddddd;
+$border-radius: 6px;
+$border-radius-sm: 3px;
+$border-radius-lg: 6px;
+$box-shadow: none;
+$font-size-root: 16px;
+$font-family-sans-serif: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+$font-family-monospace: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+$headings-font-weight: 500;

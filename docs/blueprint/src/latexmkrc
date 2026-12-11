@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# latexmk settings for the PDF blueprint (`latexmk -output-directory=../print` from this folder).
+$pdf_mode = 1;
+$pdflatex = 'pdflatex -synctex=1 -interaction=nonstopmode -halt-on-error';
+@default_files = ('print.tex');

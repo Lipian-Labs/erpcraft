@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The three kinds of opaque token, how each is written and how long each lives.
+//!
+//! Every token is a prefix naming its kind and 64 lower-case hexadecimal digits (32 random
+//! bytes). The prefix lets a server, a log scrubber or a secret scanner tell an ERPCraft token at a
+//! glance, and makes a token of one kind useless as another: it is part of what is hashed.
+
+use std::time::Duration;
+
+/// How long an access token is accepted after it is issued: 15 minutes.
+pub const ACCESS_TOKEN_LIFETIME: Duration = Duration::from_mins(15);
+
+/// How long a refresh token can be exchanged after it is issued: 7 days.
+pub const REFRESH_TOKEN_LIFETIME: Duration = Duration::from_hours(168);
+
+/// What a token is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    /// Sent with each request; lives [`ACCESS_TOKEN_LIFETIME`].
+    Access,
+    /// Exchanged once for a new pair; lives [`REFRESH_TOKEN_LIFETIME`].
+    Refresh,
+    /// Sent with each request by a station or an integration; lives until revoked.
+    ApiKey,
+}
+
+impl TokenKind {
+    /// Every kind, for finding a token's kind by its prefix.
+    const ALL: [Self; 3] = [Self::Access, Self::Refresh, Self::ApiKey];
+
+    /// The text every token of this kind starts with.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Access => "kat_",
+            Self::Refresh => "krt_",
+            Self::ApiKey => "kak_",
+        }
+    }
+
+    /// The kind whose prefix `presented` starts with, if any.
+    pub fn of(presented: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| presented.starts_with(kind.prefix()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifetimes_are_fifteen_minutes_and_seven_days() {
+        assert_eq!(ACCESS_TOKEN_LIFETIME.as_secs(), 15 * 60);
+        assert_eq!(REFRESH_TOKEN_LIFETIME.as_secs(), 7 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn a_kind_is_found_by_its_prefix() {
+        for kind in TokenKind::ALL {
+            assert_eq!(TokenKind::of(&format!("{}abc", kind.prefix())), Some(kind));
+        }
+        assert_eq!(TokenKind::of("Bearer kat_abc"), None);
+    }
+}

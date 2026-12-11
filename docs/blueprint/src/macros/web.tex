@@ -1,0 +1,17 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% Macros for the HTML blueprint only; plasTeX's leanblueprint plugin provides \lean, \leanok,
+% \uses and \proves itself.
+
+% Dependency-graph colours in the site's palette (docs/style/erpcraft.css). Blues mean done in Lean,
+% purples mean ready to formalise, orange means not ready. Labels stay black on these fills
+% (each above 4.5:1), and the graph sits on a white card in every theme.
+\graphcolor{stated}{#1F4E79}{Blue}
+\graphcolor{proved}{#BDD7EE}{Blue}
+\graphcolor{defined}{#DEEAF6}{Pale blue}
+\graphcolor{fully_proved}{#5B9BD5}{Darker blue}
+\graphcolor{can_state}{#7030A0}{Purple}
+\graphcolor{can_prove}{#E4D1F0}{Purple}
+\graphcolor{not_ready}{#ED7D31}{Orange}
+\graphcolor{mathlib}{#595959}{Gray}
+% The legend names a border and a fill by one word (stated/proved, can_state/can_prove share a
+% name), so each pair is the same hue in two strengths.

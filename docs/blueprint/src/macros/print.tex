@@ -1,0 +1,17 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% Macros for the PDF blueprint only. plasTeX provides \lean, \leanok, \uses and \proves for the
+% HTML version; here they print the Lean names, so the PDF alone says what proves each statement.
+
+\newcommand{\lean}[1]{\par{\small\raggedright\noindent Lean: \texttt{\detokenize{#1}}\par}}
+\newcommand{\leanok}{\par{\small\noindent (checked by Lean)\par}}
+\newcommand{\notready}{}
+\newcommand{\discussion}[1]{}
+% \uses and \proves only feed the HTML dependency graph; here they check the labels exist.
+\ExplSyntaxOn
+\NewDocumentCommand{\uses}{m}
+ {\clist_map_inline:nn{#1}{\vphantom{\ref{##1}}}%
+  \ignorespaces}
+\NewDocumentCommand{\proves}{m}
+ {\clist_map_inline:nn{#1}{\vphantom{\ref{##1}}}%
+  \ignorespaces}
+\ExplSyntaxOff

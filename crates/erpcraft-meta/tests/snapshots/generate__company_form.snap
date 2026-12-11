@@ -1,0 +1,140 @@
+---
+source: crates/erpcraft-meta/tests/generate.rs
+expression: "pretty_json(&form_view(&schema, \"company\").unwrap())"
+---
+{
+  "record_type": "company",
+  "label": "Company",
+  "sections": [
+    {
+      "label": null,
+      "fields": [
+        {
+          "name": "company_name",
+          "label": "Company",
+          "kind": {
+            "type": "data",
+            "max_length": 140
+          },
+          "required": true,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "abbr",
+          "label": "Abbr",
+          "kind": {
+            "type": "data",
+            "max_length": 140
+          },
+          "required": true,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "default_currency",
+          "label": "Default Currency",
+          "kind": {
+            "type": "link",
+            "target": "currency"
+          },
+          "required": true,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "is_group",
+          "label": "Is Group",
+          "kind": {
+            "type": "check",
+            "default": false
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "tax_id",
+          "label": "Tax ID",
+          "kind": {
+            "type": "data",
+            "max_length": 140
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "domain",
+          "label": "Domain",
+          "kind": {
+            "type": "data",
+            "max_length": 140
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "date_of_establishment",
+          "label": "Date of Establishment",
+          "kind": {
+            "type": "date"
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "parent_company",
+          "label": "Parent Company",
+          "kind": {
+            "type": "link",
+            "target": "company"
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        }
+      ]
+    },
+    {
+      "label": "Buying & Selling Settings",
+      "fields": [
+        {
+          "name": "monthly_sales_target",
+          "label": "Monthly Sales Target",
+          "kind": {
+            "type": "currency",
+            "currency_field": "default_currency"
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        },
+        {
+          "name": "total_monthly_sales",
+          "label": "Total Monthly Sales",
+          "kind": {
+            "type": "currency",
+            "currency_field": "default_currency"
+          },
+          "required": false,
+          "read_only": true,
+          "columns": null
+        },
+        {
+          "name": "credit_limit",
+          "label": "Credit Limit",
+          "kind": {
+            "type": "currency",
+            "currency_field": "default_currency"
+          },
+          "required": false,
+          "read_only": false,
+          "columns": null
+        }
+      ]
+    }
+  ]
+}

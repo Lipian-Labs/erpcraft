@@ -1,0 +1,71 @@
+# erpcraft-files
+
+ERPCraft's attachments (#64): files attached to records (drawings, supplier invoices, certificates, photos). A library the API server (#65) calls; it has no routes. The `attachment` record type is in `erpcraft-core` (ported from the Frappe framework's File, MIT), its table, triggers and grants in `erpcraft-db`'s `migrations/20261215100000_attachments.sql`, and the Postgres tests in `erpcraft-db`'s `tests/attachments.rs`.
+
+## Deployment rule
+
+File content never goes into Postgres; it lives in a content store. The store must be reachable by every server: a shared or network folder mounted on each, or S3-compatible object storage. Never a container's own disk: a second server must be able to take over and find every file (the deployment rule of #93). `ObjectContentStore::in_memory` is for tests only.
+
+## How it works
+
+- **Checks at the boundary** (`checks`), before anything is stored, each refusal its own error (`CheckError`, `NameError`) with a message safe to show the user:
+  - the file name: not empty, at most 140 characters, no `/` or `\`, no control character or invisible direction-changing character, no leading dot, no leading or trailing space, no trailing dot, none of `< > : " | ? *`, and no Windows device name (`CON`, `NUL`, `COM1`, `LPT1`... with any extension). Frappe strips `/` and replaces `/ \ % ? #`; ERPCraft refuses instead, and is stricter, because the name travels to other people's computers on download (it is never a path here);
+  - the size: not empty, at most `UploadLimits::max_size` (`DEFAULT_MAX_FILE_SIZE`, 25 MiB, when the deployment sets nothing). The server must refuse a larger request body before reading it;
+  - the kind: an allow-list of `FileKind`s (PDF, PNG, JPEG, GIF, WebP, TIFF, Word, Excel and PowerPoint, Word and Excel 97-2003, OpenDocument text, spreadsheet and presentation, plain text, CSV, STEP and DXF), checked by the extension and then by the content: binary formats by their signature (`infer`), text formats as UTF-8 with no control characters and no binary signature, STEP by its `ISO-10303-21;` header, DXF by its first `SECTION`. A deployment may narrow the list (`UploadLimits::allowed`) but not add a kind nothing would check. Left off on purpose: SVG and HTML (scripts), archives, executables, binary CAD formats.
+- **Storage keys** (`ContentKey`): `tenants/<tenant id>/sha256/<first two hex digits>/<64 hex digits>`. Never the file name. The tenant comes first, so content is never shared across tenants; within a tenant, identical files share one stored copy. The database checks every row's `storage_key` is exactly this.
+- **Content stores** (`ContentStore`, a trait; `ObjectContentStore`, over `object_store`): put, get, delete and exists. Content under a key never changes, so every operation may be repeated. The local folder writes a staging file, flushes it and renames it into place (`object_store`'s `LocalFileSystem` with fsync on), so a crash leaves the old state or the whole file. S3 takes a bucket, region, endpoint, key pair, an optional key prefix, path-style or virtual-hosted addressing, and plain HTTP or unverified certificates only when asked; `Debug` never shows the keys.
+- **Upload** (`AttachmentService::upload`), in this order: the checks (on a blocking thread, with the hash), then whether the user may write the record (`erpcraft-permissions`), then on the caller's transaction the advisory lock on the content, the row, and last the content, unless the tenant has it already. The row is visible only once the caller commits, after the content is stored, so a crash leaves at worst content no row names, never a row without content. A refused upload stores nothing and writes nothing.
+- **Download** (`download`) and **list** (`list`): only when the user may read the record the file belongs to. Refused and not found stay apart (`FileError::Refused`, `FileError::NotFound`) as `erpcraft-permissions` keeps them; the server should show both as "not found". Another tenant's attachment is not found. The content is checked against the row's size and SHA-256 before it is handed out.
+- **Delete** (`delete`): only when the user may write the record. It deletes the row; the content goes with the sweep.
+
+## When a record is deleted
+
+The decision for #64: **an attachment goes with its record, and its content goes when nothing in its tenant uses it any more.**
+
+- **Rows**: deleting a record deletes its attachment rows in the same statement, through the `attachment_delete_with_record` trigger every record table carries (Frappe's `remove_all` with `from_delete`). The link is polymorphic (record type and id), so no foreign key can hold it; instead, an attachment is refused unless its record type's table carries that trigger and the record exists, and the record is locked `FOR KEY SHARE` until the inserting transaction ends, as a foreign key would. So no row can name a record that is gone. A migration that adds a record table must add the trigger; `erpcraft-db`'s `tests/attachments.rs` fails until it does.
+- **Content**: every deleted attachment row queues its tenant and digest (`attachment_sweep_queue`). `AttachmentService::sweep` takes each queued pair, under the same advisory lock an upload of that content takes, and removes the content from the store only if no attachment row of that tenant has that digest; then it clears the pair. Frappe keeps a file while another File row has its hash, the same rule. Content is never removed inside the transaction that deleted the rows (it may still roll back). The server calls the sweep after such a transaction commits, and a periodic job calls it too.
+- Not kept with the audit trail yet: there is no audit log of deleted records to keep them with. When the audit log arrives, keeping the files of a deleted record for it is a change to this trigger and the sweep, decided then.
+- Content left behind by a crash between storing it and the commit is not queued (the queue row would roll back too). It costs space, reaches nobody, and a later upload of the same content reuses it; finding it needs a listing of the store, left for later.
+
+## Testing against a real S3 service
+
+`tests/s3_service.rs` runs the S3 back end against a real S3-compatible service when every one of these is set, and otherwise prints that it was skipped and passes:
+
+| Variable | What it holds |
+|---|---|
+| `ERPCRAFT_TEST_S3_ENDPOINT` | The service's URL, such as `https://nas.lan:9000` |
+| `ERPCRAFT_TEST_S3_BUCKET` | A bucket the key may write to |
+| `ERPCRAFT_TEST_S3_ACCESS_KEY_ID` | The access key id |
+| `ERPCRAFT_TEST_S3_SECRET_ACCESS_KEY` | The secret access key |
+| `ERPCRAFT_TEST_S3_REGION` | Optional; `us-east-1` when unset |
+| `ERPCRAFT_TEST_S3_ALLOW_HTTP` | `1` allows a plain `http://` endpoint and a certificate that does not verify (self-signed on a LAN); unset, only verified HTTPS |
+
+It uses path-style addressing (which TrueNAS, MinIO and similar services need), writes under a random key prefix, deletes what it wrote and never prints the credentials. CI sets none of these: there, the same calls run against `object_store`'s in-memory store (`the_object_store_interface_round_trips_in_memory` in `src/store/object.rs`), which tests ERPCraft's side of the interface but no S3 service.
+
+## Files
+
+| File | What it holds |
+|---|---|
+| `src/lib.rs` | Crate root: documentation and re-exports |
+| `src/error.rs` | `FileError`: boundary refusals, permission refusals and not found kept apart, and failures |
+| `src/digest.rs` | `Sha256Digest` and `ContentKey`, the storage key made of the tenant and the digest |
+| `src/checks/mod.rs` | `check_upload`, `UploadLimits`, `CheckedFile`, `CheckError`, the default size limit (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
+| `src/checks/name.rs` | `check_file_name` and `NameError` (ported from Frappe's `file.py` and `utils.py`, MIT, and stricter) |
+| `src/checks/kind.rs` | `FileKind`: the allow-list, extensions, media types and content signatures (ported from Frappe's `validate_file_extension`, MIT) |
+| `src/store/mod.rs` | `ContentStore` and `StorageError` |
+| `src/store/object.rs` | `ObjectContentStore`: the local folder, S3 and in-memory back ends over `object_store` |
+| `src/store/s3.rs` | `S3Config` and `S3Credentials`, with credentials kept out of `Debug` |
+| `src/service/mod.rs` | `AttachmentService`, `Upload`, `RecordRef`, `Attachment`, `Download`, and the permission check on the record |
+| `src/service/upload.rs` | `upload`, in its crash-safe order (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
+| `src/service/read.rs` | `download` and `list` (ported from Frappe's `file.py`, MIT) |
+| `src/service/remove.rs` | `delete`, `sweep` and `SweepReport` (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
+| `src/service/row.rs` | The shared SQL: loading rows, and the advisory lock on a tenant's content |
+| `tests/s3_service.rs` | The S3 back end against a real service, when one is configured (see above) |
+
+## Decisions
+
+- `object_store` (Apache-2.0 OR MIT) for both back ends rather than a hand-written S3 client or the AWS SDK: one maintained interface, atomic puts, and a local back end that already writes through a staging file and a rename. Its S3 support is built with `ring` and `native-tls` instead of its `aws` feature, because that brings `aws-lc-sys`, whose licence includes OpenSSL's, which `deny.toml` does not allow. On Linux, `native-tls` links the system's OpenSSL, so building needs its headers (`libssl-dev`, `pkg-config`).
+- The service is generic over its `ContentStore` rather than holding a trait object, so the trait's methods are plain `async` with no boxing.
+- Permissions are decided on the record a file belongs to, not on the attachment record type: write to upload or delete, read to download or list, as Frappe's `has_permission` for File does. The attachment record type's rules (System Manager: read, delete, report) govern only the generic record API, through which nobody may create or change an attachment, since that would skip the checks and the store.
+- `is_private` defaults to true and is stored, but grants nothing more when false: there are no public files yet.
+- Not here (left out of #64): HTTP routes (#65), thumbnails, public links, folders, virus scanning, image metadata stripping, zip extraction, attachment limits per record, uploads streamed without holding the whole file in memory, and a listing of the store to find content a crash left behind.

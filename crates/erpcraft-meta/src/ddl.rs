@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Postgres DDL from a checked schema.
+//!
+//! Every standalone record type gets a table keyed by `(tenant_id, id)`, with `id` a `BIGINT`
+//! identity that never changes; its `name` stays unique per tenant (`UNIQUE (tenant_id, name)`) and
+//! may be renamed. Every table field gets a table of its own (`parent__field`) keyed by
+//! `(tenant_id, parent, idx)`, where `parent` is the parent's id. Links store the target's id and
+//! become composite foreign keys on `(tenant_id, column)` referencing `(tenant_id, id)`, so a
+//! record can only link within its own tenant, and a rename changes one row and no link (no key
+//! cascades an update: the insert-only ledger points at these ids). Every standalone table's
+//! `tenant_id` references [`TENANTS_TABLE`], which `erpcraft-db` creates before any record type, so
+//! no record can belong to a tenant that does not exist. A single record type's table has no `id`
+//! and no `name`: `tenant_id` alone is its primary key, so a tenant has at most one row. All tables
+//! are created first and the link foreign keys added after, so the order of record types and links
+//! that point both ways (or at their own table) never matter.
+
+use crate::definition::{DEFAULT_DATA_LENGTH, Field, FieldKind, RecordType};
+use crate::error::MetaError;
+use crate::ident::{SqlIdent, sql_literal};
+use crate::schema::Schema;
+
+/// Indentation of the lines inside `CREATE TABLE`.
+const INDENT: &str = "    ";
+
+/// The type of a record id, and of every column holding one (a child row's parent, a link).
+const ID_TYPE: &str = "BIGINT";
+
+/// The table of tenants, keyed by `id`, that every standalone table's `tenant_id` references. It is
+/// not a record type (a tenant is not inside a tenant): `erpcraft-db` creates it.
+pub const TENANTS_TABLE: &str = "tenants";
+
+/// `CREATE TABLE` statements for every record type, then the link foreign keys.
+///
+/// The output is plain DDL for one migration; the migration runner wraps it in a transaction.
+///
+/// # Errors
+/// [`MetaError`] if a name fails the identifier check again or a child record type is missing;
+/// neither can happen for a schema built by [`Schema::new`].
+pub fn create_tables(schema: &Schema) -> Result<String, MetaError> {
+    let mut statements = Vec::new();
+    let mut foreign_keys = Vec::new();
+    for record_type in schema.record_types().iter().filter(|record_type| !record_type.is_child()) {
+        let table = SqlIdent::new("record type", &record_type.name)?;
+        let mut builder = if record_type.is_single() {
+            TableBuilder::single(table.clone())
+        } else {
+            TableBuilder::standalone(table.clone())
+        };
+        builder.add_fields(record_type, &mut foreign_keys)?;
+        statements.push(builder.finish());
+        for field in record_type.fields() {
+            if let FieldKind::Table { child } = &field.kind {
+                let field_ident = SqlIdent::new("field", &field.name)?;
+                let child_table = SqlIdent::child_table(&table, &field_ident)?;
+                let mut builder = TableBuilder::child(child_table, &table);
+                builder.add_fields(schema.require(child)?, &mut foreign_keys)?;
+                statements.push(builder.finish());
+            }
+        }
+    }
+    statements.extend(foreign_keys);
+    let mut ddl = statements.join("\n\n");
+    ddl.push('\n');
+    Ok(ddl)
+}
+
+/// The lines of one `CREATE TABLE` statement.
+pub(crate) struct TableBuilder {
+    pub(crate) table: SqlIdent,
+    pub(crate) columns: Vec<String>,
+    pub(crate) constraints: Vec<String>,
+}
+
+impl TableBuilder {
+    pub(crate) fn standalone(table: SqlIdent) -> Self {
+        let columns = vec![
+            "\"tenant_id\" BIGINT NOT NULL".to_owned(),
+            format!("\"id\" {ID_TYPE} GENERATED ALWAYS AS IDENTITY"),
+            format!("\"name\" VARCHAR({DEFAULT_DATA_LENGTH}) NOT NULL"),
+            "\"created_at\" TIMESTAMPTZ NOT NULL DEFAULT now()".to_owned(),
+            "\"modified_at\" TIMESTAMPTZ NOT NULL DEFAULT now()".to_owned(),
+        ];
+        let constraints = vec![
+            "PRIMARY KEY (\"tenant_id\", \"id\")".to_owned(),
+            "UNIQUE (\"tenant_id\", \"name\")".to_owned(),
+            format!("FOREIGN KEY (\"tenant_id\") REFERENCES \"{TENANTS_TABLE}\" (\"id\")"),
+        ];
+        Self { table, columns, constraints }
+    }
+
+    /// A single record type's table: one row per tenant, keyed by the tenant alone.
+    pub(crate) fn single(table: SqlIdent) -> Self {
+        let columns = vec![
+            "\"tenant_id\" BIGINT NOT NULL".to_owned(),
+            "\"created_at\" TIMESTAMPTZ NOT NULL DEFAULT now()".to_owned(),
+            "\"modified_at\" TIMESTAMPTZ NOT NULL DEFAULT now()".to_owned(),
+        ];
+        let constraints = vec![
+            "PRIMARY KEY (\"tenant_id\")".to_owned(),
+            format!("FOREIGN KEY (\"tenant_id\") REFERENCES \"{TENANTS_TABLE}\" (\"id\")"),
+        ];
+        Self { table, columns, constraints }
+    }
+
+    pub(crate) fn child(table: SqlIdent, parent: &SqlIdent) -> Self {
+        let columns = vec![
+            "\"tenant_id\" BIGINT NOT NULL".to_owned(),
+            format!("\"parent\" {ID_TYPE} NOT NULL"),
+            "\"idx\" INTEGER NOT NULL CHECK (\"idx\" > 0)".to_owned(),
+        ];
+        let constraints = vec![
+            "PRIMARY KEY (\"tenant_id\", \"parent\", \"idx\")".to_owned(),
+            format!(
+                "FOREIGN KEY (\"tenant_id\", \"parent\") REFERENCES {} (\"tenant_id\", \"id\") \
+                 ON DELETE CASCADE",
+                parent.quoted()
+            ),
+        ];
+        Self { table, columns, constraints }
+    }
+
+    pub(crate) fn add_fields(
+        &mut self,
+        record_type: &RecordType,
+        foreign_keys: &mut Vec<String>,
+    ) -> Result<(), MetaError> {
+        for field in record_type.fields() {
+            self.add_field(field, foreign_keys)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_field(
+        &mut self,
+        field: &Field,
+        foreign_keys: &mut Vec<String>,
+    ) -> Result<(), MetaError> {
+        let Some(sql_type) = column_type(&field.kind) else {
+            return Ok(());
+        };
+        let column = SqlIdent::new("field", &field.name)?.quoted();
+        let mut definition = format!("{column} {sql_type}");
+        if let FieldKind::Check { default } = field.kind {
+            definition.push_str(&format!(" NOT NULL DEFAULT {default}"));
+        } else if field.required {
+            definition.push_str(" NOT NULL");
+        }
+        self.columns.push(definition);
+        if field.unique {
+            self.constraints.push(format!("UNIQUE (\"tenant_id\", {column})"));
+        }
+        match &field.kind {
+            FieldKind::Select { options } => {
+                let values: Vec<String> =
+                    options.iter().map(|option| sql_literal(option)).collect();
+                self.constraints.push(format!("CHECK ({column} IN ({}))", values.join(", ")));
+            }
+            FieldKind::Link { target } => {
+                let target = SqlIdent::new("record type", target)?.quoted();
+                foreign_keys.push(format!(
+                    "ALTER TABLE {} ADD FOREIGN KEY (\"tenant_id\", {column})\n{INDENT}REFERENCES \
+                     {target} (\"tenant_id\", \"id\");",
+                    self.table.quoted()
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> String {
+        let lines: Vec<String> = self
+            .columns
+            .into_iter()
+            .chain(self.constraints)
+            .map(|line| format!("{INDENT}{line}"))
+            .collect();
+        format!("CREATE TABLE {} (\n{}\n);", self.table.quoted(), lines.join(",\n"))
+    }
+}
+
+/// The Postgres type of a field's column; `None` for a table field, which has no column.
+pub(crate) fn column_type(kind: &FieldKind) -> Option<String> {
+    match kind {
+        FieldKind::Data { max_length } => Some(format!("VARCHAR({max_length})")),
+        FieldKind::Text => Some("TEXT".to_owned()),
+        FieldKind::Select { .. } => Some(format!("VARCHAR({DEFAULT_DATA_LENGTH})")),
+        // A link holds the target's id, never its name, so renaming the target changes no link.
+        FieldKind::Link { .. } => Some(ID_TYPE.to_owned()),
+        // Money is integer minor units of the record's currency: never NUMERIC or float here.
+        FieldKind::Int | FieldKind::Currency { .. } => Some("BIGINT".to_owned()),
+        FieldKind::Date => Some("DATE".to_owned()),
+        FieldKind::Check { .. } => Some("BOOLEAN".to_owned()),
+        FieldKind::Table { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::definition::NamingRule;
+
+    #[test]
+    fn single_record_type_table() {
+        let uom = RecordType::standalone(
+            "uom",
+            "UOM",
+            NamingRule::Field { field: "uom_name".to_owned() },
+        )
+        .section(
+            None,
+            vec![
+                Field::data("uom_name", "UOM Name").required().unique(),
+                Field::check("enabled", "Enabled", true),
+                Field::select("kind", "Kind", &["Each", "Rock 'n' Roll"]),
+            ],
+        );
+        let ddl = create_tables(&Schema::new(vec![uom]).unwrap()).unwrap();
+        let expected = r#"CREATE TABLE "uom" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "uom_name" VARCHAR(140) NOT NULL,
+    "enabled" BOOLEAN NOT NULL DEFAULT true,
+    "kind" VARCHAR(140),
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    UNIQUE ("tenant_id", "uom_name"),
+    CHECK ("kind" IN ('Each', 'Rock ''n'' Roll'))
+);
+"#;
+        assert_eq!(ddl, expected);
+    }
+
+    #[test]
+    fn money_is_bigint() {
+        assert_eq!(
+            column_type(&FieldKind::Currency { currency_field: "c".to_owned() }).as_deref(),
+            Some("BIGINT")
+        );
+    }
+
+    #[test]
+    fn self_link_becomes_foreign_key_after_the_table() {
+        let node = RecordType::standalone("node", "Node", NamingRule::Custom)
+            .section(None, vec![Field::link("parent_node", "Parent", "node")]);
+        let ddl = create_tables(&Schema::new(vec![node]).unwrap()).unwrap();
+        let table_end = ddl.find(");").unwrap();
+        let foreign_key = ddl
+            .find(
+                "ALTER TABLE \"node\" ADD FOREIGN KEY (\"tenant_id\", \"parent_node\")\n    \
+                 REFERENCES \"node\" (\"tenant_id\", \"id\");",
+            )
+            .unwrap();
+        assert!(foreign_key > table_end);
+    }
+
+    #[test]
+    fn link_column_holds_the_target_id() {
+        assert_eq!(
+            column_type(&FieldKind::Link { target: "company".to_owned() }).as_deref(),
+            Some("BIGINT")
+        );
+    }
+
+    #[test]
+    fn child_rows_reference_the_parent_id_and_go_with_it() {
+        let row = RecordType::child("row", "Row").section(None, vec![Field::int("qty", "Qty")]);
+        let order = RecordType::standalone("order", "Order", NamingRule::Custom)
+            .section(None, vec![Field::table("rows", "Rows", "row")]);
+        let ddl = create_tables(&Schema::new(vec![row, order]).unwrap()).unwrap();
+        let expected = r#"CREATE TABLE "order__rows" (
+    "tenant_id" BIGINT NOT NULL,
+    "parent" BIGINT NOT NULL,
+    "idx" INTEGER NOT NULL CHECK ("idx" > 0),
+    "qty" BIGINT,
+    PRIMARY KEY ("tenant_id", "parent", "idx"),
+    FOREIGN KEY ("tenant_id", "parent") REFERENCES "order" ("tenant_id", "id") ON DELETE CASCADE
+);
+"#;
+        assert!(ddl.ends_with(expected), "{ddl}");
+    }
+}

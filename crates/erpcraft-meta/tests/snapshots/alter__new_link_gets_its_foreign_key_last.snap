@@ -1,0 +1,8 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], vec![item(vec![parent])])"
+---
+ALTER TABLE "item" ADD COLUMN "parent_item" BIGINT;
+
+ALTER TABLE "item" ADD FOREIGN KEY ("tenant_id", "parent_item")
+    REFERENCES "item" ("tenant_id", "id");

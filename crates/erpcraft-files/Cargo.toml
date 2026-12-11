@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-files"
+description = "ERPCraft's attachments: upload checks, content storage on a shared folder or S3, and the attachment service."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Content passed in and out without copying; the type object_store reads and returns.
+bytes = "1.12.2"
+# Digests are written as lower-case hexadecimal.
+hex = "0.4.3"
+# What a file is by its first bytes, not its name: the content half of the type check.
+infer = "0.22.0"
+# Who asks (`Principal`) and whose content it is (`TenantId`).
+erpcraft-auth = { path = "../erpcraft-auth" }
+# `Refusal`, the reason a permission check said no.
+erpcraft-core = { path = "../erpcraft-core" }
+# The schema the permission check reads, and the permission types.
+erpcraft-meta = { path = "../erpcraft-meta" }
+# May this user read or write the record a file belongs to?
+erpcraft-permissions = { path = "../erpcraft-permissions" }
+# One interface to a local folder (`fs`) and S3 (`aws-base` with `reqwest`), signed with `ring`
+# over the platform's TLS (the `reqwest` line below): the `aws` feature would bring `aws-lc-sys`,
+# whose OpenSSL licence deny.toml does not allow. The combination is the one object_store
+# documents for leaving `aws-lc-rs` out.
+object_store = { version = "0.14.2", default-features = false, features = [
+  "aws-base",
+  "fs",
+  "reqwest",
+  "ring",
+] }
+# Not used in code: it only turns on TLS for the `reqwest` that object_store uses, through the
+# platform's own TLS library (system OpenSSL on Linux), since a dependency's feature cannot be
+# named from here. Keep the version in step with object_store's.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+# Content digests.
+sha2 = "0.11.3"
+# The same sqlx as erpcraft-db, with the same features.
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+] }
+thiserror = "2"
+# Hashing and sniffing read the whole file, so they run on tokio's blocking threads.
+tokio = { version = "1.54.1", features = ["rt"] }
+
+[dev-dependencies]
+# Temporary folders for the local back end's tests.
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

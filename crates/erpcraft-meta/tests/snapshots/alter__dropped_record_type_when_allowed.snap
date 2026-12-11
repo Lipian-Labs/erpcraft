@@ -1,0 +1,17 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter_with(old, vec![other], &options)"
+---
+DROP TABLE "item", "item__rows";
+
+CREATE TABLE "other" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "n" BIGINT,
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id")
+);

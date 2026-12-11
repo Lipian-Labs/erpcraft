@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "run": {
+    "date": "2026-12-09T18:09:05Z",
+    "commit": "da3a6e1465c2866988b8d7246c02c1ac719eb3cd",
+    "uncommitted_changes": false,
+    "where": "local",
+    "lean_toolchain": "leanprover/lean4:v4.36.0",
+    "verus": "0.2026.12.06.d8ac11a",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "layers": [
+    {
+      "layer": "Lean model",
+      "status": "passed",
+      "summary": "build ok; 0 files with sorry, 0 with axiom; checkdecls: 22 of 22 blueprint names found",
+      "missing": [],
+      "command": "cd erpcraft-spec && lake build; cd docs/blueprint && lake build && lake exe checkdecls lean_decls"
+    },
+    {
+      "layer": "Verus",
+      "status": "passed",
+      "summary": "51 verified, 0 errors (erpcraft-ledger-kernel)",
+      "verified": 51,
+      "errors": 0,
+      "command": "cd crates/erpcraft-ledger-kernel && cargo verus verify"
+    },
+    {
+      "layer": "Unit tests",
+      "status": "passed",
+      "summary": "18 passed, 0 failed",
+      "passed": 18,
+      "failed": 0,
+      "command": "cargo test -p erpcraft-ledger-kernel"
+    },
+    {
+      "layer": "Kani",
+      "status": "not run yet",
+      "summary": "no Kani harnesses exist yet",
+      "command": null
+    },
+    {
+      "layer": "proptest",
+      "status": "not run yet",
+      "summary": "no proptest properties exist yet",
+      "command": null
+    }
+  ],
+  "theorems": [
+    {
+      "theorem": "Journal balance",
+      "label": "thm:journal-balance",
+      "lean_name": "ERPCraft.journal_balance",
+      "lean_source": "erpcraft-spec/ERPCraftSpec/Journal.lean",
+      "lean": "proven",
+      "kernel_function": "erpcraft_ledger_kernel::post",
+      "kernel_source": "crates/erpcraft-ledger-kernel/src/journal.rs",
+      "verus": "verified",
+      "kani": "not run yet",
+      "proptest": "not run yet"
+    },
+    {
+      "theorem": "Posting keeps the journal",
+      "label": "thm:post-keeps-journal",
+      "lean_name": "ERPCraft.post_keeps_journal",
+      "lean_source": "erpcraft-spec/ERPCraftSpec/Journal.lean",
+      "lean": "proven",
+      "kernel_function": "erpcraft_ledger_kernel::post",
+      "kernel_source": "crates/erpcraft-ledger-kernel/src/journal.rs",
+      "verus": "verified",
+      "kani": "not run yet",
+      "proptest": "not run yet"
+    },
+    {
+      "theorem": "Allocation adds up exactly",
+      "label": "thm:allocate-sum",
+      "lean_name": "ERPCraft.allocate_sum",
+      "lean_source": "erpcraft-spec/ERPCraftSpec/Allocation.lean",
+      "lean": "proven",
+      "kernel_function": "erpcraft_ledger_kernel::allocate",
+      "kernel_source": "crates/erpcraft-ledger-kernel/src/allocation.rs",
+      "verus": "verified",
+      "kani": "not run yet",
+      "proptest": "not run yet"
+    },
+    {
+      "theorem": "Allocation is fair to within one unit",
+      "label": "thm:allocate-within-one-unit",
+      "lean_name": "ERPCraft.allocate_within_one_unit",
+      "lean_source": "erpcraft-spec/ERPCraftSpec/Allocation.lean",
+      "lean": "proven",
+      "kernel_function": "erpcraft_ledger_kernel::allocate",
+      "kernel_source": "crates/erpcraft-ledger-kernel/src/allocation.rs",
+      "verus": "verified",
+      "kani": "not run yet",
+      "proptest": "not run yet"
+    }
+  ]
+}

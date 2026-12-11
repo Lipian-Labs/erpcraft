@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Triage labels
+
+on:
+  # pull_request_target runs the base branch's workflow with a token that can label. It checks out
+  # the base branch only, never the pull request's code: the script reads just the changed paths.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issues:
+    types: [opened, milestoned, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request:
+    name: Label by changed files
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Add the labels the changed paths call for
+        # One --add-label call per label adds to what is there; it never replaces the set, so a
+        # label added meanwhile (ci-approved, CodeRabbit's) survives.
+        shell: bash
+        run: |
+          set -o pipefail
+          gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only | scripts/triage-labels.sh | while IFS= read -r label; do
+            gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$label"
+          done
+
+  issue:
+    name: Keep needs-triage in step
+    # GitHub also sends issues events for pull requests (a pull request is an issue too), for example
+    # when one gets a milestone. This job's token can't read pull requests, and their labels come
+    # from the job above, so skip them.
+    if: github.event_name == 'issues' && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One run at a time per issue; each reads the issue as it is now, not the event's snapshot.
+    concurrency:
+      group: triage-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.issue.number }}
+      ACTION: ${{ github.event.action }}
+    steps:
+      - name: Add needs-triage to a new issue, remove it once sorted
+        # Sorted means the owner set a milestone or a priority:* label.
+        run: |
+          state="$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json milestone,labels \
+            --jq '[(.milestone != null) or any(.labels[].name; startswith("priority:")), any(.labels[].name; . == "needs-triage")] | @tsv')"
+          sorted="$(cut -f1 <<<"$state")"
+          marked="$(cut -f2 <<<"$state")"
+          if [ "$sorted" = "true" ] && [ "$marked" = "true" ]; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label needs-triage
+          elif [ "$sorted" = "false" ] && [ "$marked" = "false" ] && [ "$ACTION" = "opened" ]; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label needs-triage
+          fi

@@ -1,0 +1,25 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% The HTML blueprint, with the dependency graph and the Lean name behind each statement.
+\documentclass{report}
+
+\usepackage{amssymb, amsthm, amsmath}
+\usepackage{hyperref}
+\usepackage[dep_graph]{blueprint}
+
+\input{macros/common}
+\input{macros/web}
+
+\home{https://github.com/lipian-labs/erpcraft}
+\github{https://github.com/lipian-labs/erpcraft}
+% No \dochome: ERPCraft has no doc-gen4 site yet. leanblueprint then links each Lean name to
+% mathlib's docs, where it does not exist, so the page wrapper (xtask/src/docs/wrap/) points each link at
+% the name's line in erpcraft-spec on GitHub instead (lean_names.rs there).
+
+% The site header already says "ERPCraft" (xtask/src/docs/wrap/chrome.rs).
+\title{The books, proven}
+\author{The ERPCraft contributors}
+
+\begin{document}
+\maketitle
+\input{content}
+\end{document}

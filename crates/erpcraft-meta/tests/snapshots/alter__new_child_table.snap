@@ -1,0 +1,12 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], new)"
+---
+CREATE TABLE "item__rows" (
+    "tenant_id" BIGINT NOT NULL,
+    "parent" BIGINT NOT NULL,
+    "idx" INTEGER NOT NULL CHECK ("idx" > 0),
+    "qty" BIGINT NOT NULL,
+    PRIMARY KEY ("tenant_id", "parent", "idx"),
+    FOREIGN KEY ("tenant_id", "parent") REFERENCES "item" ("tenant_id", "id") ON DELETE CASCADE
+);

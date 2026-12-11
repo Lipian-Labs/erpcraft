@@ -1,0 +1,235 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft: the blueprint pages (plasTeX). Load after erpcraft.css and erpcraft-chrome.css.
+ * The page wrapper (xtask/src/docs/wrap/) has replaced plasTeX's header, chapter list and previous/next arrows
+ * with the site chrome; this undoes plasTeX's own page layout (a full-height flex box whose
+ * content scrolls inside itself) so the page scrolls as a document, and styles the content.
+ */
+
+/* ---- plasTeX's layout, flattened into the article ----------------------------------------- */
+
+.k-article div.wrapper,
+.k-article div.content,
+.k-article div.content-wrapper,
+.k-article div.main-text {
+  display: block;
+  width: auto;
+  max-width: none;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+  line-height: 1.6;
+}
+
+.k-article {
+  font-size: 1rem;
+}
+
+.k-article div.content > p,
+.k-article p {
+  margin: 0 0 1rem;
+  font-size: 1rem;
+}
+
+.k-article ul,
+.k-article ol {
+  font-size: 1rem;
+  padding-left: 1.5rem;
+  margin: 0 0 1rem;
+}
+
+.k-article ul {
+  list-style: disc;
+}
+
+.k-article ol {
+  list-style: decimal;
+}
+
+/* The blueprint's title page and the chapter list under it. */
+.k-article .titlepage {
+  text-align: left;
+}
+
+.k-article .titlepage .authors {
+  color: var(--k-muted);
+}
+
+.k-article nav.local_toc ul {
+  list-style: none;
+  padding: 0;
+}
+
+.k-article nav.local_toc li {
+  margin: 0.25rem 0;
+}
+
+.k-article .toc_ref {
+  font-family: var(--k-mono);
+  color: var(--k-muted);
+  margin-right: 0.35rem;
+}
+
+.k-article div.displaymath,
+.k-article div.equation,
+.k-article div.equation_content,
+.k-article mjx-container[display="true"] {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* ---- Theorems and definitions: panels with a heading band --------------------------------- */
+
+.k-article div[class$="_thmwrapper"] {
+  margin: 1.25rem 0;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  overflow: hidden;
+  background: var(--k-panel);
+}
+
+.k-article div[class$="_thmheading"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.4rem;
+  padding: 0.45rem 0.85rem;
+  background: var(--k-band-bg);
+  color: var(--k-band-fg);
+  border-bottom: 2px solid var(--k-band-rule);
+  font-family: var(--k-ui-mono);
+  font-size: 0.75rem;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.k-article div[class$="_thmheading"] span {
+  font-weight: 400;
+}
+
+.k-article div[class$="_thmheading"] a,
+.k-article div[class$="_thmheading"] a:visited,
+.k-article div[class$="_thmheading"] .icon {
+  color: var(--k-band-fg);
+  text-decoration: none;
+}
+
+.k-article div[class$="_thmcontent"] {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-left: 0;
+}
+
+.k-article div[class$="_thmcontent"] > p:last-child {
+  margin-bottom: 0;
+}
+
+.k-article div[class$="proof_heading"] {
+  font-family: var(--k-ui-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+
+.k-article div.proof_content {
+  margin-left: 0;
+  padding: 0.3rem 0 0.3rem 1rem;
+  border-left: 1px solid var(--k-line);
+}
+
+@keyframes erpcraft-target {
+  from {
+    background-color: var(--k-selection);
+  }
+  to {
+    background-color: var(--k-panel);
+  }
+}
+
+.k-article div[class$="_thmwrapper"]:target,
+.k-article div.hilite {
+  animation: erpcraft-target 1s ease;
+}
+
+/* plasTeX's pop-ups (Lean declarations, graph node details). */
+pre.verbatim,
+div.modal-content header {
+  background-color: var(--k-hover);
+  color: var(--k-ink);
+}
+
+div.modal-content,
+div.dep-modal-content {
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  box-shadow: var(--k-raised);
+  background: var(--k-panel);
+  color: var(--k-body);
+}
+
+.tabular {
+  color: var(--k-body);
+  background-color: var(--k-panel);
+}
+
+/* ---- Dependency graph --------------------------------------------------------------------- */
+
+.k-article #Legend {
+  position: relative;
+  padding: 0 0 0.75rem;
+}
+
+.k-article #Legend span.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font: 400 0.75rem/1 var(--k-ui-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--k-ink);
+}
+
+.k-article #Legend div.bar {
+  background: var(--k-ink);
+}
+
+.k-article #Legend dl {
+  top: 2rem;
+  left: 0;
+  max-width: min(30rem, 100%);
+  padding: 0.75rem 1rem;
+  font-size: 0.875rem;
+  background: var(--k-panel);
+  color: var(--k-body);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  box-shadow: var(--k-raised);
+  z-index: 5;
+}
+
+/* The graph library draws black edges and labels on light fills, so the graph sits on a white
+   card with a faint halftone in every theme. */
+.k-article div#graph {
+  width: 100%;
+  height: calc(100vh - var(--k-header-h) - 12rem);
+  min-height: 24rem;
+  background-color: #ffffff;
+  background-image: radial-gradient(rgba(32, 32, 32, 0.08) 1px, transparent 1.5px);
+  background-size: 8px 8px;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+}
+
+.k-article div#graph svg {
+  max-width: 100%;
+}
+
+.k-article div#graph svg text {
+  font-family: var(--k-sans);
+}

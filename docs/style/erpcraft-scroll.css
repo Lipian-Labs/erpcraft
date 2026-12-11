@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft's docs site: where the page scrolls, and what every scrollbar looks like. Load after
+ * erpcraft.css (themes), erpcraft-code.css and erpcraft-chrome.css (the header and the layout).
+ *
+ * With JavaScript (html.k-js, set by erpcraft-theme.js before the page paints) and on a screen,
+ * the page is a shell as tall as the window: the header on top at its own height, and under it
+ * .k-scroll (the layout and the run facts band), the only part that scrolls. Its scrollbar so
+ * starts under the header and never runs beside it or over it. The header's height is not
+ * repeated here: the shell is a flex column and the region takes what the header leaves, on one
+ * row or two.
+ *
+ * Without JavaScript, and in print, none of the shell applies: the document itself scrolls under
+ * the sticky header as plain pages do, and prints whole. The shell needs the script because a
+ * region that scrolls instead of the document has to be handed the scrolling keys and has to
+ * remember its own position for Back and Forward (see "The scroll region" in erpcraft-theme.js).
+ */
+
+/* ---- Scrollbars: slim, in the theme's colours, the same in every scroll area ---------------- */
+
+/* The thumb is at least 3:1 on what is under it in every theme: --k-muted is 6.8:1 on the Light
+   and High-vis page, 7.5:1 on their panels, and 7.6:1 or more on the Dark page and panels.
+   Hovered or dragged it is --k-ink (14:1 or more) and, dragged, as wide as the track. Code
+   blocks set their own two colours from the code palette (erpcraft-code.css). */
+:root {
+  --k-scroll-size: 8px; /* the track: upright bars' width, flat bars' height */
+  --k-scroll-thumb: var(--k-muted);
+  --k-scroll-thumb-hover: var(--k-ink);
+}
+
+/* Windows' high contrast mode keeps its own scrollbars: everything here is for other screens. */
+@media (forced-colors: none) {
+  /* WebKit and Blink draw the bar from these pseudo-elements, for every scroll area on the page
+     (the region, the document without JavaScript, the contents menu, code, tables, formulas):
+     a transparent track and corner, no arrow buttons, a thumb with the buttons' 4px radius. They
+     are used only while scrollbar-width and scrollbar-color stay unset on the element, so those
+     two are set nowhere but in the @supports block below. */
+  ::-webkit-scrollbar {
+    width: var(--k-scroll-size);
+    height: var(--k-scroll-size);
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-track-piece,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+    border: 0;
+  }
+
+  /* A 1px clear edge all round, so the thumb never touches the box's border. */
+  ::-webkit-scrollbar-thumb {
+    border: 1px solid transparent;
+    border-radius: var(--k-ctl-radius);
+    background-color: var(--k-scroll-thumb);
+    background-clip: padding-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--k-scroll-thumb-hover);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    border-width: 0;
+    background-color: var(--k-scroll-thumb-hover);
+  }
+
+  /* A code block always keeps the flat bar's 8px at the foot of the <pre>, taken out of its
+     bottom padding: the bar sits inside the padding, never over the last line, and the block is
+     the same height with and without it (the empty track is transparent, so a block whose lines
+     fit shows nothing). Not on iOS (-webkit-touch-callout), whose bars float over the content
+     and take no room. */
+  @supports selector(::-webkit-scrollbar) and (not (-webkit-touch-callout: none)) {
+    .k-article pre {
+      overflow-x: scroll;
+      padding-bottom: calc(0.85rem - var(--k-scroll-size));
+    }
+  }
+
+  /* Browsers without those pseudo-elements (Firefox): the standard properties. They give the
+     colours and a thin bar, not the radius or the hover colour. */
+  @supports not selector(::-webkit-scrollbar) {
+    html,
+    .k-scroll,
+    .k-sidebar,
+    .k-article pre,
+    .erpcraft-table,
+    .tabular-wrapper,
+    .k-article div.displaymath,
+    .k-article div.equation,
+    .k-article div.equation_content,
+    .k-article mjx-container[display="true"] {
+      scrollbar-width: thin;
+      scrollbar-color: var(--k-scroll-thumb) transparent;
+    }
+  }
+}
+
+/* ---- The shell: the header stays, the region under it scrolls ------------------------------- */
+
+@media screen {
+  html.k-js {
+    --k-anchor-top: 16px; /* the header is outside the region: a heading needs only the gap */
+    overflow: hidden;
+    scrollbar-gutter: auto;
+  }
+
+  html.k-js body {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh; /* phones: the window without the browser's own bars */
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  html.k-js .k-header {
+    flex: none;
+  }
+
+  /* The gutter is kept on every page, so a page too short to scroll does not shift sideways.
+     The region takes the focus from the script, never from Tab. A pointer leaves no ring on it;
+     the keyboard does (PageDown from a header link moves the focus here), drawn inside the
+     region so the shell does not clip it. */
+  html.k-js .k-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    outline: none;
+  }
+
+  html.k-js .k-scroll:focus-visible {
+    outline: 2px solid var(--k-focus);
+    outline-offset: -2px;
+  }
+}

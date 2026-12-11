@@ -1,0 +1,7 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(old, new)"
+---
+ALTER TABLE "item" DROP CONSTRAINT "item_kind_check";
+
+ALTER TABLE "item" ADD CHECK ("kind" IN ('A', 'B', 'C'));

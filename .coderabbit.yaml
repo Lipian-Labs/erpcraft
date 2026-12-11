@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# CodeRabbit settings (V2): https://docs.coderabbit.ai/reference/configuration
+# Review guidance lives as Markdown in .coderabbit/instructions/. No custom pre-merge checks: on
+# the current plan they hold the whole review, and CI and the branch rules gate merges anyway.
+# CLAUDE.md and .claude/skills/*/SKILL.md are read as code guidelines automatically; the files
+# below are added to them.
+language: en-US
+
+reviews:
+  profile: assertive
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Stacked pull requests target other branches, not only main.
+    base_branches:
+      - ".*"
+  # Labels that need judgement. Path-based ones (module:*, proof, documentation, licence, area:ci) come
+  # from the Triage labels workflow (scripts/triage-labels.sh). CodeRabbit never adds ci-approved,
+  # merge-approved, needs-triage or priority:* labels: those are the owner's.
+  suggested_labels: true
+  auto_apply_labels: true
+  labeling_instructions:
+    - label: bug
+      instructions: Apply when the pull request fixes behaviour that was wrong (a crash, a wrong result, a failing check), not when it adds something new.
+    - label: enhancement
+      instructions: Apply when the pull request adds a feature, a record type, a proof or a capability that did not exist before.
+    - label: port
+      instructions: Apply when any added or changed file carries the "Ported from ERPNext" GPL-3.0-only header, or the code is translated or closely adapted from ERPNext.
+    - label: licence
+      instructions: Apply when the pull request changes SPDX headers, licence notices, NOTICE, the licence texts or dependency licences, even outside the usual files.
+    - label: accessibility
+      instructions: Apply when the pull request changes contrast, keyboard access, screen-reader labels or other barriers for people with disabilities in the docs site or the UI.
+  path_filters:
+    - "!Cargo.lock"
+    - "!erpcraft-spec/lake-manifest.json"
+    - "!LICENSE"
+    - "!LICENSES/**"
+    - "!target/**"
+    - "!**/.lake/**"
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - files: "crates/erpcraft-ledger-kernel/README.md"
+        applyTo: "crates/erpcraft-ledger-kernel/**"
+      - files: "erpcraft-spec/README.md"
+        applyTo: "erpcraft-spec/**"
+
+chat:
+  auto_reply: true

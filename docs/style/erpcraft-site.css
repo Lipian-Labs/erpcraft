@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* ERPCraft: the docs site's landing and settings pages. Load after erpcraft.css and
+   erpcraft-chrome.css. */
+
+/* ---- Landing page: each list is a grid of ruled cards that share their borders ------------
+   Three columns on wide screens, two on medium ones, stacked on phones. The first card of the
+   first list is filled with the accent colour, as emphasis. */
+
+.k-page-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  margin: 1rem 0 1.5rem;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--k-rule);
+  border-left: 1px solid var(--k-rule);
+}
+
+.k-page-list li {
+  margin: 0;
+  padding: 1rem 1.1rem 1.1rem;
+  border-right: 1px solid var(--k-rule);
+  border-bottom: 1px solid var(--k-rule);
+  background: var(--k-panel);
+  list-style: none;
+}
+
+.k-page-list li > a:first-child {
+  font-weight: 500;
+}
+
+.k-article .k-page-list:first-of-type li:first-child {
+  background: var(--k-accent);
+  color: var(--k-accent-fg);
+}
+
+.k-article .k-page-list:first-of-type li:first-child a,
+.k-article .k-page-list:first-of-type li:first-child a:visited,
+.k-article .k-page-list:first-of-type li:first-child a:hover {
+  color: var(--k-accent-fg);
+}
+
+/* The page's focus outline is the accent colour, which vanishes on the accent card. */
+.k-article .k-page-list:first-of-type li:first-child a:focus-visible {
+  outline-color: var(--k-accent-fg);
+}
+
+@media (min-width: 640px) {
+  .k-page-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1000px) {
+  .k-page-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* A list with one entry stays one card wide. */
+.k-page-list:has(> li:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ---- Settings form: each group a ruled, raised panel ---------------------------------------- */
+
+.erpcraft-settings-form fieldset {
+  margin: 0 4px 1.5rem 0;
+  padding: 0.75rem 1rem 0.6rem;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background: var(--k-panel);
+  box-shadow: var(--k-raised);
+  scroll-margin-top: var(--k-anchor-top);
+}
+
+.erpcraft-settings-form legend {
+  float: none;
+  width: auto;
+  margin: 0;
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--k-ink);
+  background: var(--k-panel);
+}
+
+.erpcraft-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0;
+}
+
+.erpcraft-choice input {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  accent-color: var(--k-link);
+}
+
+.erpcraft-choice label {
+  color: var(--k-body);
+  cursor: pointer;
+}
+
+/* Each font choice is shown in its own font. */
+#erpcraft-font-plex-sans + label {
+  font-family: "IBM Plex Sans", sans-serif;
+}
+
+#erpcraft-font-plex-serif + label {
+  font-family: "IBM Plex Serif", serif;
+}
+
+#erpcraft-font-system + label {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#erpcraft-font-atkinson + label {
+  font-family: "Atkinson Hyperlegible", sans-serif;
+}
+
+#erpcraft-codeFont-plex-mono + label {
+  font-family: "IBM Plex Mono", monospace;
+}
+
+#erpcraft-codeFont-jetbrains + label {
+  font-family: "JetBrains Mono", monospace;
+}
+
+#erpcraft-codeFont-system + label {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.erpcraft-noscript {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--k-rule);
+  border-left: 4px solid var(--k-link);
+  border-radius: var(--k-radius);
+  background: var(--k-hover);
+}

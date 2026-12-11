@@ -1,0 +1,302 @@
+{
+  "machine": {
+    "date": "2026-12-10",
+    "commit_before": "ab97676 (feature/money-text before this work)",
+    "machine": "A Windows 11 desktop, 22 logical processors, 64 GB; Kani inside WSL 2 (Ubuntu), which gets 31 GB",
+    "kani": "Kani 0.68.0 with CBMC 6.11.0",
+    "solver": "Kissat, except where an attempt names another",
+    "method": "Wall-clock seconds of one `cargo kani --harness <name>` run, the build excluded; the split is CBMC's own \"Runtime Symex\" line against the rest. Attempts ran a few at a time on the same machine, so a time can be off by a quarter or so; a run marked \"no result\" was stopped at the time shown."
+  },
+  "before": {
+    "harnesses": 2,
+    "result": "1 passed, 1 failed (the failing check was not captured)",
+    "total_seconds": 5040,
+    "slowest_seconds": 2700
+  },
+  "problems": [
+    {
+      "title": "One harness did everything at once",
+      "what": "The first round-trip harness took any amount, any scale and any of the seven formats, wrote the text and read it back. The solver had to follow 128-bit division (taking digits off), every layout of the text, then 128-bit multiplication (putting digits back) in one formula, and show the result equal to the input. SAT solvers are poor at exactly this: showing that a chain of divisions is undone by a chain of multiplications. Fixing the format, or shrinking the amount to 16 bits, did not help, because the 39 divisions of a 128-bit number are in the formula whatever the amount.",
+      "fix": "Split the claim where the code already splits: text (`write_digits` then `Reading::scan`, bytes only) and arithmetic (`digits`, `number`). The text half has no arithmetic in it and is proven for the plain format (the formats with grouping ran out of memory: see the last problem). The arithmetic half is three small facts that take seconds each. The cost is that the induction joining the arithmetic step to whole numbers is by hand; attempts to have Kani do it (digits then number, 25 or 39 digits, two solvers) did not finish."
+    },
+    {
+      "title": "The parser multiplied as it read",
+      "what": "The first parser kept a running 128-bit total: for each digit, multiply by ten, add, check against `MAX_AMOUNT`. Every one of those steps returned a `Result` holding a 128-bit value, and the text half of the proof still carried all of that arithmetic.",
+      "fix": "`Reading::scan` now only collects the digits, packed four bits each into one integer (binary-coded decimal), so taking a digit is one shift. `number` turns the packed digits into the amount afterwards, in one place, and is checked on its own in a second."
+    },
+    {
+      "title": "Two passes over the text at positions the checker could not pin down",
+      "what": "The first parser measured the integer part, then read it again, each time stepping through the text by the length of whatever it found (a digit is one byte, a separator up to three). Every position was therefore unknown to the checker, and so was every read from the text. Group separators were checked against the number of digits still to come, which is what needed the first pass.",
+      "fix": "One pass, a byte position at a time, with a small state: how many digits the current group has, and how many separators came before. A group is checked when its separator closes it (the first may be short, the others are whole) and the last one at the end of the integer part. The positions are now plain loop counters."
+    },
+    {
+      "title": "Library calls that unroll badly",
+      "what": "`slice::starts_with` becomes a `memcmp` loop that the checker unrolled to the harness's full bound at every token: about 3,000 unrollings in one run. `core::array::from_fn`, tried for moving digits up by one, goes through uninitialised memory and was slower still. Returning the digits inside a `Result` made the checker copy them through an enum at every exit.",
+      "fix": "A comparison that looks at no more than the four bytes a separator may have; no digit array at all (see above); digits handed back through `&mut self`, with the `Result` carrying only the sign."
+    },
+    {
+      "title": "A way out of the loop on every round",
+      "what": "`?` inside the scan loop gives the function one more exit for each round the checker unrolls. Where the exits meet, the checker merges every pending state against everything assigned since, so the cost grew with the square of the input length: after the loop was unrolled, runs sat for minutes with nothing to show.",
+      "fix": "The loop keeps the first error and returns it after the loop, so it has one way out. Unrolling a 24-byte scan went from about 190 s to 105 s."
+    },
+    {
+      "title": "Sixteen checkers at once ran the machine out of memory",
+      "what": "Not a property of the proofs but of running them: each CBMC process holds 1 to 3 GB, and starting all sixteen harnesses together used all 31 GB of the WSL machine, which stopped answering until the processes were killed. Two containers of the reference ERPNext restarted.",
+      "fix": "Run a few at a time. CI gives each format its own runner and runs a module's harnesses one after the other."
+    },
+    {
+      "title": "The scanner's step depends on the byte it reads",
+      "what": "`Reading::scan` moves on by one byte after a digit and by up to three after a separator. With the digits unknown, the checker cannot tell a digit from the first byte of a separator, so from the first byte on every position may or may not start a token, and what it has to carry grows faster than the text. The plain format has no group separators and its text is at most 27 bytes; a format with grouping reaches about 50 bytes (fr_fr, whose separator is three bytes). The round-trip harness for those formats ran out of memory past 17 GB.",
+      "fix": "Unroll each format's loops only as far as its own longest text needs, where every format had shared the 53 that fr_fr needs. The plain round trip went from 22 minutes and 11.5 GB to under 5 minutes and 4.3 GB, and en_us, de_de and en_in, which had never finished, pass in 13 to 16 minutes and about 10 GB. The cost still grows fast with the text: fr_ca (two-byte separator) passes but takes 22.9 GB, and fr_fr and de_ch (three bytes) need more than the 31 GB tried. Those three are written and compiled only with `--cfg erpcraft_kani_large`, for a machine with the memory."
+    }
+  ],
+  "attempts": [
+    {
+      "label": "1. First proofs: all formats, one harness each",
+      "change": "Where this started: any amount, scale and format in one harness for reading and one for the round trip",
+      "seconds": 5040,
+      "finished": true,
+      "outcome": "Reading passed (45 min); the round trip failed after 39 min"
+    },
+    {
+      "label": "2. Round trip, 16-bit amounts only",
+      "change": "Amount shrunk from 128 to 16 bits",
+      "seconds": 1560,
+      "finished": false,
+      "outcome": "Stopped: the 39 divisions are there whatever the amount"
+    },
+    {
+      "label": "3. Round trip, one format (plain)",
+      "change": "Format fixed in the harness",
+      "seconds": 540,
+      "finished": false,
+      "outcome": "Unrolled, then the solver did not finish"
+    },
+    {
+      "label": "4. Arithmetic half alone, Kissat",
+      "change": "`digits` then back to a number, 39 digits, no text",
+      "seconds": 500,
+      "finished": false,
+      "outcome": "Solver did not finish; CaDiCaL neither (420 s); Bitwuzla answered in 17 s but with errors on some checks; Z3 crashed CBMC"
+    },
+    {
+      "label": "5. Text half alone, parser still multiplying",
+      "change": "25 digits written and read back, plain format",
+      "seconds": 520,
+      "finished": false,
+      "outcome": "Solver did not finish"
+    },
+    {
+      "label": "6. Reading, one format, two-pass parser",
+      "change": "Format fixed; parser as it was",
+      "seconds": 361,
+      "finished": true,
+      "outcome": "Passed: 233 s unrolling, 128 s solver"
+    },
+    {
+      "label": "7. Arithmetic as three small facts",
+      "change": "One digit off and back on; digits are decimal; at most 25 digits",
+      "seconds": 26,
+      "finished": true,
+      "outcome": "Passed: 11 s, 12 s and 3 s"
+    },
+    {
+      "label": "8. One-pass scan, digits moved in an array",
+      "change": "Single pass; digits shifted with `array::from_fn`, then with a carry loop",
+      "seconds": 440,
+      "finished": false,
+      "outcome": "Loop unrolled in 68 s, then no result; a 6-byte input was no better"
+    },
+    {
+      "label": "9. One-pass scan, digits packed in one integer",
+      "change": "Binary-coded decimal: a digit is one shift",
+      "seconds": 257,
+      "finished": true,
+      "outcome": "Reading (plain) passed: 221 s unrolling, 23 s solver"
+    },
+    {
+      "label": "10. Single way out of the loop",
+      "change": "First error kept, returned after the loop",
+      "seconds": 105,
+      "finished": true,
+      "outcome": "24-byte scan alone: 105 s, from about 190 s"
+    },
+    {
+      "label": "11. Text half, grouped format (de_de), everything unknown",
+      "change": "The final scanner; any sign, scale and number of digits; loops unrolled 53 times",
+      "seconds": 1135,
+      "finished": false,
+      "outcome": "Out of memory at 17 GB while writing the formula for the solver; en_us was at 17 GB after 24 min when stopped"
+    },
+    {
+      "label": "12. Text half, plain, one case at a time",
+      "change": "Sign, scale and number of digits fixed, every combination tried in one harness",
+      "seconds": 900,
+      "finished": false,
+      "outcome": "About 15 of 115 cases in 15 min. One 25-digit case alone: plain 57 s and 1.3 GB, en_us 149 s and 2.9 GB, fr_fr 659 s and 8.1 GB"
+    },
+    {
+      "label": "13. Text half, plain, everything unknown, 29 unrollings",
+      "change": "The loop bound the plain format needs, not the 53 of the longest format (22 min and 11.5 GB at 53)",
+      "seconds": 277,
+      "finished": true,
+      "outcome": "Passed: 129 s unrolling, 119 s solver, 4.3 GB"
+    },
+    {
+      "label": "14. Text half, en_us, 37 unrollings",
+      "change": "The bound en_us's own text needs (35 bytes); de_de the same, en_in at 40",
+      "seconds": 786,
+      "finished": true,
+      "outcome": "Passed: 9.5 GB. de_de 13 min 10 s and 9.5 GB; en_in 15 min 37 s and 10.7 GB"
+    },
+    {
+      "label": "15. Text half, fr_ca, 45 unrollings",
+      "change": "Two-byte separator, 43 bytes of text",
+      "seconds": 2192,
+      "finished": true,
+      "outcome": "Passed, but 22.9 GB: more than a CI runner has"
+    },
+    {
+      "label": "16. The same three in CI",
+      "change": "en_us, de_de and en_in in the CI job",
+      "seconds": 1110,
+      "finished": false,
+      "outcome": "The runner stopped en_us after 18 minutes (exit 143, out of memory): gated like the larger ones"
+    }
+  ],
+  "final": {
+    "result": "15 of 15 passed here; CI runs 9 of them: the arithmetic, the plain round trip, and the reading proof for every format but fr_fr and fr_ca",
+    "summed_seconds": 7417,
+    "slowest_seconds": 2192,
+    "peak_memory": "22.9 GB (round trip, fr_ca)",
+    "ci_note": "CI runs every harness that is not gated. The fr_fr and fr_ca reading proofs each passed on a runner (35 and 27 minutes) and were each stopped for memory on later runs (exit 143), so they are compiled only with `--cfg erpcraft_kani_large`, like the six grouped round trips. The others take 1 to 10 minutes there.",
+    "harnesses": [
+      {
+        "name": "arithmetic::an_amount_the_kernel_allows_has_amount_digits_digits",
+        "result": "passed",
+        "unrolling_seconds": 1.2,
+        "other_seconds": 1.8,
+        "seconds": 3,
+        "peak_gb": 0.2
+      },
+      {
+        "name": "arithmetic::a_digit_comes_off_and_goes_back_on",
+        "result": "passed",
+        "unrolling_seconds": 0.0,
+        "other_seconds": 15.0,
+        "seconds": 15,
+        "peak_gb": 0.2
+      },
+      {
+        "name": "arithmetic::digits_are_decimal_and_padded",
+        "result": "passed",
+        "unrolling_seconds": 7.0,
+        "other_seconds": 8.0,
+        "seconds": 15,
+        "peak_gb": 0.4
+      },
+      {
+        "name": "plain::writing_digits_then_scanning_gives_them_back",
+        "result": "passed",
+        "unrolling_seconds": 128.9,
+        "other_seconds": 148.1,
+        "seconds": 277,
+        "peak_gb": 4.3
+      },
+      {
+        "name": "plain::reading_never_panics_or_overflows",
+        "result": "passed",
+        "unrolling_seconds": 145.2,
+        "other_seconds": 34.8,
+        "seconds": 180,
+        "peak_gb": 3.5
+      },
+      {
+        "name": "en_us::writing_digits_then_scanning_gives_them_back",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": 379.2,
+        "other_seconds": 406.8,
+        "seconds": 786,
+        "peak_gb": 9.5
+      },
+      {
+        "name": "en_us::reading_never_panics_or_overflows",
+        "result": "passed",
+        "unrolling_seconds": 225.5,
+        "other_seconds": 50.5,
+        "seconds": 276,
+        "peak_gb": 5.2
+      },
+      {
+        "name": "de_de::writing_digits_then_scanning_gives_them_back",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": 420.3,
+        "other_seconds": 369.7,
+        "seconds": 790,
+        "peak_gb": 9.5
+      },
+      {
+        "name": "de_de::reading_never_panics_or_overflows",
+        "result": "passed",
+        "unrolling_seconds": 229.2,
+        "other_seconds": 52.8,
+        "seconds": 282,
+        "peak_gb": 5.2
+      },
+      {
+        "name": "fr_fr::reading_never_panics_or_overflows",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": 592.1,
+        "other_seconds": 120.9,
+        "seconds": 713,
+        "peak_gb": 9.5
+      },
+      {
+        "name": "fr_ca::writing_digits_then_scanning_gives_them_back",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": null,
+        "other_seconds": null,
+        "seconds": 2192,
+        "peak_gb": 22.9
+      },
+      {
+        "name": "fr_ca::reading_never_panics_or_overflows",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": 396.4,
+        "other_seconds": 91.6,
+        "seconds": 488,
+        "peak_gb": 9.3
+      },
+      {
+        "name": "de_ch::reading_never_panics_or_overflows",
+        "result": "passed",
+        "unrolling_seconds": 192.2,
+        "other_seconds": 66.8,
+        "seconds": 259,
+        "peak_gb": 5.5
+      },
+      {
+        "name": "en_in::writing_digits_then_scanning_gives_them_back",
+        "result": "passed here; not run in CI",
+        "unrolling_seconds": 533.5,
+        "other_seconds": 403.5,
+        "seconds": 937,
+        "peak_gb": 10.7
+      },
+      {
+        "name": "en_in::reading_never_panics_or_overflows",
+        "result": "passed",
+        "unrolling_seconds": 162.0,
+        "other_seconds": 42.0,
+        "seconds": 204,
+        "peak_gb": 5.2
+      }
+    ]
+  },
+  "left": [
+    "The round trip's text half runs in CI for the plain format only. For en_us, de_de and en_in it passed here in 9.5 to 10.7 GB, and for fr_ca in 22.9 GB, but CI's runner was stopped for memory part way through en_us. For fr_fr and de_ch it has never been run: by the growth from 9.5 GB at 37 unrollings to 22.9 GB at 45, their 53 need more than this machine's 31 GB. All six proofs are in the code, compiled only with `--cfg erpcraft_kani_large`, and are to be run when a machine or runner with more memory is available (issue #84). Until then those formats' round trip rests in CI on the unit tests, which run it in every format, at every scale and with both signs on amounts around every power of ten.",
+    "The induction that joins the arithmetic step to whole amounts is by hand. Issue #84 covers checking it by machine (Verus or Lean).",
+    "The fr_fr and fr_ca reading proofs (9.5 and 9.3 GB here) do not fit CI's runner reliably: each passed there and each was later stopped for memory. They are compiled only with `--cfg erpcraft_kani_large` and are to be run, and put back into CI, when a runner with more memory is available (issue #84).",
+    "The first round-trip harness failed after 39 minutes and what it failed on was never captured, so it is not known whether that was a real counterexample in the first parser or a bound that was too small. The parser has been rewritten since and every proof and test of the new one passes."
+  ]
+}

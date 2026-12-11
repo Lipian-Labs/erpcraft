@@ -1,0 +1,34 @@
+---
+source: crates/erpcraft-meta/tests/generate.rs
+expression: "pretty_json(&list_view(&schema, \"company\").unwrap())"
+---
+{
+  "record_type": "company",
+  "label": "Company",
+  "columns": [
+    {
+      "field": "name",
+      "label": "Name",
+      "kind": {
+        "type": "data",
+        "max_length": 140
+      }
+    },
+    {
+      "field": "default_currency",
+      "label": "Default Currency",
+      "kind": {
+        "type": "link",
+        "target": "currency"
+      }
+    },
+    {
+      "field": "is_group",
+      "label": "Is Group",
+      "kind": {
+        "type": "check",
+        "default": false
+      }
+    }
+  ]
+}

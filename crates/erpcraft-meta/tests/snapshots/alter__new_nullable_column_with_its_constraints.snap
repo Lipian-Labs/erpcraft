@@ -1,0 +1,9 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], vec![item(vec![kind])])"
+---
+ALTER TABLE "item" ADD COLUMN "kind" VARCHAR(140);
+
+ALTER TABLE "item" ADD UNIQUE ("tenant_id", "kind");
+
+ALTER TABLE "item" ADD CHECK ("kind" IN ('A', 'B'));

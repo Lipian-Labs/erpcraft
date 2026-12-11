@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft's docs site: the page backdrop, a field of small squares in shades of the page colour
+ * that twinkles. Load after erpcraft.css (themes: --k-tile is the strongest square) and
+ * erpcraft-scroll.css. erpcraft-backdrop.js makes the one <canvas class="k-backdrop"> and draws on
+ * it; the setting "Background squares" (erpcraft-theme.js) puts data-backdrop="on" or "off" on
+ * <html>, and with "off", or without JavaScript, there is no canvas at all.
+ *
+ * It is decoration only. It lies behind everything and shows only where the page itself shows:
+ * the header, the article panel, the contents menu, the run facts band, tables and code blocks
+ * keep their own backgrounds, so no article text is ever on the squares. What does sit on the
+ * page (scrollbar thumbs in --k-muted) keeps 4.5:1 or more against the strongest square in every
+ * theme (erpcraft.css).
+ */
+
+/* Fixed to the window, so it stays put while the region under the header scrolls. Under every
+   other box (z-index -1) and never in the way of the pointer. */
+.k-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* <body> paints the page colour over anything behind it, and so would hide the canvas. <html>
+   has the same colour (erpcraft.css) and lies under the canvas, so the page looks the same. */
+@media screen {
+  html[data-backdrop="on"] body {
+    background: transparent;
+  }
+}
+
+/* Paper gets no backdrop, and Windows' high contrast mode keeps its own plain page. */
+@media print {
+  .k-backdrop {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .k-backdrop {
+    display: none;
+  }
+}

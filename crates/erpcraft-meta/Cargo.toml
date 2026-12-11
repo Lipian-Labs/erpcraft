@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-meta"
+description = "ERPCraft's record-type engine: definitions turned into Postgres DDL, API routes and list/form views."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+insta = "1"
+serde_json = "1"
+
+[lints]
+workspace = true

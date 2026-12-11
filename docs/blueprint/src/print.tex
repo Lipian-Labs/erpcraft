@@ -1,0 +1,22 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% The PDF blueprint, for the accountant and the auditors.
+\documentclass[a4paper,11pt]{report}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{expl3}
+\usepackage{amssymb, amsthm, mathtools}
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=magenta,citecolor=blue]{hyperref}
+
+\input{macros/common}
+\input{macros/print}
+
+\title{ERPCraft: the books, proven}
+\date{Blueprint of the Lean model and the verified kernel}
+\author{The ERPCraft contributors}
+
+\begin{document}
+\maketitle
+\input{content}
+\end{document}

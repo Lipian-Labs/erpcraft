@@ -1,0 +1,328 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% The blueprint's content, shared by the PDF (print.tex) and the HTML site (web.tex).
+%
+% Rules (.claude/skills/erpcraft-proofs): each theorem has one name, used in Lean
+% (erpcraft-spec), in the kernel's Verus `ensures` clause and here. \lean{...} names the Lean
+% declarations; \leanok only once Lean has checked them; \kernel{...} names the kernel function.
+% The build fails on a Lean name that does not exist (checkdecls) and on a kernel function that
+% does not exist (check-kernel-names.sh).
+
+\chapter{What is proven, and where}
+
+ERPCraft keeps the books as integers in minor units (cents for US dollars), never as floating
+point. Its posting rules live in one small, pure crate, \texttt{erpcraft-ledger-kernel}, and are
+proven twice:
+
+\begin{itemize}
+  \item in a \textbf{Lean 4 model} (\texttt{erpcraft-spec/}), which states each rule as a theorem
+    about lists of integers and proves it with Lean's kernel checking every step;
+  \item in the \textbf{kernel itself}, where Verus proves that the Rust function meets the same
+    statement (its \texttt{ensures} clause) for every input within the kernel's limits, with no
+    arithmetic overflow and no index out of bounds.
+\end{itemize}
+
+Each statement below gives the mathematics, what it means in plain words, the idea of its proof,
+the Lean declaration that proves it and the kernel function that carries it. A statement is
+marked as checked by Lean only once Lean has checked it.
+
+What this does \emph{not} prove: anything outside the kernel and the model. The user interface,
+tax rates, exchange rates and the correctness of what a user types are outside these theorems.
+
+\chapter{Journal balance}
+
+A journal entry is a list of postings. Double-entry bookkeeping requires that, in every currency,
+the debits equal the credits. The kernel's \kernel{post} is the only way a journal reaches the
+ledger, and it accepts a journal exactly when that holds.
+
+\begin{definition}[Posting]
+  \label{def:posting}
+  \lean{ERPCraft.Posting}
+  \leanok
+  A \emph{posting} is a triple $(a, c, x)$ of an account $a$, a currency $c$ and an amount
+  $x \in \Z$ in minor units of $c$. Debits are positive, credits negative. A \emph{journal} is a
+  finite list $J = (p_1, \dots, p_n)$ of postings.
+\end{definition}
+
+\begin{definition}[Currency total]
+  \label{def:currency-total}
+  \lean{ERPCraft.currencyTotal}
+  \leanok
+  \uses{def:posting}
+  For a journal $J$ and a currency $c$, the \emph{total of $J$ in $c$} is
+  \[
+    \tau_c(J) \;=\; \sum_{\substack{(a, c', x) \in J \\ c' = c}} x ,
+  \]
+  the sum of the amounts of the postings in currency $c$ (zero if there are none).
+\end{definition}
+
+\begin{definition}[Balanced journal]
+  \label{def:balanced}
+  \lean{ERPCraft.Balanced}
+  \leanok
+  \uses{def:currency-total}
+  A journal $J$ is \emph{balanced} when $\tau_c(J) = 0$ for every currency $c$: in each
+  currency, the debits equal the credits.
+\end{definition}
+
+\begin{lemma}[Unused currencies total zero]
+  \label{lem:currency-total-absent}
+  \lean{ERPCraft.currencyTotal_of_absent}
+  \leanok
+  \uses{def:currency-total}
+  If no posting of $J$ is in currency $c$, then $\tau_c(J) = 0$.
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  Induction on $J$: every summand is skipped, and the empty sum is zero.
+\end{proof}
+
+\begin{lemma}[Only used currencies matter]
+  \label{lem:balanced-iff-used}
+  \lean{ERPCraft.balanced_iff_used_currencies}
+  \leanok
+  \uses{def:balanced, lem:currency-total-absent}
+  $J$ is balanced if and only if $\tau_c(J) = 0$ for every currency $c$ that some posting of
+  $J$ uses.
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  One direction is immediate. For the other, a currency that no posting uses totals zero by
+  Lemma~\ref{lem:currency-total-absent}.
+\end{proof}
+
+This is what makes balance checkable: there are infinitely many currencies in the definition,
+but only the finitely many a journal uses need to be summed.
+
+\begin{definition}[Posting a journal]
+  \label{def:post}
+  \lean{ERPCraft.post, ERPCraft.Posted, ERPCraft.Unbalanced, ERPCraft.firstUnbalanced}
+  \leanok
+  \uses{def:balanced, lem:balanced-iff-used}
+  $\mathrm{post}(J)$ looks for the first posting of $J$ whose currency $c$ has $\tau_c(J) \neq 0$.
+  If there is one, it refuses $J$ and reports $c$ and $\tau_c(J)$. Otherwise it accepts $J$ as a
+  \emph{posted} journal: the journal together with the evidence that it is balanced.
+
+  In the kernel this is \kernel{post}, which also refuses, with a typed error, a journal with more
+  than $10^6$ postings or an amount beyond $\pm 10^{24}$ minor units, so that every sum stays
+  inside a 128-bit integer.
+\end{definition}
+
+\begin{lemma}[The search finds every unbalanced currency]
+  \label{lem:first-unbalanced}
+  \lean{ERPCraft.firstUnbalanced_eq_none}
+  \leanok
+  \uses{def:post}
+  The search of Definition~\ref{def:post} over a list $R$ of postings finds nothing if and only
+  if $\tau_c(J) = 0$ for the currency $c$ of every posting in $R$.
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  Induction on $R$, splitting on whether the head's currency balances.
+\end{proof}
+
+\begin{theorem}[Journal balance]
+  \label{thm:journal-balance}
+  \lean{ERPCraft.journal_balance}
+  \leanok
+  \uses{def:post, def:balanced}
+  For every journal $J$,
+  \[
+    \mathrm{post}(J) \text{ accepts } J \iff \forall c,\ \tau_c(J) = 0 .
+  \]
+  In words: a journal is posted exactly when its debits equal its credits in every currency.
+  Nothing unbalanced reaches the ledger, and nothing balanced is refused.
+
+  Kernel: \kernel{post} carries this as its Verus \texttt{ensures} clause: for a journal within
+  the limits, the result is \texttt{Ok} if and only if the journal is balanced, and each refusal
+  names its true cause.
+\end{theorem}
+
+\begin{proof}
+  \leanok
+  \uses{lem:first-unbalanced, lem:balanced-iff-used}
+  If $\mathrm{post}$ accepts, the search found nothing, so every used currency totals zero
+  (Lemma~\ref{lem:first-unbalanced}) and $J$ is balanced (Lemma~\ref{lem:balanced-iff-used}).
+  Conversely, if $J$ is balanced every used currency totals zero, so the search finds nothing and
+  $\mathrm{post}$ accepts.
+\end{proof}
+
+\begin{theorem}[Posting keeps the journal]
+  \label{thm:post-keeps-journal}
+  \lean{ERPCraft.post_keeps_journal}
+  \leanok
+  \uses{def:post}
+  If $\mathrm{post}(J)$ accepts and returns the posted journal $P$, then $P$ is $J$ itself: posting
+  never adds, drops, reorders or changes a line.
+
+  Kernel: \kernel{post} ensures that the postings of the \texttt{Posted} value it returns are the
+  postings it was given.
+\end{theorem}
+
+\begin{proof}
+  \leanok
+  By the definition of $\mathrm{post}$: the accepted value is $J$ paired with its proof of
+  balance.
+\end{proof}
+
+\chapter{Allocation}
+
+An ERP splits amounts all the time: freight across the lines of a receipt, a discount across the
+items of an invoice, overhead across jobs. Splitting by weights with rounding at each part loses
+or invents cents. ERPCraft uses \emph{cumulative rounding}, which never does, and the kernel's
+\kernel{allocate} is the one place it is done.
+
+\begin{definition}[Weights and their sums]
+  \label{def:weight-sum}
+  \lean{ERPCraft.weightSum}
+  \leanok
+  Let $w_1, \dots, w_n \in \N$ be the weights. Their \emph{cumulative sums} are
+  \[
+    C_1 = 0, \qquad C_{i+1} = C_i + w_i \quad (1 \le i \le n),
+  \]
+  so $C_i = w_1 + \dots + w_{i-1}$, and the \emph{total weight} is $W = C_{n+1} = \sum_i w_i$.
+\end{definition}
+
+\begin{definition}[Allocation by cumulative rounding]
+  \label{def:allocate}
+  \lean{ERPCraft.allocate, ERPCraft.allocateFrom}
+  \leanok
+  \uses{def:weight-sum}
+  For a total $T \in \Z$ (in minor units, possibly negative) and weights with $W > 0$, the
+  parts are
+  \[
+    p_i \;=\; \floor{\frac{T \cdot C_{i+1}}{W}} - \floor{\frac{T \cdot C_i}{W}}
+    \qquad (1 \le i \le n).
+  \]
+  Each part is the growth of the rounded-down running share: the running total is rounded, not
+  each part.
+
+  In the kernel this is \kernel{allocate}, which takes $T$ as a 128-bit integer and the weights
+  as 64-bit unsigned integers, and refuses with a typed error more than $10^6$ parts, a total
+  beyond $\pm 10^{24}$, a total weight beyond $10^{12}$, or a total weight of zero. Its floor
+  division matches the mathematical floor for negative totals (credits) too.
+\end{definition}
+
+For example, $10000$ cents split by weights $1, 1, 1$ gives $3333, 3333, 3334$, and $-100$ split
+the same way gives $-34, -33, -33$. Lean checks both (in \texttt{Examples.lean} of
+\texttt{erpcraft-spec}), and so do the kernel's unit tests.
+
+\begin{definition}[Sum of parts]
+  \label{def:part-sum}
+  \lean{ERPCraft.partSum}
+  \leanok
+  For a list of parts $(p_1, \dots, p_n)$, $\sum_{i=1}^n p_i$.
+\end{definition}
+
+\begin{lemma}[The parts telescope]
+  \label{lem:telescope}
+  \lean{ERPCraft.partSum_allocateFrom}
+  \leanok
+  \uses{def:allocate, def:part-sum}
+  Starting from any cumulative sum $C$, the parts add up to the last rounded share minus the
+  first:
+  \[
+    \sum_{i=1}^{n} p_i \;=\; \floor{\frac{T \cdot C_{n+1}}{W}} - \floor{\frac{T \cdot C_1}{W}} .
+  \]
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  Induction on the weights: consecutive terms cancel,
+  $\bigl(\floor{T C_2/W} - \floor{T C_1/W}\bigr) + \bigl(\floor{T C_3/W} - \floor{T C_2/W}\bigr)
+  + \dots$.
+\end{proof}
+
+\begin{theorem}[Allocation adds up exactly]
+  \label{thm:allocate-sum}
+  \lean{ERPCraft.allocate_sum}
+  \leanok
+  \uses{lem:telescope}
+  If $W > 0$, then
+  \[
+    \sum_{i=1}^{n} p_i \;=\; T .
+  \]
+  In words: the parts add up to exactly the total. No cent is lost and none is created, whatever
+  the weights and whatever the sign of the total.
+
+  Kernel: \kernel{allocate} ensures that the parts it returns, one per weight, add up to the
+  total, that each part equals $p_i$ above, and that every input within the limits with a
+  positive total weight is accepted.
+\end{theorem}
+
+\begin{proof}
+  \leanok
+  \uses{lem:telescope}
+  By Lemma~\ref{lem:telescope} with $C_1 = 0$ and $C_{n+1} = W$, the sum is
+  $\floor{T W / W} - \floor{0 / W} = T - 0 = T$.
+\end{proof}
+
+\begin{definition}[Within one unit]
+  \label{def:within-one-unit}
+  \lean{ERPCraft.WithinOneUnit}
+  \leanok
+  Parts $p_1, \dots, p_n$ are \emph{within one unit} of the exact shares of $T$ by weights
+  $w_1, \dots, w_n$ with total $W > 0$ when, for every $i$,
+  \[
+    \lvert p_i \cdot W - T \cdot w_i \rvert < W,
+    \qquad\text{that is,}\qquad
+    \Bigl\lvert p_i - \frac{T \cdot w_i}{W} \Bigr\rvert < 1 .
+  \]
+  The first form uses integers only, which is how the model and the kernel state it.
+\end{definition}
+
+\begin{lemma}[A difference of floors]
+  \label{lem:floor-diff}
+  \lean{ERPCraft.floor_diff_within}
+  \leanok
+  For integers $A$, $B$ and $W > 0$,
+  \[
+    -W \;<\; \Bigl(\floor{\frac{A}{W}} - \floor{\frac{B}{W}}\Bigr) W - (A - B) \;<\; W .
+  \]
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  Write $A = W \floor{A/W} + r_A$ and $B = W \floor{B/W} + r_B$ with
+  $0 \le r_A, r_B < W$. The middle expression is $r_B - r_A$, which lies strictly between $-W$
+  and $W$.
+\end{proof}
+
+\begin{lemma}[Every part is within one unit]
+  \label{lem:within-from}
+  \lean{ERPCraft.withinOneUnit_allocateFrom}
+  \leanok
+  \uses{def:allocate, def:within-one-unit, lem:floor-diff}
+  For $W > 0$ and any starting cumulative sum, the parts of Definition~\ref{def:allocate} are
+  within one unit of their exact shares.
+\end{lemma}
+
+\begin{proof}
+  \leanok
+  \uses{lem:floor-diff}
+  Apply Lemma~\ref{lem:floor-diff} with $A = T C_{i+1}$ and $B = T C_i$, so that
+  $A - B = T w_i$, to each part in turn.
+\end{proof}
+
+\begin{theorem}[Allocation is fair to within one unit]
+  \label{thm:allocate-within-one-unit}
+  \lean{ERPCraft.allocate_within_one_unit}
+  \leanok
+  \uses{lem:within-from}
+  If $W > 0$, then for every $i$,
+  \[
+    \lvert p_i \cdot W - T \cdot w_i \rvert < W .
+  \]
+  In words: each part differs from its exact share $T w_i / W$ by less than one smallest unit
+  (less than one cent for US dollars). Rounding never moves more than that onto any one line.
+
+  Kernel: \kernel{allocate} ensures $-W < p_i W - T w_i < W$ for every part it returns.
+\end{theorem}
+
+\begin{proof}
+  \leanok
+  \uses{lem:within-from}
+  Lemma~\ref{lem:within-from} with the cumulative sum starting at $0$.
+\end{proof}

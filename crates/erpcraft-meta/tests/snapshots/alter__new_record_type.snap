@@ -1,0 +1,19 @@
+---
+source: crates/erpcraft-meta/tests/alter.rs
+expression: "alter(vec![item(vec![])], vec![item(vec![]), warehouse])"
+---
+CREATE TABLE "warehouse" (
+    "tenant_id" BIGINT NOT NULL,
+    "id" BIGINT GENERATED ALWAYS AS IDENTITY,
+    "name" VARCHAR(140) NOT NULL,
+    "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "modified_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "default_item" BIGINT,
+    PRIMARY KEY ("tenant_id", "id"),
+    UNIQUE ("tenant_id", "name"),
+    FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id"),
+    UNIQUE ("tenant_id", "default_item")
+);
+
+ALTER TABLE "warehouse" ADD FOREIGN KEY ("tenant_id", "default_item")
+    REFERENCES "item" ("tenant_id", "id");

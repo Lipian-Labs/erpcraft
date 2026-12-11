@@ -1,0 +1,59 @@
+# erpcraft-auth
+
+ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens, API keys, and the limits on failed sign-ins. A library the API server (#65) calls; it has no routes. The tables and grants are in `erpcraft-db`'s `migrations/20261213100000_users_and_sign_in.sql`, and the Postgres tests in `erpcraft-db`'s `tests/users_sign_in.rs`.
+
+## How it works
+
+- **Passwords** are hashed with argon2id at OWASP's minimum (19 MiB, 2 iterations, 1 lane; `ARGON2_*` in `src/password/hash.rs`) and stored as PHC strings in `user_passwords`, a table of their own, so a query on users never returns one. A new password needs 12 to 128 characters and nothing else (OWASP ASVS: no composition rules). Sign-in refuses to hash more than 512 bytes, as Frappe does. `Password` and `StoredHash` print nothing in `Debug`, and `Password` is zeroed when dropped.
+- **Tokens** are 32 bytes from the operating system (`getrandom`), written as a kind prefix (`kat_` access, `krt_` refresh, `kak_` API key) and 64 hex digits, shown to the client once and stored only as their SHA-256. A fast hash is right for 256-bit random secrets; a slow one would only slow every request. No JWTs, so there is no signing key, and every token is revocable.
+- **Sessions**: signing in starts a session with an access token (15 minutes) and a refresh token (7 days). A refresh token is spent by its exchange for a new pair; presenting a spent one revokes the whole session (reuse detection, RFC 9700). Tokens are checked against their session and user on every use, so signing out, disabling a user or setting a password revokes them at once without touching the tokens.
+- **API keys** belong to a user, carry a label, and live until revoked; they are refused while their user is disabled.
+- **Tenants**: every call takes the tenant and every query names it (no row-level security yet, #91). Tokens are found by `(tenant_id, hash)`, so another tenant's token is refused as unknown.
+- **Limits** (ported from Frappe's `LoginAttemptTracker`): 5 failures for one email within 15 minutes, counted since its last success, lock it until the oldest leaves the window; 20 failures from one address within 15 minutes make it wait the same way. Every attempt is recorded in `sign_in_attempts`; the rules in `src/limits/rules.rs` are pure functions of the counts and the time. The lockout counts per email typed, whether or not a user has it, so a lock reveals nothing.
+- **No user enumeration**: a wrong email, a wrong password and a disabled user all give `AuthError::InvalidCredentials`, which reads "invalid credentials"; the `CredentialRefusal` inside says which, for the log. An unknown email is checked against a dummy hash, so it takes as long as a known one.
+- **Time** comes from a `Clock` read once per call (`SystemClock` in production); tests pass a fake one. Times cross into SQL as microseconds since the epoch, because sqlx is built without `chrono` or `time` here.
+
+## Files
+
+| File | What it holds |
+|---|---|
+| `src/lib.rs` | Crate root: documentation and re-exports |
+| `src/error.rs` | `AuthError`, and `CredentialRefusal` and `TokenRefusal`, which tell refusals apart behind one public text each |
+| `src/ids.rs` | `TenantId`, `UserId`, `ApiKeyId`, and `Principal` (who a token speaks for) |
+| `src/service.rs` | `AuthService` (pool, clock, dummy hash) and what its methods share: blocking hashing, time arithmetic, SQLSTATE checks |
+| `src/clock/mod.rs` | Re-exports `Timestamp`, `Clock`, `SystemClock` |
+| `src/clock/timestamp.rs` | `Timestamp`: microseconds since the epoch, with checked arithmetic |
+| `src/clock/source.rs` | `Clock` and `SystemClock` |
+| `src/password/mod.rs` | Re-exports the password types and functions |
+| `src/password/secret.rs` | `Password` (redacted, zeroized) and the policy for a new one (ported from Frappe's `auth.py`, MIT) |
+| `src/password/hash.rs` | argon2id hashing and verification, `StoredHash`, the dummy hash |
+| `src/token/mod.rs` | Re-exports the token types and lifetimes |
+| `src/token/kind.rs` | `TokenKind`, the prefixes, and the access and refresh lifetimes |
+| `src/token/secret.rs` | `IssuedToken` (made from 32 random bytes, shown once) and `TokenHash` (SHA-256, compared in constant time) |
+| `src/limits/mod.rs` | Re-exports the limits |
+| `src/limits/rules.rs` | `FailureLimit`, the account lockout and address rate limit as pure rules (ported from Frappe's `LoginAttemptTracker`, MIT) |
+| `src/user/mod.rs` | Re-exports the user types |
+| `src/user/email.rs` | `Email`: trimmed, lower-cased, shaped like an address (ported from Frappe's `user.py`, MIT) |
+| `src/user/profile.rs` | `NewUser`, `UserType`, and the shape checks for language and time zone |
+| `src/user/field_error.rs` | `UserFieldError`: which field of a new user is refused |
+| `src/user/store.rs` | `create_user`, `set_password` (revokes sessions), `disable_user` (revokes sessions) (ported from Frappe's `user.py`, MIT) |
+| `src/sign_in/mod.rs` | Re-exports `SignIn` |
+| `src/sign_in/flow.rs` | `sign_in`: limits, password check against a real or dummy hash, the record, the new session (ported from Frappe's `auth.py`, MIT) |
+| `src/sign_in/attempts.rs` | The record of attempts, the advisory lock per email, and the failure counts the limits read |
+| `src/session/mod.rs` | Re-exports `SessionTokens` and what other modules use |
+| `src/session/issue.rs` | Starting a session and issuing a token pair |
+| `src/session/access.rs` | `authenticate`: an access token's tenant and user |
+| `src/session/refresh.rs` | `refresh`: exchanging a refresh token, with reuse detection |
+| `src/session/revoke.rs` | `sign_out`, and revoking one session or all of a user's |
+| `src/session/status.rs` | Whether a stored token may be used at a time: a pure function |
+| `src/api_key/mod.rs` | Re-exports `NewApiKey` |
+| `src/api_key/store.rs` | `create_api_key`, `revoke_api_key`, `authenticate_api_key` |
+
+## Decisions
+
+- Tokens are opaque and stored hashed, not JWTs (decided for #60): revocation is a row, and there is no signing key to manage.
+- A token is looked up by `(tenant_id, hash)` rather than carrying its tenant: the server knows the tenant from the request before it reads the token, and a token of another tenant is simply not there.
+- The application role reads and writes password hashes only through `user_password_hash` and `user_set_password_hash` (`SECURITY DEFINER` functions), one user at a time; it cannot `SELECT` the hash column, so no single query can dump the hashes.
+- Failures are counted per tenant, as every query is. One address spraying many tenants is for the server's own rate limiting (#65).
+- Language and time zone are text checked by shape until tenant settings (#92) bring `Locale` and `TimeZone`.
+- Left for later: an absolute session lifetime (a session lives as long as it keeps refreshing), rehashing passwords when the argon2 parameters rise, password strength scoring (Frappe uses zxcvbn), two-factor sign-in, and a clean-up job for expired rows (the indexes for it are in place).

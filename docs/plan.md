@@ -1,0 +1,285 @@
+# ERPCraft: an ERP suite in Rust, with a proven ledger
+
+> This copy is the one kept up to date.
+>
+> Issue and pull request numbers up to #108 in this plan and in code comments refer to the project's earlier private tracker, kept as an archive; the open ones were filed again in this repository.
+
+Written 2026-12-09. Supersedes the "adopt ERPNext" part of the Dashboard repository's `.claude/plans/2026-12-04-erp-integration.md` (its CAD, help-desk and Dashboard-link sections still hold). **Phase 0 done (2026-12-09); Phase 1 started (2026-12-09, issue #9).**
+
+## Decisions already made (the user, 2026-12-09)
+
+- **A complete ERP suite, ported from ERPNext to Rust** (changed 2026-12-09, see rule 1): accounting, buying, selling, inventory, manufacturing, HR and time, projects, quality, assets. We are not running ERPNext itself; we translate its logic into our own architecture.
+- **Stack:** Rust, PostgreSQL, GPUI with GPUI Kit for the desktop UI (the Dashboard), WASM for the browser.
+- **Used first in a sheet-metal shop, built from day one for other companies.** It is open source and no licences are sold. **Public from 2026-12-11** (the user), earlier than first planned, as a fresh repository with no earlier history.
+- **Long and slow is fine.** Correctness comes before speed of delivery.
+- **The books are backed by machine-checked proofs**, not only by tests.
+- **Records are keyed by numeric id** (the user, 2026-12-09). Every record's primary key is a `bigint` id within its tenant, and links between records store that id. Its `name` stays a unique, renamable field per tenant, and the API, the UI and the differential tests against ERPNext keep using names, which are turned into ids at the edge. *Why:* the ledger is insert-only, so anything it points at needs a key that never changes; ERPNext's text `name` keys with `ON UPDATE CASCADE` would have to rewrite ledger rows on a rename. *Replaces:* the record-type engine prototype's text `name` keys (#32), which followed ERPNext; #52 moved the tables, links and child rows to ids and #49 adds routes by id; the ledger's `company_id` and `account_id` become foreign keys to those ids with the tables they point at (#58, and the chart of accounts in Phase 2).
+
+## Rules that follow from those decisions
+
+1. **ERPNext is ported, under its licence** (the user, 2026-12-09). We read ERPNext's source (`../erpnext`, develop branch, 2026-12-09; stable branches version-15 and version-16) and translate its logic to Rust. ERPNext is GPL-3.0, so every ported file stays GPL-3.0-only and carries Frappe's copyright notice and a note that we modified it; files we write new are AGPL-3.0-only (header formats in `CLAUDE.md`). ERPNext also runs as a black box for differential tests. *Replaced:* the clean room (behaviour only, never the source), chosen earlier the same day so a closed commercial licence could be sold. The user does not plan to sell it, so the clean room's cost bought nothing.
+2. **No CLA.** With no commercial licence, nobody needs to own all the copyright. Contributors keep theirs and license it under the project's licence (inbound = outbound); a DCO sign-off on each commit can be added at release.
+3. **Every dependency must have a licence compatible with AGPL-3.0.** `cargo deny` runs in CI with a list of allowed licences (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, LGPL-3.0, GPL-3.0, AGPL-3.0). GPL-2.0-only is not compatible and is refused.
+4. **Multi-company, multi-currency and multi-tenant from the first table.** These are the hard things to add later, and outside customers need them.
+5. **Nothing specific to one shop in the core.** A shop's own rules (gauges, bend tables, machine software, time clocks) live in modules or plugins on top, as SolidFab plugins do.
+
+## Licence: AGPL-3.0, with GPL-3.0 ported files (decided by the user, 2026-12-09)
+
+- **ERPCraft as a whole: AGPL-3.0-only.** Anyone who runs a modified copy, including as a hosted service, must publish their changes. GPLv3 section 13 allows ERPNext's GPL-3.0 code to be combined with it; the network clause then covers the combined work.
+- **Ported files: GPL-3.0-only,** with Frappe's copyright notice, the ERPNext files they came from, and a dated "modified by the ERPCraft contributors" note (GPLv3 section 5a).
+- **Files ported from an AGPL-3.0 app** (Frappe Helpdesk, CRM, Print Designer) are AGPL-3.0-only like the rest of ERPCraft, and carry that app's copyright notice, the files they came from and the same dated note (AGPLv3 section 5a). Files ported from an MIT one (the Frappe framework, Payments) keep its copyright line and say MIT.
+- **No commercial licence and no CLA.** Nobody earns from licences; other companies may use, host and change ERPCraft under the AGPL.
+- **The sheet-metal modules are open source too,** so other shops can use them.
+- **Day-one repository files:** `LICENSE` (AGPL-3.0 text), `LICENSES/GPL-3.0-only.txt`, an SPDX header in every source file, `NOTICE` (ERPCraft contains code ported from ERPNext, Copyright Frappe Technologies Pvt. Ltd. and contributors, GPL-3.0), `CONTRIBUTING.md` (the header rules), and `cargo deny`.
+- **Trademark:** ERPNext's name and logo belong to Frappe. ERPCraft may describe itself as a port of ERPNext but never uses the name or logo in its own branding.
+
+Rejected: GPL-3.0 for the whole (hosting a modified copy would not oblige anyone to share); the earlier clean room with a commercial licence (see rule 1).
+
+**Name: ERPCraft** (the user, 2026-12-10; the working name until then was Keelson, chosen 2026-12-09). It follows the owner's "…Craft" family of names. Repository `erpcraft`, crates `erpcraft-*` (e.g. `erpcraft-ledger-kernel`), Lean namespace `ERPCraft`, Postgres roles `erpcraft_owner` and `erpcraft_app`. A check on 2026-12-10 found other projects with the name (two open-source Rust ERPs on GitHub named `erpcraft`, one of them active; `erpcraft.com` for sale; no crate, npm or PyPI package); the owner accepts the collision. Before release: USPTO search in classes 9 and 42.
+
+**Home: Lipian Labs** (the user, 2026-12-10), an LLC the owner is forming, which owns the GitHub organization (`lipian-labs`), the name and the donation accounts. The copyright stays with the ERPCraft contributors (no CLA). The public repository is created under that organization at release.
+
+**Hosting: GitHub (the user, 2026-12-09),** because more users and contributors are there. Public since 2026-12-11 as `github.com/lipian-labs/erpcraft`, a fresh repository; the earlier private repository is kept as an archive.
+- CI: GitHub Actions with Linux and Windows runners. Private repositories have limited free minutes; public ones are free. A self-hosted runner on a pve1 VM can take the long proof and proptest runs.
+- At release: GitHub Issues and Discussions for the community, a DCO check on pull requests, releases with SBOMs and signed artifacts, Dependabot and code scanning.
+- The Dashboard's `erpcraft-client` dependency is a git dependency on the GitHub repository (SSH while it is private), as the Dashboard already does with other git dependencies.
+
+## Architecture
+
+A separate private repository on GitHub (a Cargo workspace), not part of the Dashboard repository. The Dashboard uses its client crate, the way it uses its own `crates/action1` today.
+
+| Crate | What it holds | Builds for |
+|---|---|---|
+| `erpcraft-ledger-kernel` | Pure posting rules: money, journals, balances, allocation, period close. No I/O, no allocation-heavy code. **The verified part** | native, wasm32 |
+| `erpcraft-spec` (Lean 4, not Rust) | The mathematical model of the books and the theorems about it | Lean |
+| `erpcraft-core` | Record types, validation, numbering, permissions logic, built on the kernel | native, wasm32 |
+| `erpcraft-meta` | Record-type definitions → Postgres migrations, API routes, generic list/form descriptions | native |
+| `erpcraft-db` | `sqlx` queries (checked against the schema at compile time), migrations, constraints | native |
+| `erpcraft-server` | Axum HTTP + WebSocket API, auth, audit, background jobs | native (Linux and Windows) |
+| `erpcraft-client` | Typed API client used by the Dashboard, station exes, phone | native, wasm32 |
+| `erpcraft-web` | Browser UI (Leptos or Dioxus over `erpcraft-core`; GPUI does not run in the browser yet) | wasm32 |
+| modules (`erpcraft-accounts`, `erpcraft-stock`, `erpcraft-mfg`, …) | One crate per module, feature folders inside | native, wasm32 where useful |
+
+Desktop UI: GPUI with GPUI Kit (the user, 2026-12-09), its licence checked by `cargo deny` like any dependency. GPUI pages in the Dashboard (an "ERP" environment), generic list/form screens drawn from `erpcraft-meta` descriptions, hand-built screens where it matters (job entry, nest view, bank reconciliation).
+
+### Platforms (the user, 2026-12-09)
+
+| Platform | Server | Desktop app | When |
+|---|---|---|---|
+| **Linux** | **The main server platform**: container image (LXC or Docker) + systemd unit; Postgres on Linux in its own VM | GPUI on Wayland and X11 (Zed's GPUI already runs there) | From phase 0 |
+| **Windows** | Supported (service) for small shops | GPUI, the Dashboard's ERP environment | From phase 0 |
+| **macOS / iOS** | — | GPUI runs on macOS; the phone app on iOS | Later: no Apple device yet. Keep the code free of anything that would block it |
+| Browser | — | WASM (`erpcraft-web`) | Phase 10 |
+
+Rules so Linux works from the first commit:
+- **CI builds and tests on Linux and Windows** for every pull request. Linux is also where Kani runs and where the server's integration tests run against a real Postgres.
+- **No Windows-only APIs in ERPCraft crates.** COM, DPAPI and the registry stay in the Dashboard. Secrets go through one small trait: Windows Credential Manager on Windows, Secret Service (GNOME Keyring / KWallet) on Linux, Keychain later on macOS.
+- **Paths through `directories`** (XDG folders on Linux, Roaming/Local on Windows), never hard-coded `C:\`. File names are case-sensitive on Linux, so tests run there.
+- **Packages:** server as an OCI container image and `.deb`/`.rpm`; desktop as AppImage or Flatpak plus `.deb`/`.rpm` on Linux, MSI/bundle on Windows.
+- **Hardware on Linux:** Zebra scanners as HID/serial, label printers over the network (ZPL), so station exes work on cheap Linux PCs.
+
+### Deployment and high availability (the user, 2026-12-10)
+
+The installation manual, when it is written (phase 12), describes one recommended architecture, which follows 3-2-1: **three servers, two on site and one off site.**
+
+| Server | Where | What it runs |
+|---|---|---|
+| 1 | On site | The Postgres VM (the primary database) and the ERPCraft server in an LXC or Docker container |
+| 2 | On site | The same again, ready to take over: a second Postgres VM that follows the first by replication, and a second ERPCraft server container |
+| 3 | Off site | The last resort: a copy of the database and the backups, able to run ERPCraft if both on-site servers are lost |
+
+- **Postgres runs in a virtual machine,** not in a container: the database has its own kernel, disk and memory, and is backed up and moved as a VM. The ERPCraft server runs in an LXC or Docker container (the OCI image) or as the systemd unit.
+- **Two databases for redundancy.** The documentation tells every installation to keep a second database that follows the first, so the loss of one machine loses no posted record.
+- **The three servers check each other's status** and decide together when to switch. A server takes over only when two of the three agree that the active one is gone, so a broken network link between two of them cannot leave two primaries (split brain).
+- **One server is allowed, not recommended.** Everything can run on a single machine (small shops, trials); the manual says plainly what that gives up: no failover, and backups must still leave the machine.
+
+What the code must keep so this stays possible, checked as each piece lands (#93):
+- The ERPCraft server holds no state between requests: sessions, rate limits, locks and numbering counters are in Postgres, so any server container can answer any request.
+- Attachments go to storage every server can reach (shared or object storage), never to a container's own disk.
+- The change feed reaches users connected to any server.
+- Migrations run once, as their own step, not from every server when it starts.
+- The server has health and readiness endpoints for whatever switches traffic, and reconnects to the database after a failover without losing or repeating a posting.
+
+Which tools do the replication, the status checks and the switch is decided when the manual is written, and tested by stopping each server in turn while users post.
+
+Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
+
+## How we prove the books are right
+
+Five layers. Each catches what the one above it cannot. Proofs cover the **kernel and the model**. They do not prove that the UI is right, that a tax rate matches the law or that the user entered the right numbers, and we never claim they do.
+
+### 1. The model, proven in Lean 4 (`erpcraft-spec`)
+
+A small mathematical model of the books: accounts, postings, journals, the ledger as a sequence of journals, balances as sums. Theorems proven in Lean (machine-checked, no `sorry` allowed in CI):
+
+| Theorem | In plain words |
+|---|---|
+| Journal balance | Every posted journal's debits equal its credits, per currency |
+| Trial balance | The sum of all account balances is always zero |
+| Accounting equation | Assets = Liabilities + Equity (+ Income − Expenses before close) after any sequence of postings |
+| Order independence | Balances don't depend on the order journals were posted in |
+| Reversal | A journal plus its reversal changes no balance |
+| Period close | Closing moves income and expense into retained earnings and keeps the trial balance at zero; a closed period's balances never change afterwards |
+| Allocation | Splitting an amount by weights (freight across lines, tax across items, cost across jobs) gives parts that add up to exactly the total, each within one smallest unit of its exact share |
+| Currency revaluation | Revaluation entries balance; realised + unrealised gain matches the rate change |
+| Stock conservation (FIFO and moving average) | Quantity in − quantity out = quantity on hand; opening value + receipts = cost of goods sold + closing value, to the cent |
+| Back-dated repost | Reposting after a back-dated stock entry gives the same result as if it had been entered in order |
+
+### 2. The Rust kernel, proven with Verus (`erpcraft-ledger-kernel`)
+
+Verus checks proofs written beside real Rust code (pre- and post-conditions, loop invariants) with an SMT solver. Each Lean theorem that applies to a kernel function becomes that function's `ensures` clause, with the same name, so the two stay aligned. For example: `post(journal) -> Result<Posted, Unbalanced>` ensures a `Posted` value balances. `allocate(total, weights)` ensures the parts sum to `total`. Every arithmetic step is proven not to overflow.
+
+The kernel is kept small and pure so the proofs stay affordable. Everything else calls it, and nothing writes to the ledger except through it.
+
+### 3. Bounded checking and property tests (Kani, proptest)
+
+- **Kani** (model checker, runs in WSL or CI; no Windows build) for code too fiddly for Verus but with small inputs: money parsing and formatting, currency conversion, numbering series.
+- **proptest** across the whole stack: random sequences of real operations (invoices, payments, returns, receipts, back-dated entries, closes) through the server and database. After each, it checks the theorems' statements against the database (trial balance zero, stock conserved).
+- **Differential testing against ERPNext:** the same transactions go into a test ERPNext through its API and into ours; the trial balance, stock valuation and aged receivables must match, or the difference is explained in the module's spec. This uses ERPNext as a black-box oracle, which is within rule 1.
+
+### 4. Concurrency, proven with TLA+ (or Quint)
+
+Proofs about one function don't cover two users at once. Models checked with TLC/Apalache: concurrent posting to the same accounts, a period close racing a posting, back-dated stock reposts while new entries arrive, retried and duplicated API calls (every write carries an idempotency key), the Dashboard and station exes working offline and syncing later.
+
+### 5. The database as the last line
+
+Even if application code is wrong, Postgres refuses bad books:
+- A deferred constraint trigger: each journal's debits − credits = 0 at commit.
+- Ledger tables are insert-only: `UPDATE`/`DELETE` revoked from the app role and blocked by a trigger. Corrections are reversing journals.
+- Postings into a closed period are refused.
+- Posting runs at `SERIALIZABLE` isolation, with retry.
+- Numbering series are gap-free (#63): the next number is taken in the same transaction that inserts the record, by a row lock on the counter row (`INSERT ... ON CONFLICT ... DO UPDATE SET current = current + 1 RETURNING current`, keyed by tenant, series and prefix), so a rolled-back transaction gives its number back; some tax authorities require gap-free invoice numbers. The cost, accepted, is that concurrent posters to the same series and prefix wait for each other (or, at `SERIALIZABLE`, one retries). ERPNext's Series table works the same way.
+- A hash chain over ledger entries (each entry includes the previous entry's hash) makes tampering visible; auditors can verify it.
+- A nightly invariant job recomputes the trial balance and stock values from scratch and raises an alert on any difference.
+
+### CI gates
+
+Any pull request touching `erpcraft-ledger-kernel`, `erpcraft-spec` or a module's posting code must pass: Lean build (no `sorry`), Verus verify, Kani, proptest (longer run nightly), TLC on the concurrency models, `cargo deny`. A failing proof blocks the merge like a failing test.
+
+### Proof reports (the user, 2026-12-09)
+
+The math and the results are written up as documents, so the accountant, auditors and outside users can check what is proven without reading Lean or Rust. Two kinds:
+
+**1. The blueprint: the math, in LaTeX** (`docs/blueprint/`, built with `leanblueprint`, Apache-2.0).
+- Each theorem from the table above is stated in mathematical notation, explained in plain words, with the idea of its proof.
+- Each statement names the Lean declaration that proves it (`\lean{ERPCraft.journal_balance}`) and the kernel function whose Verus `ensures` clause carries it. A statement is shown as proven only once Lean has checked it.
+- A dependency graph shows which theorems rest on which, and which are proven or still open.
+- Output: a PDF (for the accountant and auditors) and an HTML site linked to the Lean code.
+- CI builds it on every pull request that touches `erpcraft-spec` or `erpcraft-ledger-kernel`, and fails if it names a Lean declaration or kernel function that does not exist. That check catches a renamed or deleted declaration or kernel function, but only proves the names exist: it does not compare a Lean statement with a Verus `ensures` clause, so a changed clause can pass it while saying something different. What keeps the meaning in step is review on every kernel pull request, reading the run report's side-by-side Lean and Verus statements. A stronger check could come later, for example Aeneas extraction of the kernel into Lean, as the "Spec drift" risk below says.
+
+**2. Run reports: the outputs, in Quarto** (`reports/`; Quarto renders notebooks and LaTeX math to PDF and HTML, and keeps sources as plain-text `.qmd` that diffs cleanly in git; Jupyter `.ipynb` notebooks also run in it).
+- Every CI and nightly run writes its results as JSON: Lean (theorems checked, no `sorry`), Verus (functions verified), Kani (harnesses run), proptest (cases run, any failures with their shrunk inputs), TLC (states explored per model), and the differential tests against ERPNext (trial balance, stock valuation and aged receivables, ours beside ERPNext's, with every difference and the spec note that explains it).
+- Quarto turns those files into a dated report with tables and charts, plus worked examples: an invoice traced to its ledger entries, freight allocated across lines with every cent accounted for, a FIFO valuation step by step.
+- Each report is kept as a CI artifact, and the report for a release is attached to the release, so there is a history of what was proven and tested for every version.
+
+## Standards to design for
+
+Outside customers, auditors and banks expect these. The ones in the first table cost almost nothing on day one and a lot to add later.
+
+### Built into the data model from the first table
+
+| Standard | Used for |
+|---|---|
+| ISO 4217 | Currency codes **and their minor units**: this is the kernel's scale table |
+| ISO 8601 + IANA time zones | All dates and times; timestamps stored in UTC, fiscal dates as plain dates in the company's zone |
+| ISO 3166-1 / 3166-2 | Countries, and states and provinces (US sales tax is by state and county) |
+| ISO 639 + Unicode CLDR | Languages, and number, date and currency formatting per locale; every UI string translatable from the start |
+| UN/ECE Recommendation 20 (units) + ISO 80000 | Unit-of-measure codes and conversions (sheet in lb, ft², each; bar in ft) |
+| ISO 13616 IBAN, ISO 9362 BIC | Bank accounts outside the US (US: ABA routing numbers) |
+| ISO 17442 LEI | Optional legal-entity ID on companies and parties |
+| GS1 + barcode ISO/IEC 15417 (Code 128), 16022 (Data Matrix), 18004 (QR) | Item, lot, serial and location labels the Zebra scanners read |
+
+### Exchanged with other systems
+
+| Standard | Used for |
+|---|---|
+| ISO 20022 (camt.053/054 statements, pain.001 payments) | Bank feeds and payment files. US banks also need NACHA (ACH) and BAI2 statements |
+| UBL 2.1 (ISO/IEC 19845), EN 16931, Peppol | E-invoicing: required in the EU and spreading; design the invoice model so it maps one-to-one |
+| ISA-95 / IEC 62264 | The split between ERP and shop floor (MES): work orders down, job times and quantities up. Shapes the manufacturing module and station exes |
+| ISO 10303 STEP (AP242) | Product and BOM data from CAD other than SolidFab |
+| XBRL, OECD SAF-T | Financial statements for filing, and the standard audit file some countries require |
+
+### Supported for customers who are certified
+
+The ERP doesn't make a customer certified, but it must hold the records their auditor asks for.
+
+| Standard | What the suite needs |
+|---|---|
+| ISO 9001 (quality) | Document control, nonconformance reports, corrective actions (CAPA), supplier ratings, lot and serial traceability from receipt to shipment, gauge calibration records |
+| ISO 22400 | Manufacturing KPIs: OEE, utilisation, scrap rate, computed the standard way |
+| ISO 55000 (asset management) | The maintenance module: asset register, preventive maintenance, history |
+| ISO 45001 (safety), ISO 14001 (environment) | Incident log, inspections, material and waste tracking. Later modules |
+| ISO 15489 (records management) | Retention rules per record type: keep ledgers 7+ years, delete personal data when due |
+| Accounting rules (not ISO): US GAAP, IFRS, ASC 606 (revenue), ASC 842 (leases) | The accountant's spec for each module names which rule it follows |
+
+### How we build and ship it
+
+| Standard | Why |
+|---|---|
+| ISO/IEC 27001 + 27701 (security, privacy), SOC 2 | Customers that buy hosted ERP ask for these. Design for them now: roles, audit log, encryption, backups, access reviews. Certify later |
+| OWASP ASVS, NIST SSDF | Security checklist for the server and the secure-development process |
+| ISO/IEC 5230 (OpenChain) | Licence-compliance process for an open-source release: fits rules 1–3 above |
+| ISO/IEC 5962 (SPDX) | A software bill of materials with every release (`cargo cyclonedx` or `cargo sbom`) |
+| ISO/IEC 25010 | Quality model for the release checklist (reliability, security, maintainability) |
+| WCAG 2.2 (WCAG 2.0 is ISO/IEC 40500) | Accessibility of the web UI; often required in public-sector sales |
+| GDPR, CCPA | Personal data in HR and CRM: export, correction and deletion on request, never in logs |
+
+## Modules and order
+
+Each module's "done" includes its spec (what the ported ERPNext code does, in our words, with the accountant's review), its proof obligations from the table above, and a differential test against ERPNext where ERPNext has the same feature.
+
+| Phase | Modules | Proof obligations |
+|---|---|---|
+| **0. Foundations spike** | Lean + Verus spike: journal balance and allocation proven in both; their blueprint pages and a first run report; Postgres balance trigger; record-type engine prototype; licence, name, repo | Journal balance, allocation |
+| **1. Platform** | Record-type engine (`erpcraft-meta`), users, roles, permissions (checked on the server), audit log, numbering series, companies, currencies, attachments, API + WebSocket, Dashboard ERP environment shell | Kani: money parsing and formatting, numbering series |
+| **2. Ledger and accounting** | Chart of accounts, journals, general ledger, fiscal years and periods, period close, trial balance, P&L, balance sheet, cash flow | Trial balance, accounting equation, order independence, reversal, period close |
+| **3. Payables and receivables** | Suppliers, customers, invoices, payments, credit notes, aging, bank accounts, bank reconciliation, US sales tax | Allocation (tax, discounts), payment matching sums |
+| **4. Inventory** | Items, units, warehouses, stock ledger, FIFO and moving-average valuation, serial and batch numbers, stock counts | Stock conservation, back-dated repost |
+| **5. Buying and selling** | Quotes, sales orders, purchase orders, receipts, deliveries, price lists, light CRM | Order → invoice → ledger totals match |
+| **6. Manufacturing** | BOMs (from SolidFab and Solid Edge parts), routings, workstations, work orders, job cards, nesting results, MRP, job costing | Cost roll-up = sum of material + labour + overhead; WIP clears to finished goods |
+| **7. HR and time** | Employees, attendance (time clocks), timesheets, leave, payroll export to a provider | Hours → labour cost allocation sums |
+| **8. Multi-currency and assets** | Currency revaluation, fixed assets and depreciation, budgets | Revaluation, depreciation schedule sums to cost − salvage |
+| **9. Projects, quality, maintenance, help desk** | As in the 2026-12-04 plan's help-desk section, now our own module | — |
+| **10. Web and phone** | Customer/supplier portal, approvals, the phone app on the same API | — |
+| **11. First-site cut-over** | Data migration from the old ERP (items, BOMs, open orders), opening balances with the accountant, one parallel period, cut-over | Opening balances = the old system's closing trial balance |
+| **12. Release** | Public repository, licence files, DCO, docs site, installers and hosting, the installation manual with the three-server architecture, security review, trademark | — |
+
+Payroll calculation (US tax tables and filings) stays with a provider; we export approved hours. Building it ourselves comes after release, if at all.
+
+### Sources beyond ERPNext (the user, 2026-12-10)
+
+ERPNext no longer holds everything a complete suite needs: Frappe moved HR, payment gateways and the web shop into their own repositories, and the help desk, CRM and print designer are separate apps. These are part of the suite and are ported the same way, each under its own licence (header formats in `CLAUDE.md`). Each is checked out next to ERPNext, shallow, at the branch that matches the reference ERPNext (version 16) where the app has one.
+
+| Repository | Checked out at | Licence | What we port | Phase |
+|---|---|---|---|---|
+| `frappe/hrms` | `../hrms`, `version-16` | GPL-3.0 | Employees' leave, attendance, shifts, expense claims; payroll calculation stays with a provider | 7 |
+| `frappe/payments` | `../payments`, `version-16` | MIT | Payment gateway integrations and payment requests | 3 |
+| `frappe/crm` | `../crm`, `main` | AGPL-3.0 | Leads, deals and the pipeline, on top of ERPNext's own CRM records | 5 |
+| `frappe/helpdesk` | `../helpdesk`, `main` | AGPL-3.0 | Tickets, service levels, the agent and customer views | 9 |
+| `frappe/print_designer` | `../print_designer`, `main` | AGPL-3.0 | Print formats laid out visually; needed from the first printed document (invoices, phase 3) | 3 onwards |
+| `frappe/webshop` | `../webshop`, `version-16` | GPL-3.0 | Possible: ordering for established customers through the portal | 10, if wanted |
+
+Later, not scheduled: a file drive and a wiki (Frappe Drive and Frappe Wiki as the references), to hold the help documents and to fit the 3-2-1 backup server design. They are separate products on the same platform, after release or when a phase needs them.
+
+Not ported: `bench`, `press` and `frappe_docker` (deployment of the Python stack), `frappe-ui` (their Vue components), the industry apps (education, health, hospitality, non-profit, agriculture), `lending`, `insights`, `lms`, `builder`, and India Compliance.
+
+## What changes in the 2026-12-04 plan
+
+- "We do not write a general ledger" is reversed: we write it, and prove it.
+- ERPNext becomes the source we port from and a differential-test oracle. Phase 0 there ("stand up ERPNext, load one real job") is still useful: it shows what a complete suite covers.
+- The first site's old ERP is replaced at phase 11. Until then it stays the system of record.
+- The help desk becomes our own module (phase 9), ported from Frappe Helpdesk (2026-12-10) instead of adopting it or Zammad, unless we need one sooner.
+
+## Risks
+
+- **Scope.** A complete ERP is years of work. Each phase must be usable on its own (internal use from phase 2–3 onwards) so the project never goes years without paying back.
+- **Proof cost.** Proofs slow development. Keep the kernel small; prove the kernel, test the rest. The spike (phase 0) measures the real cost before we commit to the layers above: measured in [What the proofs cost](phase0-proof-cost.md) (about two lines of Verus proof per line of verified code, 2.6 counting the Lean proofs too, and about five minutes per CI run).
+- **Spec drift between Lean and Rust.** The Lean model and the Verus `ensures` clauses can drift apart. Same theorem names, and the blueprint names both the Lean declaration and the kernel function for each theorem, checked in CI and reviewed on every kernel pull request. Later, Aeneas (Rust → Lean extraction) could close this gap, once it is mature enough.
+- **Accounting knowledge.** Proofs show the rules are applied consistently, not that the rules are right. The accountant reviews each module's spec before it is built.
+- **Licence bookkeeping.** A ported file without its GPL-3.0 header and Frappe notice breaks ERPNext's licence. The header rules go in `CONTRIBUTING.md` from day one, and CI checks that every source file has an SPDX header.
+- **Porting the architecture.** ERPNext is built on Frappe's dynamic, metadata-driven Python. Translating it line by line would carry that into Rust; port the logic and the rules, and fit them to ERPCraft's typed crates and the proven kernel.
+- **Compliance for outside customers.** Sales tax, e-invoicing and audit trails differ by country and state. Release first for the US, design the tax engine for more.
+
+## Next action
+
+Phase 0, the foundations spike, finished on 2026-12-09 (issue #1); [What the proofs cost](phase0-proof-cost.md) holds its measurements. Phase 1, the platform, started the same day: its tracking issue #9 lists one sub-issue per item (#44, #49, #58–#67) and the order to take them in. First: numeric ids (#49), then tenants and companies (#58) and currencies (#59).
