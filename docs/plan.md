@@ -104,6 +104,55 @@ Which tools do the replication, the status checks and the switch is decided when
 
 Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
 
+## Post-quantum authentication (proposed 2026-12-11, at the user's request)
+
+An ERP's books are kept for seven years and more, and a recording of today's network traffic can be decrypted later by whoever gets a large quantum computer ("harvest now, decrypt later"). So sign-in and everything that carries a credential must not rest on RSA or elliptic curves alone. This section says what is already safe, what is exposed, and the order to close it in. It is a proposal until the user confirms it; nothing here is built yet.
+
+### What is already safe
+
+Quantum computers break public-key cryptography (RSA, Diffie-Hellman, elliptic curves) with Shor's algorithm. Against symmetric ciphers and hashes they only halve the security level (Grover's algorithm), so 256-bit secrets and hashes stay strong. `erpcraft-auth` uses no public-key cryptography of its own:
+
+| Part | What it uses | Post-quantum standing |
+|---|---|---|
+| Passwords | argon2id, 16-byte salt | Safe: a memory-hard hash; a quantum computer gains little on a guessing attack |
+| Access tokens, refresh tokens, API keys | 32 random bytes from the operating system, stored as SHA-256 | Safe: 256-bit secrets, and no signature to forge. This is one more reason tokens stay opaque and are not JWTs |
+| Attachments' content key | SHA-256 | Safe. The HTTP API's idempotency request hash ([#13](https://github.com/lipian-labs/erpcraft/issues/13), not merged yet) is proposed as SHA-256 too |
+
+### What is exposed
+
+| Part | Why it is exposed | When it matters |
+|---|---|---|
+| TLS key exchange between clients and the server, between servers, and to Postgres and object storage | Classical key exchange (X25519, P-256) can be recorded today and broken later, which reveals every password and token that crossed the wire, and the data | Now: this is the harvest-now-decrypt-later case |
+| TLS certificates (the server's identity) | RSA and ECDSA signatures can be forged once such a computer exists, but not retroactively | Later: only from the day a quantum computer can attack a live connection |
+| Passkeys (WebAuthn), when added | Authenticators sign with ECDSA or Ed25519 today | Later, and it follows the authenticators: the standard has to carry a post-quantum algorithm first |
+| Single sign-on (OIDC, SAML), when added | The identity provider signs its tokens with RSA or ECDSA | Later, and it follows the provider |
+| Anything ERPCraft signs itself: release artifacts and update feeds, the ledger's hash chain if it is ever signed, signed exports, e-invoices | A forged signature on a release or on the books | Before the first thing is signed: choose the algorithm then, not after |
+| Backups and replication to the off-site server | The same recording risk as TLS when a public-key step wraps the data key | Now, for any backup that leaves the building |
+
+### Decisions proposed
+
+- **Hybrid key exchange offered on every TLS connection ERPCraft makes or accepts, and used wherever the other end supports it.** The server offers `X25519MLKEM768` (X25519 together with ML-KEM-768, FIPS 203) first and still accepts classical groups, so an old client keeps working and a new one is safe against recording. What is left: a connection from a client that only knows classical groups can still be recorded and broken later. ERPCraft's own clients always offer the hybrid group, the server logs which group each connection negotiated so an administrator can see who is left, and a setting refuses classical-only connections once nobody is. Hybrid, not ML-KEM alone: if either half holds, the session holds. Checked in a test that reads the negotiated group, and stated in the installation manual for the reverse proxy if one terminates TLS.
+- **The same for the database and storage links.** Postgres, replication between the three servers, and object storage connections use TLS 1.3 with a hybrid group where both ends support it; the manual names the minimum versions, and the readiness check can report the negotiated group.
+- **One TLS stack that can do it.** The workspace's HTTP clients use the operating system's TLS today (`native-tls`; the choice is still open in [#27](https://github.com/lipian-labs/erpcraft/issues/27)), whose post-quantum support differs by platform. Decide in the issue for this work whether the server and the client crate move to `rustls` with a provider that has ML-KEM, or stay native and document each platform's minimum. No hand-written cryptography either way, and nothing that `cargo deny` refuses.
+- **Tokens stay opaque, 256 bits, hashed with SHA-256.** No signed tokens, so there is no signing key to migrate. If a signed token is ever needed (a station working offline), it is signed with ML-DSA (FIPS 204), alone or in a hybrid with Ed25519.
+- **Whatever ERPCraft signs is signed with a post-quantum signature from its first release:** ML-DSA (FIPS 204) by default, SLH-DSA (FIPS 205) where a hash-based scheme with larger signatures is worth its conservative assumptions (release signing), each alongside a classical signature while tools still expect one.
+- **Passkeys and single sign-on are added through the standards and follow them.** They are a second factor or a convenience on top of a session that runs over hybrid TLS wherever the client supports it; a classical-only client's passkey or single sign-on session carries the same recording risk as the rest of its traffic, until the setting above refuses such clients. The plan for each names the day its standard carries a post-quantum algorithm as the day to switch it on.
+- **Crypto agility is a rule:** every stored secret, hash and signature records which algorithm made it (passwords already do, as PHC strings; tokens do not yet: their prefix names the kind of token, not the hash, and the stored digest is a bare SHA-256, so token hashes get an algorithm marker before a second hash is ever introduced), algorithms are named in one place per crate, and raising one is a migration that reads both for a while, never a rewrite.
+- **Parameters:** ML-KEM-768 and ML-DSA-65 by default (NIST category 3), the 1024 and 87 sets where a customer's rules ask for category 5 (CNSA 2.0).
+
+### Order of work
+
+| Step | What | When |
+|---|---|---|
+| 1 | Write down the inventory above as a test list: every place a key is exchanged or a signature made, with its algorithm | With the server's TLS set-up, in Phase 1 |
+| 2 | Hybrid key exchange on the API (server and `erpcraft-client`), with the test that reads the negotiated group | Phase 1, after the HTTP API ([#13](https://github.com/lipian-labs/erpcraft/issues/13)) |
+| 3 | Hybrid TLS to Postgres, between servers and to object storage; encrypted backups whose key wrapping is hybrid | With the three-server deployment ([#22](https://github.com/lipian-labs/erpcraft/issues/22)) |
+| 4 | Post-quantum signatures on release artifacts and the software bill of materials | Phase 12, with the first release |
+| 5 | Passkeys and single sign-on, each switched to a post-quantum algorithm when its standard has one | When those features are built |
+| 6 | Post-quantum certificates for the server's identity | When public certificate authorities issue them |
+
+Standards followed: NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), NIST IR 8547 (the transition away from RSA and elliptic curves), and the IETF's hybrid key exchange for TLS 1.3. Versions of libraries, Postgres and OpenSSL that carry these are checked when each step is built, not assumed here.
+
 ## How we prove the books are right
 
 Five layers. Each catches what the one above it cannot. Proofs cover the **kernel and the model**. They do not prove that the UI is right, that a tax rate matches the law or that the user entered the right numbers, and we never claim they do.
@@ -218,6 +267,7 @@ The ERP doesn't make a customer certified, but it must hold the records their au
 |---|---|
 | ISO/IEC 27001 + 27701 (security, privacy), SOC 2 | Customers that buy hosted ERP ask for these. Design for them now: roles, audit log, encryption, backups, access reviews. Certify later |
 | OWASP ASVS, NIST SSDF | Security checklist for the server and the secure-development process |
+| NIST FIPS 203, 204, 205 and NIST IR 8547 (post-quantum cryptography) | Key exchange and signatures that stay safe against a quantum computer: see "Post-quantum authentication" |
 | ISO/IEC 5230 (OpenChain) | Licence-compliance process for an open-source release: fits rules 1–3 above |
 | ISO/IEC 5962 (SPDX) | A software bill of materials with every release (`cargo cyclonedx` or `cargo sbom`) |
 | ISO/IEC 25010 | Quality model for the release checklist (reliability, security, maintainability) |
@@ -278,6 +328,7 @@ Not ported: `bench`, `press` and `frappe_docker` (deployment of the Python stack
 - **Accounting knowledge.** Proofs show the rules are applied consistently, not that the rules are right. The accountant reviews each module's spec before it is built.
 - **Licence bookkeeping.** A ported file without its GPL-3.0 header and Frappe notice breaks ERPNext's licence. The header rules go in `CONTRIBUTING.md` from day one, and CI checks that every source file has an SPDX header.
 - **Porting the architecture.** ERPNext is built on Frappe's dynamic, metadata-driven Python. Translating it line by line would carry that into Rust; port the logic and the rules, and fit them to ERPCraft's typed crates and the proven kernel.
+- **Recorded traffic.** Sign-in traffic recorded today can be decrypted once a large quantum computer exists. Hybrid key exchange comes with the HTTP API, before any outside user signs in ("Post-quantum authentication").
 - **Compliance for outside customers.** Sales tax, e-invoicing and audit trails differ by country and state. Release first for the US, design the tax engine for more.
 
 ## Next action
