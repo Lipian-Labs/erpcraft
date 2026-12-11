@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The run facts band: chips for the last proof run on the landing page and the report, every
-//! one read from `reports/results.json`, so nothing in the band is typed by hand.
+//! The run facts: one short line for each fact of the last proof run, every one read from
+//! `reports/results.json`, so nothing in the docs site's facts band is typed by hand. They go
+//! into `site.json` (`site.rs`), as plain text: the site escapes them.
 
 use serde_json::{Map, Value};
 
 use super::error::WrapError;
-use super::html_text::escaped;
 
 /// How much of the run's ISO 8601 time is its date.
 const DATE_LENGTH: usize = 10;
@@ -13,24 +13,11 @@ const NOT_SHOWABLE: &str = "a layer has a value that is neither text nor a whole
 
 type Object = Map<String, Value>;
 
-/// The chips for the run in `json`, the text of `reports/results.json`, as list items.
-pub(super) fn chips(json: &str) -> Result<String, WrapError> {
+/// The facts of the run in `json`, the text of `reports/results.json`.
+pub(super) fn facts(json: &str) -> Result<Vec<String>, WrapError> {
     let results: Value = serde_json::from_str(json)?;
     let results = results.as_object().ok_or(WrapError::Facts("it is not a JSON object"))?;
-    let chips = run_facts(results)?;
-    Ok(chips.iter().map(|chip| format!(r#"<li class="k-chip">{}</li>"#, escaped(chip))).collect())
-}
-
-/// The band for a page whose links start with `root`, around `chips`.
-pub(super) fn ticker(chips: &str, root: &str) -> String {
-    [
-        r#"<section class="k-ticker" aria-label="Last proof run"><div class="k-ticker-inner">"#,
-        &format!(
-            r#"<a class="k-ticker-title" href="{root}report/run-report.html">Last proof run</a>"#
-        ),
-        &format!("<ul class=\"k-ticker-chips\">{chips}</ul></div></section>\n"),
-    ]
-    .concat()
+    run_facts(results)
 }
 
 /// The facts of the run: how many theorems, one fact per layer, and the date if there is one.
@@ -161,43 +148,26 @@ mod tests {
     }
 
     #[test]
-    fn the_chips_are_the_theorems_the_layers_and_the_day_of_the_run() {
+    fn the_facts_are_the_theorems_the_layers_and_the_day_of_the_run() {
         let json = r#"{"run": {"date": "2026-12-09T18:09:05Z"},
             "layers": [{"layer": "Lean <model>", "status": "passed"}],
             "theorems": [{}, {}]}"#;
-        assert_eq!(
-            chips(json).unwrap(),
-            concat!(
-                r#"<li class="k-chip">2 theorems</li>"#,
-                r#"<li class="k-chip">Lean &lt;model&gt;: passed</li>"#,
-                r#"<li class="k-chip">run 2026-12-09</li>"#,
-            )
-        );
+        assert_eq!(facts(json).unwrap(), ["2 theorems", "Lean <model>: passed", "run 2026-12-09"]);
     }
 
     #[test]
     fn results_with_nothing_in_them_still_count_the_theorems() {
-        assert_eq!(chips("{}").unwrap(), r#"<li class="k-chip">0 theorems</li>"#);
-        assert_eq!(
-            chips(r#"{"run": {"date": null}}"#).unwrap(),
-            r#"<li class="k-chip">0 theorems</li>"#
-        );
+        assert_eq!(facts("{}").unwrap(), ["0 theorems"]);
+        assert_eq!(facts(r#"{"run": {"date": null}}"#).unwrap(), ["0 theorems"]);
     }
 
     #[test]
     fn results_of_another_shape_are_refused() {
         for json in ["[]", r#"{"layers": {}}"#, r#"{"layers": [1]}"#, r#"{"run": {"date": 5}}"#] {
-            assert!(matches!(chips(json), Err(WrapError::Facts(_))), "{json}");
+            assert!(matches!(facts(json), Err(WrapError::Facts(_))), "{json}");
         }
-        assert!(matches!(chips("{"), Err(WrapError::Json(_))));
+        assert!(matches!(facts("{"), Err(WrapError::Json(_))));
         let layer = r#"{"layers": [{"layer": "Verus", "verified": 1.5}]}"#;
-        assert!(matches!(chips(layer), Err(WrapError::Facts(_))));
-    }
-
-    #[test]
-    fn the_band_links_to_the_report_from_the_page() {
-        let band = ticker("<li>x</li>", "../");
-        assert!(band.contains(r#"href="../report/run-report.html">Last proof run</a>"#));
-        assert!(band.ends_with("<ul class=\"k-ticker-chips\"><li>x</li></ul></div></section>\n"));
+        assert!(matches!(facts(layer), Err(WrapError::Facts(_))));
     }
 }

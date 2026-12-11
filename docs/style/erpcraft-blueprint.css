@@ -1,17 +1,19 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
- * ERPCraft: the blueprint pages (plasTeX). Load after erpcraft.css and erpcraft-chrome.css.
- * The page wrapper (xtask/src/docs/wrap/) has replaced plasTeX's header, chapter list and previous/next arrows
- * with the site chrome; this undoes plasTeX's own page layout (a full-height flex box whose
- * content scrolls inside itself) so the page scrolls as a document, and styles the content.
+ * ERPCraft: the blueprint pages (plasTeX and leanblueprint). Written in the website's custom
+ * properties (erpcraft-docs.css lists them).
+ *
+ * xtask (xtask/src/docs/wrap/) takes plasTeX's header, chapter list and previous/next arrows out
+ * of each page and leaves plasTeX's colour theme and the graph page's stylesheet out of its head
+ * (both restyle the whole document, the shell's top bar and panel included); what of them the
+ * pages need to work is written here instead: plasTeX's pop-ups and hidden extras, the graph's
+ * size, its legend and its pop-ups. This also undoes plasTeX's page layout (a full-height flex box
+ * whose content scrolls inside itself) so the article scrolls with the page.
  */
 
-/* ---- plasTeX's layout, flattened into the article ----------------------------------------- */
+/* ---- plasTeX's layout, flattened into the article ------------------------------------------- */
 
-.k-article div.wrapper,
-.k-article div.content,
-.k-article div.content-wrapper,
-.k-article div.main-text {
+.docs-article--blueprint :is(div.wrapper, div.content, div.content-wrapper, div.main-text) {
   display: block;
   width: auto;
   max-width: none;
@@ -19,217 +21,307 @@
   margin: 0;
   padding: 0;
   overflow: visible;
-  background: transparent;
-  border: 0;
-  line-height: 1.6;
 }
 
-.k-article {
-  font-size: 1rem;
+/* The title page and the chapter list under it. */
+.docs-article .titlepage .authors {
+  color: var(--muted);
 }
 
-.k-article div.content > p,
-.k-article p {
-  margin: 0 0 1rem;
-  font-size: 1rem;
-}
-
-.k-article ul,
-.k-article ol {
-  font-size: 1rem;
-  padding-left: 1.5rem;
-  margin: 0 0 1rem;
-}
-
-.k-article ul {
-  list-style: disc;
-}
-
-.k-article ol {
-  list-style: decimal;
-}
-
-/* The blueprint's title page and the chapter list under it. */
-.k-article .titlepage {
-  text-align: left;
-}
-
-.k-article .titlepage .authors {
-  color: var(--k-muted);
-}
-
-.k-article nav.local_toc ul {
-  list-style: none;
+.docs-article nav.local_toc ul {
   padding: 0;
+  list-style: none;
 }
 
-.k-article nav.local_toc li {
-  margin: 0.25rem 0;
-}
-
-.k-article .toc_ref {
-  font-family: var(--k-mono);
-  color: var(--k-muted);
+.docs-article .toc_ref {
   margin-right: 0.35rem;
+  color: var(--muted);
+  font-family: var(--code);
 }
 
-.k-article div.displaymath,
-.k-article div.equation,
-.k-article div.equation_content,
-.k-article mjx-container[display="true"] {
+.docs-article :is(div.displaymath, div.equation) {
   max-width: 100%;
   overflow-x: auto;
-  overflow-y: hidden;
 }
 
-/* ---- Theorems and definitions: panels with a heading band --------------------------------- */
+.docs-article div.equation {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
 
-.k-article div[class$="_thmwrapper"] {
+.docs-article div.equation .equation_content {
+  margin: auto;
+}
+
+.docs-article .icon {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 0;
+}
+
+/* ---- Theorems and definitions: cut-corner boxes with a caption row ---------------------------- */
+
+.docs-article div[class$="_thmwrapper"] {
+  --cut-size: var(--cut-small);
+  --fill: var(--bg);
   margin: 1.25rem 0;
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  overflow: hidden;
-  background: var(--k-panel);
 }
 
-.k-article div[class$="_thmheading"] {
+/* The heading is a caption row, as the website's: the kind ("Theorem", "Definition") in an accent
+   block, then its number, title and status marks (leanblueprint's ✓ and links). */
+.docs-article div[class$="_thmheading"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 0.4rem;
-  padding: 0.45rem 0.85rem;
-  background: var(--k-band-bg);
-  color: var(--k-band-fg);
-  border-bottom: 2px solid var(--k-band-rule);
-  font-family: var(--k-ui-mono);
+  gap: 0.25rem 0.5rem;
+  padding: 0.6rem 0.85rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg);
   font-size: 0.75rem;
-  font-weight: 400;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
-.k-article div[class$="_thmheading"] span {
-  font-weight: 400;
+.docs-article span[class$="_thmcaption"] {
+  padding: 0.15rem 0.5rem;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
-.k-article div[class$="_thmheading"] a,
-.k-article div[class$="_thmheading"] a:visited,
-.k-article div[class$="_thmheading"] .icon {
-  color: var(--k-band-fg);
+.docs-article span[class$="_thmtitle"]::before {
+  content: "(";
+}
+
+.docs-article span[class$="_thmtitle"]::after {
+  content: ")";
+}
+
+.docs-article div[class$="_thmheading"] a {
+  color: inherit;
   text-decoration: none;
 }
 
-.k-article div[class$="_thmcontent"] {
-  margin: 0;
-  padding: 0.75rem 1rem;
-  border-left: 0;
+/* leanblueprint's extras show while the pointer is on the heading. */
+.docs-article div.thm_header_hidden_extras {
+  display: none;
 }
 
-.k-article div[class$="_thmcontent"] > p:last-child {
+.docs-article div[class$="_thmheading"]:hover div.thm_header_hidden_extras {
+  display: inline-block;
+}
+
+.docs-article div[class$="_thmcontent"] {
+  padding: 0.75rem 1rem;
+}
+
+.docs-article div[class$="_thmcontent"] > p:last-child {
   margin-bottom: 0;
 }
 
-.k-article div[class$="proof_heading"] {
-  font-family: var(--k-ui-mono);
+.docs-article div[class$="proof_heading"] {
+  color: var(--muted);
   font-size: 0.75rem;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--k-muted);
+  cursor: pointer;
 }
 
-.k-article div.proof_content {
-  margin-left: 0;
+.docs-article div.proof_content {
   padding: 0.3rem 0 0.3rem 1rem;
-  border-left: 1px solid var(--k-line);
+  border-left: 1px solid var(--line);
 }
 
+.docs-article span.qed {
+  float: right;
+}
+
+/* The theorem a link went to: its outline is the ink, and a ring around it fades. */
 @keyframes erpcraft-target {
   from {
-    background-color: var(--k-selection);
+    outline-color: var(--fg);
   }
+
   to {
-    background-color: var(--k-panel);
+    outline-color: transparent;
   }
 }
 
-.k-article div[class$="_thmwrapper"]:target,
-.k-article div.hilite {
-  animation: erpcraft-target 1s ease;
+.docs-article :is(div[class$="_thmwrapper"]:target, div.hilite) {
+  --rim-colour: var(--fg);
+  outline: 2px solid transparent;
+  outline-offset: 3px;
+  animation: erpcraft-target 1.2s ease;
 }
 
-/* plasTeX's pop-ups (Lean declarations, graph node details). */
-pre.verbatim,
-div.modal-content header {
-  background-color: var(--k-hover);
-  color: var(--k-ink);
+@media (prefers-reduced-motion: reduce) {
+  .docs-article :is(div[class$="_thmwrapper"]:target, div.hilite) {
+    animation: none;
+  }
 }
 
-div.modal-content,
-div.dep-modal-content {
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  box-shadow: var(--k-raised);
-  background: var(--k-panel);
-  color: var(--k-body);
+/* ---- Pop-ups: a Lean declaration's (plasTeX) and a graph node's (leanblueprint) --------------- */
+
+/* Hidden until plasTeX's or the graph's script shows one. */
+.docs-article div.modal-container,
+.docs-article div.dep-modal-container {
+  position: fixed;
+  z-index: 20;
+  display: none;
 }
 
-.tabular {
-  color: var(--k-body);
-  background-color: var(--k-panel);
+.docs-article div.modal-container {
+  inset: 0;
 }
 
-/* ---- Dependency graph --------------------------------------------------------------------- */
+.docs-article div.dep-modal-container {
+  top: 4rem;
+  left: 5vw;
+  width: 90vw;
+}
 
-.k-article #Legend {
+.docs-article :is(div.modal-content, div.dep-modal-content) {
+  max-height: 80vh;
+  margin: auto;
+  padding: 0.5rem 1rem;
+  overflow: auto;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  color: var(--article-text);
+}
+
+.docs-article div.modal-content {
+  max-width: min(40rem, 90vw);
+  margin-top: 15vh;
+}
+
+.docs-article div.modal-content header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.docs-article div.modal-content header h1 {
+  margin: 0.25rem 0;
+  font-size: 1rem;
+}
+
+.docs-article :is(div.modal-content, div.dep-modal-content) ul {
+  padding: 0.5rem 0 0.5rem 1rem;
+  list-style: none;
+}
+
+.docs-article :is(button.modal, button.closebtn, button.dep-closebtn) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.docs-article button.dep-closebtn {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+}
+
+.docs-article pre.verbatim {
+  margin: 1rem 0;
+}
+
+/* ---- The dependency graph ------------------------------------------------------------------- */
+
+.docs-article #Legend {
   position: relative;
   padding: 0 0 0.75rem;
 }
 
-.k-article #Legend span.title {
+.docs-article #Legend span.title {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  font: 400 0.75rem/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--k-ink);
+  cursor: pointer;
 }
 
-.k-article #Legend div.bar {
-  background: var(--k-ink);
+/* The legend's three-bar button is three div.bar: undo the website's top bar, which shares the
+   class name. */
+.docs-article #Legend div.bar {
+  position: static;
+  display: block;
+  width: 22px;
+  height: 3px;
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+  background: currentColor;
 }
 
-.k-article #Legend dl {
+/* Hidden until the legend's title is pressed. */
+.docs-article #Legend dl {
+  position: absolute;
   top: 2rem;
   left: 0;
+  z-index: 5;
+  display: none;
   max-width: min(30rem, 100%);
   padding: 0.75rem 1rem;
+  border: 1px solid var(--fg);
+  background: var(--bg);
   font-size: 0.875rem;
-  background: var(--k-panel);
-  color: var(--k-body);
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  box-shadow: var(--k-raised);
-  z-index: 5;
 }
 
-/* The graph library draws black edges and labels on light fills, so the graph sits on a white
-   card with a faint halftone in every theme. */
-.k-article div#graph {
+.docs-article #Legend dt {
+  font-weight: 700;
+}
+
+.docs-article #Legend dt::after {
+  content: ":";
+}
+
+.docs-article #Legend dd {
+  display: inline;
+  margin: 0 1rem 0 0.5rem;
+}
+
+/* Shown by the graph's script when a node is clicked. */
+.docs-article div#statements {
+  display: none;
+}
+
+/* The graph library draws black edges and labels, and the node colours (docs/blueprint/src/macros/
+   web.tex) are made for a light ground, so the graph sits on a light card in every theme: near
+   white, tinted with the theme's ground, with a faint halftone of dark dots. The library reads the
+   box's size when it draws, so the box has its size from the start. */
+.docs-article div#graph {
   width: 100%;
-  height: calc(100vh - var(--k-header-h) - 12rem);
+  height: calc(100dvh - 16rem);
   min-height: 24rem;
-  background-color: #ffffff;
-  background-image: radial-gradient(rgba(32, 32, 32, 0.08) 1px, transparent 1.5px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--bg) 22%, #fbfbf8);
+  background-image: radial-gradient(rgba(20, 20, 20, 0.08) 1px, transparent 1.5px);
   background-size: 8px 8px;
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
 }
 
-.k-article div#graph svg {
+.docs-article div#graph svg {
   max-width: 100%;
 }
 
-.k-article div#graph svg text {
-  font-family: var(--k-sans);
+.docs-article div#graph svg text {
+  font-family: var(--text);
+}
+
+.docs-article .node {
+  cursor: pointer;
 }

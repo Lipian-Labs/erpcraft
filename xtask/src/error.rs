@@ -20,6 +20,16 @@ pub(crate) enum XtaskError {
         /// How to get it, or what to run instead.
         hint: &'static str,
     },
+    /// A program a step needs is installed, but in a version too old for it.
+    #[error("{tool} {found} is too old. {hint}")]
+    OldTool {
+        /// The program.
+        tool: &'static str,
+        /// The version it printed.
+        found: String,
+        /// The version needed, and how to get it.
+        hint: &'static str,
+    },
     /// A step's program could not be started.
     #[error("could not start {step}: {source}")]
     Start {
@@ -57,8 +67,8 @@ pub(crate) enum XtaskError {
         source: std::io::Error,
     },
     /// A page of the site, or a file the pages are made from, has another shape than the
-    /// wrapper expects.
-    #[error("could not wrap the docs site's pages: {name}: {problem}")]
+    /// record writer expects.
+    #[error("could not read the docs site's pages: {name}: {problem}")]
     Wrap {
         /// The page, as its path in the site, or the file, as its path in the repository.
         name: String,
@@ -69,14 +79,14 @@ pub(crate) enum XtaskError {
     /// A line owed to the person running the task could not be written.
     #[error("could not write to standard output: {0}")]
     Output(std::io::Error),
-    /// The folder the site is built in is a link to somewhere else.
+    /// A folder the site is built in is a link to somewhere else.
     #[error(
-        "{} is a link. The site folder is emptied before it is built, so it must be a folder \
+        "{} is a link. The folder is emptied before the site is built, so it must be a folder \
          of its own: remove the link and run this again.",
         path.display()
     )]
     LinkedSite {
-        /// The site folder.
+        /// The folder (`site/` or `docs/site/generated/`).
         path: PathBuf,
     },
     /// The server could not listen on its port.

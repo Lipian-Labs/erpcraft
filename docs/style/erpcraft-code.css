@@ -1,231 +1,188 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /*
- * ERPCraft's docs site: code blocks, their token colours and the Copy button. Load after
- * erpcraft.css (the themes and the --k-tok-* colours).
+ * ERPCraft's docs site: the Code font setting, code blocks, their token colours and the Copy
+ * button. Written in the website's custom properties (erpcraft-docs.css lists them).
  *
- * A block is a ruled, raised box whose <pre> scrolls sideways when a line is too long; nothing
- * is reflowed. erpcraft-theme.js gives each block a Copy button. The button belongs to the box
- * around the <pre> (Quarto's div.sourceCode, or the div.k-code the script wraps a bare <pre>
- * in), never to the <pre>: it floats over the box's top right corner, takes no room from the
- * code and stays put while the code scrolls. Reserving room for it (a gutter beside the code)
- * made lines that fit the box scroll. Without JavaScript there is no button and no wrapper.
+ * A block is a cut-corner box (erpcraft-content.css) whose <pre> scrolls sideways when a line is
+ * too long; nothing is reflowed. docs/site/src/scripts/article.ts puts each bare <pre> in a box
+ * (.code-box; Quarto's div.sourceCode is one already) and gives the box a Copy button, which
+ * floats over its top right corner, takes no room from the code and stays put while the code
+ * scrolls. Without scripts there is no button and no box.
+ *
+ * The themes have two or three colours, so the tokens are told apart by weight and strength,
+ * not by hue: keywords in the theme's ink and bold, comments faded and italic, strings tinted
+ * with the accent where the theme has one, everything else in the article's text colour.
  */
 
-.k-article pre,
-.k-article div.sourceCode,
-.k-article div.k-code {
-  position: relative;
-  max-width: 100%;
-  margin: 1rem 4px 1.5rem 0; /* room for the offset shadow */
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-radius);
-  background-color: var(--k-block-bg);
-  /* A matrix of 2px squares, one every 8px: the conic gradient fills only the quarter above
-     and left of the point 2px 2px in each tile. */
-  background-image: conic-gradient(from 270deg at 2px 2px, var(--k-dots) 90deg, transparent 0);
-  background-size: 8px 8px;
-  box-shadow: var(--k-raised);
-  color: var(--k-tok-text);
+/* ---- Code font (data-code-font, the docs site's own setting) -------------------------------- */
+
+/* IBM Plex Mono and JetBrains Mono, Latin subsets as Fontsource publishes them, SIL OFL 1.1: the
+   licences are in fonts/ beside the files. */
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
 }
 
-/* The scrollbar's colours (erpcraft-scroll.css) come from the code palette: the block is dark in
-   the High-vis theme, where the page's scrollbar colours would not show. The comment colour is
-   4.5:1 or more on the block in every theme (6.8:1 in High-vis); the text colour, for the thumb
-   hovered or dragged, 11:1 or more. erpcraft-scroll.css also keeps room for the bar at the foot
-   of the <pre>. */
-.k-article pre {
-  --k-scroll-thumb: var(--k-tok-co);
-  --k-scroll-thumb-hover: var(--k-tok-text);
-  overflow-x: auto; /* long lines scroll inside the box; nothing is reflowed */
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+}
+
+:root,
+[data-code-font="plex"] {
+  --code: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+[data-code-font="jetbrains"] {
+  --code: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+[data-code-font="system"] {
+  --code: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* ---- Blocks --------------------------------------------------------------------------------- */
+
+.docs-article {
+  --code-bg: color-mix(in srgb, var(--fg) 5%, var(--bg));
+}
+
+.docs-article pre {
+  max-width: 100%;
+  margin: 1rem 0 1.5rem;
   padding: 0.85rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  background: var(--code-bg);
+  color: var(--article-text);
+  font-family: var(--code);
   font-size: 0.8125rem;
   line-height: 1.5;
   white-space: pre;
 }
 
-/* The box around a <pre>: it never scrolls itself (Quarto's own styles would let it), so the
-   Copy button placed on it stays in its corner. */
-.k-article div.sourceCode,
-.k-article div.k-code {
+/* The box around a <pre>: the cut shape draws its outline and ground, and it never scrolls
+   itself, so the Copy button on it stays in its corner. */
+.docs-article :is(div.sourceCode, .code-box) {
+  --cut-size: var(--cut-small);
+  --fill: var(--code-bg);
   display: block;
+  max-width: 100%;
+  margin: 1rem 0 1.5rem;
   overflow: visible;
 }
 
-/* A patch of larger, tinted squares on the matrix's grid, shown only in a circle around the
-   pointer: erpcraft-motion.js moves --k-glow-x and --k-glow-y after the pointer and raises
-   --k-glow-on while it is over the block. It lies under the <pre> (which is positioned and
-   transparent), so it never covers the code, and it is not there at all without the script, for
-   reduced motion, on touch screens or in print.
-
-   The squares are --k-glow, an opaque colour chosen in each theme (erpcraft.css) to stand out
-   from the block by its hue while every token keeps 4.5:1 or more against it. So the patch is
-   seen without making any glyph that crosses a square harder to read. Change a token colour or
-   --k-glow only with that ratio checked for all of them. */
-.k-article div.sourceCode::before,
-.k-article div.k-code::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background-image: conic-gradient(from 270deg at 4px 4px, var(--k-glow) 90deg, transparent 0);
-  background-size: 8px 8px;
-  -webkit-mask-image: radial-gradient(
-    circle 150px at var(--k-glow-x, 50%) var(--k-glow-y, 50%),
-    #000 0,
-    transparent 100%
-  );
-  mask-image: radial-gradient(
-    circle 150px at var(--k-glow-x, 50%) var(--k-glow-y, 50%),
-    #000 0,
-    transparent 100%
-  );
-  opacity: var(--k-glow-on, 0);
-  pointer-events: none;
-}
-
-@media print, (prefers-reduced-motion: reduce), (hover: none) {
-  .k-article div.sourceCode::before,
-  .k-article div.k-code::before {
-    display: none;
-  }
-}
-
-.k-article div.sourceCode pre,
-.k-article div.k-code pre {
+.docs-article :is(div.sourceCode, .code-box) pre {
   margin: 0;
   border: 0;
   background: transparent;
-  box-shadow: none;
 }
 
-/* ---- Token colours ------------------------------------------------------------------------- */
+/* ---- Tokens: Pandoc's class names (Quarto), which article.ts also gives Lean code ----------- */
 
-.k-article pre code,
-.k-article pre code span {
-  background: transparent;
-  color: var(--k-tok-text);
+.docs-article pre code,
+.docs-article pre code span {
+  color: inherit;
   font-style: normal;
   font-weight: 400;
 }
 
-/* Pandoc's token classes (Quarto); one palette per theme. */
-.k-article pre code span.kw,
-.k-article pre code span.cf,
-.k-article pre code span.im,
-.k-article pre code span.pp {
-  color: var(--k-tok-kw);
-  font-weight: 600;
+.docs-article pre code :is(span.kw, span.cf, span.im, span.pp) {
+  color: var(--fg);
+  font-weight: 700;
 }
 
-.k-article pre code span.st,
-.k-article pre code span.ch,
-.k-article pre code span.vs,
-.k-article pre code span.ss,
-.k-article pre code span.sc {
-  color: var(--k-tok-st);
-}
-
-.k-article pre code span.co,
-.k-article pre code span.do,
-.k-article pre code span.an,
-.k-article pre code span.cv,
-.k-article pre code span.in {
-  color: var(--k-tok-co);
+.docs-article pre code :is(span.co, span.do, span.an, span.cv, span.in) {
+  color: color-mix(in srgb, var(--article-text) 68%, var(--code-bg));
   font-style: italic;
 }
 
-.k-article pre code span.fu,
-.k-article pre code span.bu,
-.k-article pre code span.ex,
-.k-article pre code span.dt,
-.k-article pre code span.at {
-  color: var(--k-tok-fu);
+.docs-article pre code :is(span.st, span.ch, span.vs, span.ss, span.sc) {
+  color: color-mix(in srgb, var(--fg) 72%, var(--accent));
 }
 
-.k-article pre code span.dv,
-.k-article pre code span.bn,
-.k-article pre code span.fl,
-.k-article pre code span.cn {
-  color: var(--k-tok-dv);
+.docs-article pre code :is(span.fu, span.bu, span.ex, span.dt, span.at, span.dv, span.bn, span.fl, span.cn) {
+  color: var(--fg);
 }
 
-.k-article pre code span.op,
-.k-article pre code span.ot {
-  color: var(--k-tok-op);
-}
+/* ---- The Copy button ------------------------------------------------------------------------ */
 
-.k-article pre code span.va,
-.k-article pre code span.al,
-.k-article pre code span.er,
-.k-article pre code span.wa {
-  color: var(--k-tok-va);
-}
-
-/* ---- The Copy button ----------------------------------------------------------------------- */
-
-.k-copy {
+.copy-button {
+  --cut-size: var(--cut-tiny);
+  --rim-colour: var(--fg);
+  --fill: var(--bg);
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 0.4rem;
+  right: 0.4rem;
   z-index: 1;
   margin: 0;
-  padding: 5px 9px;
-  font: 400 11px/1 var(--k-ui-mono);
-  letter-spacing: 0.1em;
+  padding: 0.3rem 0.55rem;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: 700 0.68rem/1 var(--text);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--k-ink);
-  background: var(--k-panel);
-  border: 1px solid var(--k-rule);
-  border-radius: var(--k-ctl-radius);
   cursor: pointer;
 }
 
-.k-copy:hover {
-  background: var(--k-hover);
+.copy-button:hover {
+  --fill: var(--fg);
+  color: var(--bg);
 }
 
-/* The page's focus colour can match the block's background (High-vis); the code's text colour
-   never does. */
-.k-copy:focus-visible {
-  outline-color: var(--k-tok-text);
-}
-
-/* With a mouse the button shows only while the pointer is over the block or the focus is in it
-   (it is still in the tab order while hidden), so it never covers the end of the first line for
-   good. */
+/* With a mouse the button shows only while the pointer is over the block or the focus is in it,
+   so it never covers the end of the first line for good. */
 @media (hover: hover) and (pointer: fine) {
-  .k-copy {
+  .copy-button {
     opacity: 0;
     transition: opacity 120ms ease;
   }
 
-  .k-article div.sourceCode:hover > .k-copy,
-  .k-article div.k-code:hover > .k-copy,
-  .k-article div.sourceCode:focus-within > .k-copy,
-  .k-article div.k-code:focus-within > .k-copy {
+  :is(div.sourceCode, .code-box):is(:hover, :focus-within) > .copy-button {
     opacity: 1;
   }
 }
 
 /* Touch screens have no hover: the button is always there, and steps aside while the code is
-   scrolled sideways or after a tap on the code (erpcraft-theme.js sets is-scrolled and
-   is-tucked), so every part of the first line can be read, whether or not it scrolls. */
+   scrolled sideways or after a tap on the code (article.ts sets is-scrolled and is-tucked). */
 @media (hover: none), (pointer: coarse) {
-  .is-scrolled > .k-copy:not(:focus-visible),
-  .is-tucked > .k-copy:not(:focus-visible) {
+  :is(.is-scrolled, .is-tucked) > .copy-button:not(:focus-visible) {
     opacity: 0;
     pointer-events: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .k-copy {
+  .copy-button {
     transition: none;
   }
 }
 
 @media print {
-  .k-copy {
+  .copy-button {
     display: none;
   }
 }

@@ -1,0 +1,28 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// A folder's index page (blueprint/index.html, the blueprint's overview). Astro reads a route
+// that ends in "index" as the folder's own address, so the catch-all page cannot make it: this
+// page is the folder's index. Astro writes it beside the folder (blueprint.html); astro.config.mjs
+// moves it to <folder>/index.html once the build is done.
+import RecordPage from "../../components/RecordPage.astro";
+import { INDEX_SUFFIX, isIndexRoute, pages } from "../../data/records";
+import type { PageRecord } from "../../data/records";
+
+export function getStaticPaths() {
+  return pages()
+    .filter(({ record }) => isIndexRoute(record.route))
+    .map(({ record, content }) => ({
+      params: { dir: record.route.slice(0, -INDEX_SUFFIX.length) },
+      props: { record, content },
+    }));
+}
+
+interface Props {
+  record: PageRecord;
+  content: string;
+}
+
+const { record, content } = Astro.props;
+---
+
+<RecordPage record={record} content={content} />

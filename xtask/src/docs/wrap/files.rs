@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Finding and reading the text files the wrapper works on.
+//! Finding and reading the text files the record writer works on.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn collect(folder: &Path, wanted: &Wanted, files: &mut Vec<PathBuf>) -> Result<(
 }
 
 /// The text of the file at `path`, its line ends (`\r\n` or a lone `\r`) all made `\n`, so the
-/// wrapped pages are the same bytes whichever system built them.
+/// records are the same bytes whichever system built them.
 pub(super) fn read_text(path: &Path) -> Result<String, XtaskError> {
     let text = fs::read_to_string(path).map_err(XtaskError::file("read", path))?;
     Ok(if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text })

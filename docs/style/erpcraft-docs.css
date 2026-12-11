@@ -1,0 +1,168 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * ERPCraft's docs site: the page around the content. The shell (the top bar, the settings panel,
+ * the themes, fonts, corners, backgrounds and the scrolling page) is the Lipian Labs website's,
+ * imported from it by docs/site/; this file and the ones it imports only lay out a docs page
+ * inside that shell and style the content, in the website's custom properties: --bg and --fg
+ * (the theme's ground and ink), --accent and --on-accent, --line and --faint (mixed from the
+ * pair), --display and --text (the font set), --side (the margin that centres the Width
+ * setting's column), and --cut-card, --cut-small and --cut-tiny (the Corners setting).
+ *
+ * A docs page is the website's .page (the region under the top bar that scrolls) holding .docs,
+ * a grid of the contents menu (.contents, a <details>) and the article (.docs-article), then the
+ * run facts band (.facts) on the landing page and the reports, then the website's footer.
+ */
+@import "./erpcraft-content.css";
+@import "./erpcraft-code.css";
+@import "./erpcraft-blueprint.css";
+@import "./erpcraft-report.css";
+
+/* The article's widest line: a reading measure, none with Width "Full" or on the graph page. */
+:root {
+  --measure: 52rem;
+}
+
+[data-width="full"] {
+  --measure: none;
+}
+
+/* A short page still fills the window: the article takes the room that is left, so the footer
+   sits at the bottom, not under the last line. */
+.page:has(> .docs) {
+  display: flex;
+  flex-direction: column;
+}
+
+.page > .docs {
+  flex: 1 0 auto;
+}
+
+.docs {
+  display: grid;
+  gap: 1.5rem clamp(1.5rem, 3vw, 3rem);
+  align-items: start;
+  padding: clamp(1.25rem, 3vw, 2.5rem) var(--side) clamp(2.5rem, 6vw, 4rem);
+}
+
+.docs--wide {
+  --measure: none;
+}
+
+/* On a wide window the contents stay beside the article while it scrolls. */
+@media (min-width: 64rem) {
+  .docs:has(> .contents) {
+    grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
+  }
+
+  .contents {
+    position: sticky;
+    top: 1.5rem;
+    max-height: calc(100dvh - 9rem);
+    overflow-y: auto;
+  }
+}
+
+/* ---- The contents menu: open beside the article on a wide window, folded above it on a narrow
+   one (docs/site/src/scripts/article.ts folds it; without scripts it stays open). ---------- */
+
+.contents {
+  font-size: 0.9rem;
+}
+
+.contents > summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  list-style: none;
+}
+
+.contents > summary::-webkit-details-marker {
+  display: none;
+}
+
+.contents > summary::after {
+  content: "+";
+}
+
+.contents[open] > summary::after {
+  content: "\2212";
+}
+
+.contents ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contents nav > ul {
+  padding-top: 0.5rem;
+}
+
+.contents li ul {
+  margin: 0.15rem 0 0.35rem 0.4rem;
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--line);
+}
+
+.contents a {
+  display: block;
+  padding: 0.2rem 0.4rem;
+  text-decoration: none;
+}
+
+.contents a:hover {
+  text-decoration: underline;
+}
+
+/* The page being read, and the section of it being read (article.ts marks it as it scrolls). */
+.contents a[aria-current="page"],
+.contents a.is-reading {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.contents__number {
+  margin-right: 0.35rem;
+  font-family: var(--code);
+  font-size: 0.85em;
+}
+
+/* ---- The run facts band: the website's tags, read from reports/results.json ---------------- */
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  padding: 1.25rem var(--side);
+  border-top: 1px solid var(--line);
+}
+
+.facts__title {
+  text-decoration: none;
+}
+
+.facts__title:hover {
+  text-decoration: underline;
+}
+
+/* ---- The landing page ----------------------------------------------------------------------- */
+
+.page-list li {
+  margin: 0.4rem 0;
+}
+
+@media print {
+  .contents,
+  .facts {
+    display: none;
+  }
+
+  .docs {
+    display: block;
+    padding: 0;
+  }
+}

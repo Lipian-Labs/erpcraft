@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::options::{HELP, Options};
-use super::{assemble, build, serve};
+use super::{assemble, build, serve, site_build};
 use crate::error::XtaskError;
 use crate::output::say;
 
@@ -21,6 +21,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), XtaskError> {
         return say(HELP);
     }
     let root = repository();
+    site_build::check_tools()?;
     if options.build {
         if let Some(host) = build::check_tools(options.blueprint)? {
             build::blueprint(&root, &host)?;

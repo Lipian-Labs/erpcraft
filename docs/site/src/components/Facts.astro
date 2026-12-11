@@ -1,0 +1,19 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// The run facts band on the landing page and the reports: the last proof run's facts, each read
+// from reports/results.json by xtask, so nothing in it is typed by hand.
+import { withBase } from "lipian-labs-website/src/data/base.ts";
+
+interface Props {
+  facts: string[];
+}
+
+const { facts } = Astro.props;
+---
+
+<section class="facts" aria-label="Last proof run">
+  <a class="facts__title caption" href={withBase("report/run-report.html")}>Last proof run</a>
+  <ul class="tags">
+    {facts.map((fact) => <li>{fact}</li>)}
+  </ul>
+</section>

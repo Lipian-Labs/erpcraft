@@ -1,0 +1,26 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// One blueprint page or report: the content and record cargo xtask docs wrote into
+// generated/pages/ (data/records.ts), inside the docs layout. Both page routes render through it.
+import Docs from "../layouts/Docs.astro";
+import type { PageRecord } from "../data/records";
+
+interface Props {
+  record: PageRecord;
+  content: string;
+}
+
+const { record, content } = Astro.props;
+---
+
+<Docs
+  title={record.title}
+  nav={record.nav}
+  kind={record.kind}
+  contents={record.contents}
+  head={record.head}
+  wide={record.wide}
+  facts={record.facts}
+>
+  <Fragment set:html={content} />
+</Docs>

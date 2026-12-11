@@ -10,11 +10,13 @@ pub(crate) const HELP: &str = "\
 usage: cargo xtask docs [--reports-only] [--assemble-only] [--serve] [--port N]
 
 Builds the docs site in site/: the blueprint (docs/blueprint/build.sh), the Quarto reports
-(quarto render reports), then the pages with ERPCraft's header, contents menu and styles.
+(quarto render reports), then the pages in the Lipian Labs website's shell (the Astro project
+in docs/site, built with npm: it needs Node.js 22.23.4 or later).
 
   --reports-only    leave the blueprint out: for a machine without TeX and leanblueprint
-  --assemble-only   build nothing; put the site together from what was built before
-  --serve           then serve site/ at http://127.0.0.1:8000/ until Ctrl-C
+  --assemble-only   run neither the blueprint build nor Quarto; build the pages from what
+                    they made before
+  --serve           then serve site/ at http://127.0.0.1:8000/erpcraft/ until Ctrl-C
   --port N          the port to serve on (default 8000)
 
 Set QUARTO_PYTHON to choose the Python 3 Quarto runs the reports with (it needs nbclient,

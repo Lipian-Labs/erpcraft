@@ -1,0 +1,26 @@
+{
+  "name": "erpcraft-docs-site",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "The ERPCraft docs site: the blueprint and the proof reports in the Lipian Labs website's shell. Built by cargo xtask docs.",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "build": "astro build",
+    "check": "astro check",
+    "dev": "astro dev"
+  },
+  "dependencies": {
+    "astro": "7.5.0",
+    "lipian-labs-website": "https://codeload.github.com/lipian-labs/lipian-labs.github.io/tar.gz/260ad10c9cbdf89ccccf14125d6f0968647d7e9d",
+    "motion": "15.0.2"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@types/node": "22.20.8",
+    "typescript": "6.0.3"
+  }
+}

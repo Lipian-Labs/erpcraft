@@ -18,5 +18,15 @@ Frappe files it came from, and states that the ERPCraft contributors modified it
 License permits using that code in ERPCraft under the AGPL-3.0, provided its copyright and
 permission notice are kept.
 
+The docs site (docs/site/) is built in the page shell of the Lipian Labs website
+(https://github.com/lipian-labs/lipian-labs.github.io): its layout, top bar, settings panel,
+settings script, stylesheets, fonts and effect scripts, Copyright (c) 2026 Lipian Labs, licensed
+under the MIT License; see LICENSES/MIT.txt. The shell is an npm dependency pinned to a commit
+(docs/site/package.json), not copied into this repository; the built site bundles it, and its
+licence page (licences.txt) carries the shell's licence and those of the fonts and libraries it
+bundles. Files in docs/style/ that adapt the website's code say so in their header and keep its
+copyright line. The code fonts in docs/style/fonts/ are each under the SIL Open Font License
+1.1, with the licence and its copyright holders beside the font files.
+
 ERPNext is a trademark of Frappe Technologies Pvt. Ltd. ERPCraft is not affiliated with or
 endorsed by Frappe Technologies.

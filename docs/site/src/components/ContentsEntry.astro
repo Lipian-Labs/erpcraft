@@ -1,0 +1,27 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// One entry of the contents menu, with the entries under it.
+import type { Entry } from "../data/records";
+
+interface Props {
+  entry: Entry;
+}
+
+const { entry } = Astro.props;
+---
+
+<li>
+  <a href={entry.href} aria-current={entry.current ? "page" : undefined}>
+    {entry.number && <span class="contents__number">{entry.number}</span>}
+    {entry.label}
+  </a>
+  {
+    entry.children.length > 0 && (
+      <ul>
+        {entry.children.map((child) => (
+          <Astro.self entry={child} />
+        ))}
+      </ul>
+    )
+  }
+</li>

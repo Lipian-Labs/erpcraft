@@ -40,7 +40,7 @@ Non-test code never panics: `unwrap`, `expect`, `panic!`, indexing and unchecked
 
 ## Reading the docs site
 
-`cargo xtask docs --serve` builds the blueprint and the proof reports and serves them at http://127.0.0.1:8000/ with ERPCraft's header and themes; `--reports-only` leaves the blueprint out on a machine without TeX and leanblueprint (`docs/site/README.md`).
+`cargo xtask docs --serve` builds the blueprint and the proof reports and serves them at http://127.0.0.1:8000/erpcraft/ in the Lipian Labs website's shell (it needs Node.js 22.23.4 or later for the Astro build); `--reports-only` leaves the blueprint out on a machine without TeX and leanblueprint (`docs/site/README.md`).
 
 ## Branches
 

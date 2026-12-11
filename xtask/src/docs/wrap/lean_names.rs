@@ -44,7 +44,7 @@ pub(super) type LeanSources = BTreeMap<String, String>;
 pub(super) fn lean_sources(repo: &Path) -> Result<LeanSources, XtaskError> {
     let mut sources = LeanSources::new();
     // Lake's cache is never opened: its files are not ours, and a stale link in it must not
-    // stop the pages from being wrapped.
+    // stop the records from being written.
     for path in files_under_except(&repo.join(SPEC_FOLDER), ".lean", Some(LAKE_FOLDER))? {
         let file = slashed(&path, repo);
         for (name, url) in declarations(&read_text(&path)?, &file) {

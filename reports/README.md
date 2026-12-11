@@ -18,4 +18,4 @@ The rendered `_output/run-report.html` has Bootstrap's look only: `cargo xtask d
 | `kani-money-proofs.qmd` | A study, not a run: why the first Kani proofs of money as text (#59) were slow, each attempt with its time, and what they cost now |
 | `kani-money-proofs.json` | That study's measurements, recorded by hand from the Kani logs of the runs it names; its charts are drawn from this file |
 | `_quarto.yml` | The Quarto project: HTML, written to `_output/` (never committed); no contents list or page grid of its own |
-| `erpcraft.scss` | Gives Bootstrap the Light theme's colours and fonts |
+| `erpcraft.scss` | Gives Bootstrap the Paper theme's colours, square corners and the reading fonts |

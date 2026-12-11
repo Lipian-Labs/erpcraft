@@ -1,0 +1,74 @@
+---
+// SPDX-License-Identifier: AGPL-3.0-only
+// The landing page: every page of the site with one line each, and the last proof run's facts.
+// A site put together without the blueprint (cargo xtask docs --reports-only) says so instead of
+// listing the blueprint's pages.
+import { withBase } from "lipian-labs-website/src/data/base.ts";
+import Docs from "../layouts/Docs.astro";
+import { siteFacts } from "../data/records";
+import type { Entry } from "../data/records";
+
+const { blueprint } = siteFacts();
+const section = (href: string, label: string): Entry => ({ href, number: null, label, current: false, children: [] });
+const entries = [...(blueprint ? [section("#blueprint", "Blueprint")] : []), section("#proof-run", "Proof run")];
+---
+
+<Docs title="ERPCraft: the books, proven" nav="home" kind="site" contents={{ title: "On this page", entries }} facts>
+  <h1>The books, proven</h1>
+  <p>
+    What ERPCraft proves about its books and what the last proof run showed. The proofs cover the posting rules of the
+    kernel crate <code>erpcraft-ledger-kernel</code> and the Lean model of them; they say nothing about the user
+    interface, tax rates or what a user types.
+  </p>
+  {
+    blueprint ? (
+      <>
+        <h2 id="blueprint">Blueprint</h2>
+        <ul class="page-list">
+          <li>
+            <a href={withBase("blueprint/index.html")}>Overview</a>: the blueprint's title page and chapters.
+          </li>
+          <li>
+            <a href={withBase("blueprint/sect0001.html")}>What is proven, and where</a>: the two proof layers and what
+            they do not cover.
+          </li>
+          <li>
+            <a href={withBase("blueprint/sect0002.html")}>Journal balance</a>: a journal is posted exactly when its
+            debits equal its credits in every currency.
+          </li>
+          <li>
+            <a href={withBase("blueprint/sect0003.html")}>Allocation</a>: cumulative rounding, whose parts add up to the
+            total and stay within one unit of their exact shares.
+          </li>
+          <li>
+            <a href={withBase("blueprint/dep_graph_document.html")}>Dependency graph</a>: which definitions and theorems
+            rest on which, coloured by what Lean has checked.
+          </li>
+          <li>
+            <a href={withBase("blueprint/print.pdf")}>Print version (PDF)</a>: the same content for printing.
+          </li>
+        </ul>
+      </>
+    ) : (
+      <p>
+        The blueprint is not in this copy of the site: it was put together with
+        <code>cargo xtask docs --reports-only</code>.
+      </p>
+    )
+  }
+  <h2 id="proof-run">Proof run</h2>
+  <ul class="page-list">
+    <li>
+      <a href={withBase("report/run-report.html")}>Proof run report</a>: the Lean, Verus, unit test, Kani and proptest
+      results of one run, theorem by theorem.
+    </li>
+    <li>
+      <a href={withBase("report/kani-money-proofs.html")}>Making the Kani money proofs fast</a>: why the first proofs of
+      money as text took most of an hour, what was changed, and what each change bought.
+    </li>
+  </ul>
+  <p>
+    The Settings button in the top bar sets the colours, layout, width, background, corners and code font. The choices
+    this site shares with the Lipian Labs website carry over between the two.
+  </p>
+</Docs>
