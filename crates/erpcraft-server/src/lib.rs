@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! ERPCraft's HTTP API (#13): every record type's routes from `erpcraft-meta`, sign-in, request
+//! ids, idempotent writes, rate limits, health and readiness, over Axum.
+//!
+//! - [`app`] builds the router from an [`AppState`]: the routes come from
+//!   `erpcraft_meta::routes(platform_schema)`, one generic handler per operation, with no code
+//!   for any one record type.
+//! - Every response body is an `erpcraft_api::Envelope`, errors included, with the request id in
+//!   `meta.request_id` and in the `x-request-id` header.
+//! - The server keeps no state between requests (`docs/plan.md`, "Deployment and high
+//!   availability"): sessions, idempotency keys and rate-limit counters are rows in Postgres, so
+//!   any server can answer any request, and a write whose commit was lost is safe to retry with
+//!   its idempotency key.
+//! - The binary (`main.rs`) reads its [`Settings`] from the environment, builds the pool and
+//!   serves; it never runs migrations.
+
+mod app;
+mod auth;
+mod config;
+mod db;
+mod edge;
+mod health;
+mod idempotency;
+mod rate_limit;
+mod records;
+mod respond;
+
+pub use app::{AppState, StartError, app};
+pub use auth::TENANT_HEADER;
+pub use config::{
+    Config, DEFAULT_LISTEN, PoolSettings, RateLimits, RetryPolicy, Settings, SettingsError,
+};
+pub use db::connect_lazy;
+pub use idempotency::REPLAYED_HEADER;

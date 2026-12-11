@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Names at the edge, ids inside: every link in a checked body, the record's own and its child
+//! rows', carries the target's name and is stored as its id. Each name is looked up once per
+//! request, within the caller's tenant; a name the tenant has no record of is refused, naming
+//! the field (`table[index].field` in a row).
+
+use std::collections::HashMap;
+
+use erpcraft_api::ErrorDetail;
+use erpcraft_core::permissions::RecordFacts;
+use erpcraft_meta::SqlIdent;
+use sqlx::{AssertSqlSafe, PgConnection, Row};
+
+use crate::body::{Checked, CheckedBody, detail};
+use crate::error::RecordError;
+use crate::shape::{ChildTable, Column, ColumnKind, Shape};
+use crate::sql::{SqlValue, select_id_by_name};
+
+/// A checked body ready to bind: links turned into ids.
+#[derive(Debug, Clone)]
+pub(crate) struct Resolved {
+    /// One value per column of the shape.
+    pub(crate) columns: Vec<SqlValue>,
+    /// Per table field of the shape, its rows, one value per child column.
+    pub(crate) children: Vec<Vec<Vec<SqlValue>>>,
+    /// The record's own link fields and their target ids, for the permission check.
+    links: Vec<(String, Option<i64>)>,
+}
+
+impl Resolved {
+    /// `base` with the record's link values, as the permission decision reads a record.
+    pub(crate) fn facts(&self, base: RecordFacts) -> RecordFacts {
+        self.links.iter().fold(base, |facts, (field, id)| facts.link(field, *id))
+    }
+}
+
+/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`.
+///
+/// # Errors
+/// [`RecordError::Invalid`] naming every link whose name the tenant has no record of;
+/// [`RecordError::Database`].
+pub(crate) async fn resolve(
+    conn: &mut PgConnection,
+    shape: &Shape<'_>,
+    (tenant, checked): (i64, &CheckedBody),
+) -> Result<Resolved, RecordError> {
+    let mut resolver = Resolver { conn, tenant, cache: HashMap::new(), details: Vec::new() };
+    let (columns, links) = resolver.columns(&shape.columns, &checked.columns).await?;
+    let mut children = Vec::new();
+    for (child, rows) in shape.children.iter().zip(&checked.children) {
+        children.push(resolver.rows(child, rows).await?);
+    }
+    if resolver.details.is_empty() {
+        Ok(Resolved { columns, children, links })
+    } else {
+        Err(RecordError::Invalid(resolver.details))
+    }
+}
+
+/// Looks names up on one connection, each target and name once.
+struct Resolver<'c> {
+    conn: &'c mut PgConnection,
+    tenant: i64,
+    cache: HashMap<(String, String), Option<i64>>,
+    details: Vec<ErrorDetail>,
+}
+
+/// The record's values ready to bind, and its link fields with their ids.
+type ResolvedColumns = (Vec<SqlValue>, Vec<(String, Option<i64>)>);
+
+impl Resolver<'_> {
+    /// The record's own values, with its links' ids also listed by field.
+    async fn columns(
+        &mut self,
+        columns: &[Column<'_>],
+        values: &[Checked],
+    ) -> Result<ResolvedColumns, RecordError> {
+        let mut resolved = Vec::new();
+        let mut links = Vec::new();
+        for (column, value) in columns.iter().zip(values) {
+            let bound = self.value(column, value, &column.field.name).await?;
+            if let (ColumnKind::Link(_), SqlValue::Int(id)) = (&column.kind, &bound) {
+                links.push((column.field.name.clone(), *id));
+            }
+            resolved.push(bound);
+        }
+        Ok((resolved, links))
+    }
+
+    /// The rows of table field `child`, ready to bind.
+    async fn rows(
+        &mut self,
+        child: &ChildTable<'_>,
+        rows: &[Vec<Checked>],
+    ) -> Result<Vec<Vec<SqlValue>>, RecordError> {
+        let mut resolved = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let mut values = Vec::new();
+            for (column, value) in child.columns.iter().zip(row) {
+                let path = format!("{}[{index}].{}", child.field.name, column.field.name);
+                values.push(self.value(column, value, &path).await?);
+            }
+            resolved.push(values);
+        }
+        Ok(resolved)
+    }
+
+    /// The value to bind for `value` of `column`; a link's name is looked up, and a name not
+    /// found is noted against `path`.
+    async fn value(
+        &mut self,
+        column: &Column<'_>,
+        value: &Checked,
+        path: &str,
+    ) -> Result<SqlValue, RecordError> {
+        let ColumnKind::Link(target) = &column.kind else {
+            return Ok(SqlValue::of(value, None));
+        };
+        let Some(name) = value.link_name() else {
+            return Ok(SqlValue::Int(None));
+        };
+        let id = self.lookup(target, name).await?;
+        if id.is_none() {
+            let issue = format!("names no `{}` record", target.as_str());
+            self.details.push(detail(path, &issue));
+        }
+        Ok(SqlValue::Int(id))
+    }
+
+    /// The id of the record of `target` named `name` in the tenant, if there is one.
+    async fn lookup(&mut self, target: &SqlIdent, name: &str) -> Result<Option<i64>, RecordError> {
+        let key = (target.as_str().to_owned(), name.to_owned());
+        if let Some(found) = self.cache.get(&key) {
+            return Ok(*found);
+        }
+        let row = sqlx::query(AssertSqlSafe(select_id_by_name(target)))
+            .bind(self.tenant)
+            .bind(name.to_owned())
+            .fetch_optional(&mut *self.conn)
+            .await?;
+        let found = row.map(|row| row.try_get::<i64, _>(0_usize)).transpose()?;
+        self.cache.insert(key, found);
+        Ok(found)
+    }
+}

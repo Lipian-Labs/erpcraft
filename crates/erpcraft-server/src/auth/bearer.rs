@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Who a request speaks for: `Authorization: Bearer <token>` and the tenant header, verified by
+//! erpcraft-auth. The token's prefix says whether it is an access token or an API key
+//! (`TokenKind::of`); the service checks it within the tenant and returns the `Principal`. Every
+//! refusal (no header, no tenant, an unknown tenant, a refresh token, an expired, revoked or
+//! unknown token) reads the same to the client.
+
+use axum::http::{HeaderMap, header};
+use erpcraft_auth::token::TokenKind;
+use erpcraft_auth::{AuthError, Principal};
+
+use super::tenant::tenant_from_headers;
+use crate::app::AppState;
+use crate::respond::ServerError;
+
+/// The authorization scheme of tokens and API keys.
+const BEARER: &str = "bearer";
+
+/// The bearer token in `headers`, if there is one.
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case(BEARER) && !token.is_empty()).then_some(token)
+}
+
+/// The principal `headers` authenticate.
+///
+/// # Errors
+/// [`ServerError::Unauthenticated`] or [`ServerError::Auth`] for refused credentials, or a
+/// database error.
+pub(crate) async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Principal, ServerError> {
+    let token = bearer_token(headers).ok_or(ServerError::Unauthenticated)?;
+    let kind = TokenKind::of(token);
+    if !matches!(kind, Some(TokenKind::Access | TokenKind::ApiKey)) {
+        return Err(ServerError::Unauthenticated);
+    }
+    let tenant = tenant_from_headers(state.pool(), headers).await?;
+    let verified = match kind {
+        Some(TokenKind::ApiKey) => state.auth().authenticate_api_key(tenant, token).await,
+        _ => state.auth().authenticate(tenant, token).await,
+    };
+    verified.map_err(ServerError::Auth)
+}
+
+/// `true` for the errors that mean "no valid credentials", which count against the client
+/// address's rate limit; a database failure does not.
+pub(crate) fn is_refused_credential(error: &ServerError) -> bool {
+    matches!(error, ServerError::Unauthenticated | ServerError::Auth(AuthError::TokenRefused(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    fn with_authorization(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn the_bearer_scheme_is_read_in_any_case() {
+        assert_eq!(bearer_token(&with_authorization("Bearer kat_x")), Some("kat_x"));
+        assert_eq!(bearer_token(&with_authorization("bearer  kak_y ")), Some("kak_y"));
+    }
+
+    #[test]
+    fn other_schemes_and_empty_tokens_are_none() {
+        assert_eq!(bearer_token(&with_authorization("Basic dXNlcjpwYXNz")), None);
+        assert_eq!(bearer_token(&with_authorization("Bearer ")), None);
+        assert_eq!(bearer_token(&with_authorization("Bearer")), None);
+        assert_eq!(bearer_token(&HeaderMap::new()), None);
+    }
+}

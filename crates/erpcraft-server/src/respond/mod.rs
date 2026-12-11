@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! One response shape: [`ServerError`] for every failure, `map::api_error` as the one place it
+//! becomes what the client sees, and the builders that write every body as an envelope.
+
+mod error;
+mod map;
+mod reply;
+
+pub(crate) use error::ServerError;
+pub(crate) use reply::{Enveloped, empty_response, envelope_response, error_response, ok_response};

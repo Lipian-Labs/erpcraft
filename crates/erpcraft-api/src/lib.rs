@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The shapes ERPCraft's HTTP API puts on the wire, shared by `erpcraft-server` and
+//! `erpcraft-client` so the two cannot drift.
+//!
+//! Every response, success or failure, is one [`Envelope`]: `data`, `error` and `meta`, each
+//! always present (`null` when absent). This crate is data only: no I/O, no HTTP library, and it
+//! builds for native targets and `wasm32`.
+
+mod envelope;
+mod error;
+mod list;
+mod session;
+
+pub use envelope::{Envelope, Meta};
+pub use error::{ApiError, ErrorCode, ErrorDetail};
+pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
+pub use session::{RefreshRequest, SessionResponse, SignInRequest};
+
+/// A record as it travels: a JSON object keyed by field name. Link fields carry the target's
+/// name, money is a decimal string, and table fields are arrays of row objects.
+pub type Record = serde_json::Map<String, serde_json::Value>;
+
+/// The header every write (`POST`, `PUT`, `PATCH`, `DELETE`) must carry: a key the client makes
+/// once per intended change and repeats on every retry of it, so a retry cannot apply twice.
+pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+
+/// The header that carries the request's id: sent back on every response, and taken from the
+/// request when the client sets it.
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// The header that names the caller's tenant, by its name, on every request that carries a token
+/// (bearer requests, refresh and sign-out): a token is only ever looked up within its tenant.
+/// Sign-in names the tenant in its body instead.
+pub const TENANT_HEADER: &str = "x-tenant";
+
+/// The longest idempotency key and request id accepted, in bytes; both are visible ASCII.
+pub const MAX_KEY_LENGTH: usize = 128;

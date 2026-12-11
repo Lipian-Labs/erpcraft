@@ -300,6 +300,16 @@ pub enum MetaError {
     #[error("record type `{0}` is not in the schema")]
     UnknownRecordType(String),
 
+    /// A column or child table was asked for a field the record type does not have (or a field
+    /// of the wrong kind: a table field has no column, any other field no child table).
+    #[error("record type `{record_type}` has no such field `{field}`")]
+    UnknownField {
+        /// The record type.
+        record_type: String,
+        /// The field asked for.
+        field: String,
+    },
+
     // Refusals of the migration between two schemas (`alter_tables`).
     /// A field becomes `NOT NULL` on a table that may hold rows, and no value was given for them.
     #[error(
