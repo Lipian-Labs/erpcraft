@@ -1,15 +1,22 @@
 # Brand
 
-The banner at the top of the repository's README: ERPCRAFT in pixel blocks on a 5 by 7 grid, with BY LIPIAN LABS under it.
+The banner at the top of the repository's README: ERPCRAFT with BY LIPIAN LABS under it, in two designs. The README shows the Bruno Ace one; the pixel-block one is kept beside it.
 
 | File | What it holds |
 |---|---|
-| `make-banner.py` | Draws both banners; standard library only. Run `python docs/brand/make-banner.py` after changing it |
-| `erpcraft-banner-dark.svg` | Ink background, lime blocks: shown to a reader on GitHub's dark theme |
-| `erpcraft-banner-light.svg` | Lime background, dark green blocks: shown on the light theme |
+| `make-banner.py` | Draws all four banners; standard library only. Run `python docs/brand/make-banner.py` after changing it |
+| `bruno-ace-outlines.json` | The outlines and widths of the letters the banner uses, taken from the Bruno Ace typeface |
+| `erpcraft-banner-ace-dark.svg`, `erpcraft-banner-ace-light.svg` | The Bruno Ace lettering as outlines: lime on ink for GitHub's dark theme, dark green on lime for the light theme |
+| `erpcraft-banner-blocks-dark.svg`, `erpcraft-banner-blocks-light.svg` | The same words in pixel blocks on a 5 by 7 grid, in the same two colour pairs |
 
 ## How it works
 
-GitHub removes scripts and styles from a README, so the movement is inside the image: each block is a rectangle with a CSS animation in the SVG's own `<style>`. The blocks drop into place once, left to right and bottom row first, then the second line fades in and everything holds still. A reader who asked for reduced motion gets the finished picture with no movement. The README picks the dark or light file with a `<picture>` tag.
+GitHub removes scripts and styles from a README, so the movement is inside the image: every letter or block is a shape with a CSS animation in the SVG's own `<style>`. In the Bruno Ace banner the letters rise into place one by one, a rule draws under them and the second line fades in. In the block banner the blocks drop into place, left to right and bottom row first. Each plays once and then holds still. A reader who asked for reduced motion gets the finished picture with no movement. The README picks the dark or light file with a `<picture>` tag.
+
+The banners hold shapes only, no font file. The script spaces the letters by their widths in the data file, and tightens the open C by hand.
 
 The generated files are committed, because GitHub can only show a file that is in the repository. Change the script, not the SVGs.
+
+## Credit
+
+Bruno Ace: Copyright 2023 The Bruno Ace Project Authors (https://github.com/googlefonts/Bruno-ace), licensed under the SIL Open Font License, Version 1.1. `bruno-ace-outlines.json` holds outlines of thirteen of its letters.

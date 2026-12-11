@@ -1,7 +1,7 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/erpcraft-banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/erpcraft-banner-light.svg">
-  <img src="docs/brand/erpcraft-banner-dark.svg" alt="ERPCraft, by Lipian Labs" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/erpcraft-banner-ace-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/erpcraft-banner-ace-light.svg">
+  <img src="docs/brand/erpcraft-banner-ace-dark.svg" alt="ERPCraft, by Lipian Labs" width="100%">
 </picture>
 
 # ERPCraft
