@@ -64,7 +64,7 @@ async fn check(state: &AppState) -> Result<(), ServerError> {
     let applied: i64 = sqlx::query_scalar(APPLIED_VERSION)
         .fetch_one(state.pool())
         .await
-        .map_err(ServerError::Database)?;
+        .map_err(ServerError::ReadinessFailed)?;
     if applied < embedded_version() {
         return Err(ServerError::NotReady("the database lacks migrations this binary embeds"));
     }

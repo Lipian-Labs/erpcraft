@@ -60,6 +60,9 @@ pub(crate) enum ServerError {
     /// The database is reachable but not ready for this binary.
     #[error("not ready: {0}")]
     NotReady(&'static str),
+    /// The readiness check's query failed, whatever the reason: not ready.
+    #[error("the readiness check failed")]
+    ReadinessFailed(#[source] sqlx::Error),
     /// Something that should not happen; the text says what, for the log.
     #[error("internal error: {0}")]
     Internal(&'static str),

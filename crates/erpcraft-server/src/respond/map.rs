@@ -64,7 +64,9 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
             "The server is busy with changes to the same records. Try again with the same \
              idempotency key.",
         ),
-        ServerError::NotReady(_) => ApiError::new(ErrorCode::Unavailable, UNAVAILABLE_MESSAGE),
+        ServerError::NotReady(_) | ServerError::ReadinessFailed(_) => {
+            ApiError::new(ErrorCode::Unavailable, UNAVAILABLE_MESSAGE)
+        }
         ServerError::Internal(_) => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
     }
 }
