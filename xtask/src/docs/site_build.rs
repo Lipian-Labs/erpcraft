@@ -40,11 +40,18 @@ fn needs_install(project: &Path) -> bool {
     }
 }
 
+/// Fails when Node.js or npm is missing, so the task stops before the long builds.
+pub(crate) fn check_tools() -> Result<(), XtaskError> {
+    if is_installed("node", "--version") && is_installed(npm(), "--version") {
+        Ok(())
+    } else {
+        Err(XtaskError::MissingTool { tool: "node", hint: NODE_HINT })
+    }
+}
+
 /// Builds the project in `project` and returns the folder it built.
 pub(crate) fn build(project: &Path) -> Result<PathBuf, XtaskError> {
-    if !is_installed("node", "--version") || !is_installed(npm(), "--version") {
-        return Err(XtaskError::MissingTool { tool: "node", hint: NODE_HINT });
-    }
+    check_tools()?;
     let lock = project.join(LOCK_FILE);
     if !lock.is_file() {
         return Err(XtaskError::Missing { path: lock, hint: LOCK_HINT });
