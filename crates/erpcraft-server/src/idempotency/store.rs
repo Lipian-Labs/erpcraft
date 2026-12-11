@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Idempotency keys in Postgres (`api_idempotency_keys`), claimed and answered inside the
+//! write's own transaction:
+//!
+//! 1. [`claim`] inserts the key's row. A second request with the same key waits on the first's
+//!    row (the unique index) until it commits or rolls back. If it committed, the second's
+//!    `SERIALIZABLE` insert fails with a serialization failure, and the retry from the start sees
+//!    the committed row and replays it; if it rolled back, the second proceeds as the first.
+//! 2. The store does the write.
+//! 3. [`save`] puts the response on the row, and the transaction commits the write, the key and
+//!    the response together.
+//!
+//! So a key never stands claimed without a response: if anything fails, the whole transaction
+//! rolls back, the key with it, and nothing was applied. A failed request's response is
+//! therefore not stored; its retry runs again, which is safe because the failure changed nothing.
+//! A key whose row has expired is claimed again as new.
+
+use std::time::Duration;
+
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use erpcraft_auth::Principal;
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use super::key::{IdempotencyKey, REQUEST_HASH_BYTES};
+use crate::edge::RequestId;
+use crate::respond::{ServerError, empty_response, ok_response};
+
+/// The header a replayed response carries, set to `true`.
+pub const REPLAYED_HEADER: &str = "idempotency-replayed";
+
+/// Inserts the key, or takes it over when its row has expired. Returns a row only then.
+const CLAIM: &str = "INSERT INTO api_idempotency_keys \
+         (tenant_id, user_id, idempotency_key, request_hash, created_at, expires_at) \
+     VALUES ($1, $2, $3, $4, now(), now() + $5::bigint * interval '1 second') \
+     ON CONFLICT (tenant_id, user_id, idempotency_key) DO UPDATE \
+        SET request_hash = EXCLUDED.request_hash, \
+            created_at = EXCLUDED.created_at, \
+            expires_at = EXCLUDED.expires_at, \
+            response_status = NULL, \
+            response_body = NULL, \
+            response_location = NULL \
+      WHERE api_idempotency_keys.expires_at <= now() \
+     RETURNING 1";
+
+/// The live row of a key someone else claimed first.
+const FIND: &str = "SELECT request_hash, response_status, response_body, response_location \
+       FROM api_idempotency_keys \
+      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
+
+/// Puts the response on the claimed row.
+const SAVE: &str = "UPDATE api_idempotency_keys \
+        SET response_status = $4, response_body = $5, response_location = $6 \
+      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
+
+/// A write's successful response, as answered and as stored for replay.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reply {
+    /// The success status.
+    pub(crate) status: StatusCode,
+    /// The envelope's `data`; `None` for `204 No Content`.
+    pub(crate) data: Option<Value>,
+    /// The `Location` header of a create.
+    pub(crate) location: Option<String>,
+}
+
+impl Reply {
+    /// The response, with `request_id` in its envelope, marked if it is a replay.
+    pub(crate) fn respond(self, request_id: &RequestId, replayed: bool) -> Response {
+        let mut response = match self.data {
+            Some(data) => ok_response(self.status, data, request_id),
+            None => empty_response(self.status),
+        };
+        let headers = response.headers_mut();
+        let location = self.location.and_then(|location| HeaderValue::try_from(location).ok());
+        if let Some(value) = location {
+            headers.insert(header::LOCATION, value);
+        }
+        if replayed {
+            headers.insert(REPLAYED_HEADER, HeaderValue::from_static("true"));
+        }
+        response
+    }
+}
+
+/// One request's claim on its key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Claim<'a> {
+    /// The keys of one user of one tenant are their own.
+    pub(crate) principal: Principal,
+    /// The key.
+    pub(crate) key: &'a IdempotencyKey,
+    /// What the request is.
+    pub(crate) hash: [u8; REQUEST_HASH_BYTES],
+}
+
+/// What claiming a key found.
+#[derive(Debug)]
+pub(crate) enum Claimed {
+    /// The key is this request's now: do the write.
+    Fresh,
+    /// The same request was answered before: send this again.
+    Replay(Reply),
+    /// The key was used for a different request.
+    Reused,
+}
+
+/// Claims `claim`'s key for `lifetime`, on the write's transaction.
+///
+/// # Errors
+/// [`ServerError::Database`] (a serialization failure among them, which the caller retries),
+/// or [`ServerError::Internal`] for a stored row that can't be read back.
+pub(crate) async fn claim(
+    conn: &mut PgConnection,
+    claim: &Claim<'_>,
+    lifetime: Duration,
+) -> Result<Claimed, ServerError> {
+    let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
+    let inserted: Option<i32> = sqlx::query_scalar(CLAIM)
+        .bind(claim.principal.tenant_id.0)
+        .bind(claim.principal.user_id.0)
+        .bind(claim.key.as_str())
+        .bind(claim.hash)
+        .bind(lifetime_secs)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(ServerError::Database)?;
+    if inserted.is_some() {
+        return Ok(Claimed::Fresh);
+    }
+    let row: Option<StoredRow> = sqlx::query_as(FIND)
+        .bind(claim.principal.tenant_id.0)
+        .bind(claim.principal.user_id.0)
+        .bind(claim.key.as_str())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(ServerError::Database)?;
+    let (hash, status, body, location) =
+        row.ok_or(ServerError::Internal("a conflicting idempotency key has no row"))?;
+    if hash.as_slice() != claim.hash.as_slice() {
+        return Ok(Claimed::Reused);
+    }
+    Ok(Claimed::Replay(stored_reply(status, body, location)?))
+}
+
+/// Stores `reply` on `claim`'s row, on the write's transaction.
+///
+/// # Errors
+/// [`ServerError::Database`], or [`ServerError::Internal`] if the reply can't be written.
+pub(crate) async fn save(
+    conn: &mut PgConnection,
+    claim: &Claim<'_>,
+    reply: &Reply,
+) -> Result<(), ServerError> {
+    let status = i16::try_from(reply.status.as_u16())
+        .map_err(|_| ServerError::Internal("a status does not fit in smallint"))?;
+    let body = reply
+        .data
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| ServerError::Internal("a response could not be written as JSON"))?;
+    sqlx::query(SAVE)
+        .bind(claim.principal.tenant_id.0)
+        .bind(claim.principal.user_id.0)
+        .bind(claim.key.as_str())
+        .bind(status)
+        .bind(body)
+        .bind(reply.location.as_deref())
+        .execute(conn)
+        .await
+        .map_err(ServerError::Database)?;
+    Ok(())
+}
+
+/// A stored key's row: its request hash, and the response's status, body and location.
+type StoredRow = (Vec<u8>, Option<i16>, Option<String>, Option<String>);
+
+fn stored_reply(
+    status: Option<i16>,
+    body: Option<String>,
+    location: Option<String>,
+) -> Result<Reply, ServerError> {
+    let status = status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .ok_or(ServerError::Internal("a stored idempotent response has no status"))?;
+    let data = body
+        .map(|text| serde_json::from_str::<Value>(&text))
+        .transpose()
+        .map_err(|_| ServerError::Internal("a stored idempotent response is not JSON"))?;
+    Ok(Reply { status, data, location })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_reply_reads_back_as_written() {
+        let reply = stored_reply(
+            Some(201),
+            Some(r#"{"name":"Acme"}"#.to_owned()),
+            Some("/api/v1/companies/Acme".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(reply.status, StatusCode::CREATED);
+        assert_eq!(reply.data, Some(serde_json::json!({"name": "Acme"})));
+        assert!(stored_reply(None, None, None).is_err());
+        assert!(stored_reply(Some(204), Some("not json".to_owned()), None).is_err());
+        assert_eq!(stored_reply(Some(204), None, None).unwrap().data, None);
+    }
+
+    #[test]
+    fn a_replay_is_marked_and_keeps_its_location() {
+        let reply = Reply {
+            status: StatusCode::CREATED,
+            data: Some(serde_json::json!({})),
+            location: Some("/api/v1/companies/Acme".to_owned()),
+        };
+        let response = reply.respond(&RequestId::fresh(), true);
+        assert_eq!(response.headers().get(REPLAYED_HEADER).unwrap(), "true");
+        assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/api/v1/companies/Acme");
+    }
+}
