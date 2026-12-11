@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Create: the body defaulted and checked, its links turned into ids, the permission asked with
-//! the new record's facts, the record and its rows inserted, read back as stored, and audited.
+//! Create: the right to create on the record type asked first, the body defaulted and checked,
+//! its links turned into ids, the permission asked again with the new record's facts (which
+//! applies the user permissions), the record and its rows inserted, read back as stored, and
+//! audited.
 
 use erpcraft_api::Record;
 use erpcraft_core::audit::{Event, Record as AuditRecord};
@@ -16,7 +18,7 @@ use crate::error::RecordError;
 use crate::policy::{Naming, Operation, check_allowed, naming};
 use crate::scope::{Scope, Stored};
 use crate::shape::Shape;
-use crate::store::{NewName, allow, audit, insert, load_record, resolve};
+use crate::store::{NewName, allow, allow_type, audit, insert, load_record, resolve};
 
 /// Creates a record of `scope.record_type` from `body`.
 ///
@@ -29,6 +31,8 @@ pub(crate) async fn create(
 ) -> Result<Stored, RecordError> {
     let shape = Shape::of(schema, scope.record_type)?;
     check_allowed(&shape, Operation::Create)?;
+    // Before any link name is looked up: a caller without the right learns nothing of names.
+    allow_type(conn, schema, (scope, PermissionType::Create)).await?;
     let tenant = scope.principal.tenant_id.0;
     defaults::apply(shape.record_type, &mut body);
     let checked = check_body(&shape, &body).map_err(RecordError::Invalid)?;

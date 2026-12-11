@@ -187,6 +187,28 @@ async fn a_bad_body_is_refused_naming_every_field() {
 }
 
 #[tokio::test]
+async fn a_caller_without_the_right_learns_nothing_of_link_names() {
+    let db = TestDb::new().await;
+    let mut conn = db.connect_as_app().await;
+    let records = records(platform());
+    let nobody = add_user(&mut conn, TENANT, ("nobody@example.com", &[])).await;
+    let reader = add_user(&mut conn, TENANT, ("reader@example.com", &["Accounts User"])).await;
+    let unknown = || {
+        body(json!({
+            "company_name": "Bad Co", "country": "Atlantis", "default_currency": "USD"
+        }))
+    };
+    // No rule for Company at all, and a rule that grants read only: both are refused before
+    // the unknown country is looked up, so neither learns it does not exist.
+    for principal in [nobody, reader] {
+        let created = records.create(&mut conn, scope(principal, "company"), unknown()).await;
+        assert!(matches!(created, Err(RecordError::Refused(Refusal::NoRule))), "{created:?}");
+    }
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
 async fn the_permission_rules_refuse_what_they_do_not_grant() {
     let db = TestDb::new().await;
     let mut conn = db.connect_as_app().await;

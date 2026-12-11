@@ -9,7 +9,7 @@ mod links;
 mod load;
 mod write;
 
-pub(crate) use guard::{allow, audit};
+pub(crate) use guard::{allow, allow_type, audit};
 pub(crate) use links::{Resolved, resolve};
 pub(crate) use load::{
     attach_rows, load_record, load_single, lock, record_id, reload, single_facts,

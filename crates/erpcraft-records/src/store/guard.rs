@@ -5,6 +5,7 @@
 
 use erpcraft_audit::{Actor, Entry};
 use erpcraft_core::audit::Event;
+use erpcraft_core::permissions::Refusal;
 use erpcraft_meta::{PermissionType, Schema};
 use erpcraft_permissions::{Request, Subject, authorize};
 use sqlx::PgConnection;
@@ -25,6 +26,28 @@ pub(crate) async fn allow(
     let request =
         Request { principal: scope.principal, record_type: scope.record_type, operation, subject };
     authorize(conn, schema, &request).await.map_err(RecordError::from)
+}
+
+/// Refuses unless `scope.principal`'s roles grant `operation` on the record type at all, before
+/// anything about a particular record (its link names) is looked up.
+///
+/// `erpcraft_core`'s decision answers a change asked about the record type alone with
+/// [`Refusal::RecordNeeded`], and only after it has found a rule granting it (a missing rule is
+/// [`Refusal::NoRule`], a submit on a type that is not submittable `NotSubmittable`). So here
+/// `RecordNeeded` means "granted on the type, now decide on the record", which the later check
+/// with the record's facts does.
+///
+/// # Errors
+/// [`RecordError::Refused`] with every reason but `RecordNeeded`, [`RecordError::Database`].
+pub(crate) async fn allow_type(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    (scope, operation): (Scope<'_>, PermissionType),
+) -> Result<(), RecordError> {
+    match allow(conn, schema, (scope, operation, Subject::RecordType)).await {
+        Err(RecordError::Refused(Refusal::RecordNeeded)) => Ok(()),
+        other => other,
+    }
 }
 
 /// Writes the audit row of `event` on record `record_id`, acted by `scope.principal`. A single
