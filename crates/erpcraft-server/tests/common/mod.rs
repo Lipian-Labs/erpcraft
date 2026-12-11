@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Shared by the server's Postgres test binaries: a freshly migrated database per test (from
+//! erpcraft-db's own test helper, included unchanged), the app over it acting as the application
+//! role, users with roles and API keys, and requests driven through the router in-process
+//! (`tower::ServiceExt::oneshot`, no sockets) from one fixed client address.
+//!
+//! Needs `ERPCRAFT_TEST_DATABASE_URL`, as erpcraft-db's tests do.
+// Each test binary uses only part of this module.
+#![allow(dead_code, unused_imports)]
+
+#[path = "../../../erpcraft-db/tests/common/mod.rs"]
+pub mod db;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, REQUEST_ID_HEADER};
+use erpcraft_auth::clock::SystemClock;
+use erpcraft_auth::password::Password;
+use erpcraft_auth::user::{NewUser, UserType};
+use erpcraft_auth::{AuthService, Principal, TenantId};
+use erpcraft_server::{AppState, Config, PoolSettings, TENANT_HEADER, app, connect_lazy};
+use serde_json::Value;
+use sqlx::postgres::PgPool;
+use tower::ServiceExt;
+
+pub use db::{APP_ROLE, COMPANY, OTHER_COMPANY, TENANT, TestDb};
+
+/// The seeded tenant's name (erpcraft-db's `common::seed`).
+pub const TENANT_NAME: &str = "Test tenant";
+
+/// The address every test request comes from.
+pub const CLIENT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 40_000);
+
+/// Every test user's password.
+pub const PASSWORD: &str = "correct horse battery staple";
+
+/// The seeded United States, by the name its record has.
+pub const US: &str = "United States of America (the)";
+
+/// A migrated, seeded database and the app over it.
+pub struct Fixture {
+    pub db: TestDb,
+    /// The app's pool, acting as the application role.
+    pub pool: PgPool,
+    pub auth: AuthService,
+    pub router: Router,
+}
+
+/// A user made by a test, and the API key it sends.
+#[derive(Debug, Clone)]
+pub struct User {
+    pub principal: Principal,
+    pub email: String,
+    pub api_key: String,
+}
+
+/// A response, its body read as JSON (`Value::Null` when empty).
+#[derive(Debug)]
+pub struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Value,
+}
+
+impl Reply {
+    /// The envelope's error code, if it has one.
+    pub fn code(&self) -> Option<&str> {
+        self.body.pointer("/error/code").and_then(Value::as_str)
+    }
+
+    /// The envelope's request id.
+    pub fn meta_request_id(&self) -> Option<&str> {
+        self.body.pointer("/meta/request_id").and_then(Value::as_str)
+    }
+
+    /// A header's text.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// Checks the envelope's request id is the response header's.
+    pub fn assert_request_id_matches(&self) {
+        let header = self.header(REQUEST_ID_HEADER).expect("every response has a request id");
+        assert_eq!(self.meta_request_id(), Some(header), "{self:?}");
+    }
+}
+
+impl Fixture {
+    pub async fn new() -> Self {
+        Self::with_config(Config::default()).await
+    }
+
+    pub async fn with_config(config: Config) -> Self {
+        let db = TestDb::new().await;
+        let settings = PoolSettings {
+            max_connections: 4,
+            role: Some(APP_ROLE.to_owned()),
+            ..PoolSettings::default()
+        };
+        let pool = connect_lazy(db.admin.clone().database(&db.name), &settings);
+        let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).expect("start auth");
+        let state = AppState::new(pool.clone(), config).expect("build the app state");
+        let router = app(state).layer(MockConnectInfo(CLIENT));
+        Self { db, pool, auth, router }
+    }
+
+    pub async fn finish(self) {
+        self.pool.close().await;
+        self.db.drop_db().await;
+    }
+
+    /// A user of the seeded tenant with `roles` (by name), a password and an API key.
+    pub async fn user(&self, email: &str, roles: &[&str]) -> User {
+        let tenant = TenantId(TENANT);
+        let new_user = NewUser {
+            email,
+            full_name: "Test User",
+            language: None,
+            time_zone: None,
+            user_type: UserType::Staff,
+        };
+        let user_id = self.auth.create_user(tenant, &new_user).await.expect("create the user");
+        self.auth
+            .set_password(tenant, user_id, Password::new(PASSWORD.to_owned()))
+            .await
+            .expect("set the password");
+        for (idx, role) in (1_i32..).zip(roles) {
+            sqlx::query(
+                "INSERT INTO user__roles (tenant_id, parent, idx, \"role\") \
+                 SELECT $1, $2, $3, id FROM \"role\" WHERE tenant_id = $1 AND role_name = $4",
+            )
+            .bind(TENANT)
+            .bind(user_id.0)
+            .bind(idx)
+            .bind(*role)
+            .execute(&self.pool)
+            .await
+            .expect("give the role");
+        }
+        let key = self.auth.create_api_key(tenant, user_id, "tests").await.expect("make a key");
+        User {
+            principal: Principal { tenant_id: tenant, user_id },
+            email: email.to_owned(),
+            api_key: key.key.expose().to_owned(),
+        }
+    }
+
+    /// Restricts `user` to company `company`, wherever companies appear.
+    pub async fn restrict_to_company(&self, user: &User, company: i64) {
+        sqlx::query(
+            "INSERT INTO user_permission (tenant_id, name, \"user\", allow, for_value) \
+             VALUES ($1, md5(random()::text), $2, 'company', $3)",
+        )
+        .bind(TENANT)
+        .bind(user.principal.user_id.0)
+        .bind(company)
+        .execute(&self.pool)
+        .await
+        .expect("add the user permission");
+    }
+
+    /// The id of the seeded tenant's company named `name`.
+    pub async fn company_id(&self, name: &str) -> Option<i64> {
+        sqlx::query_scalar("SELECT id FROM company WHERE tenant_id = $1 AND name = $2")
+            .bind(TENANT)
+            .bind(name)
+            .fetch_optional(&self.db.pool)
+            .await
+            .expect("look the company up")
+    }
+
+    /// Sends `request` through the router.
+    pub async fn send(&self, request: Request<Body>) -> Reply {
+        let response = self.router.clone().oneshot(request).await.expect("the router answers");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read the body");
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("every body is JSON")
+        };
+        Reply { status, headers, body }
+    }
+
+    /// `method` on `uri` as `user`, with `body` as JSON and an idempotency key if given.
+    pub async fn call(
+        &self,
+        user: &User,
+        (method, uri): (Method, &str),
+        body: Option<&Value>,
+    ) -> Reply {
+        self.send(request(Some(user), (method, uri), (body, None))).await
+    }
+
+    /// A write as `user` with idempotency key `key`.
+    pub async fn write(
+        &self,
+        user: &User,
+        (method, uri): (Method, &str),
+        (body, key): (Option<&Value>, &str),
+    ) -> Reply {
+        self.send(request(Some(user), (method, uri), (body, Some(key)))).await
+    }
+}
+
+/// A request to `uri`: as `user` (bearer key and tenant header) if given, with `body` as JSON
+/// and idempotency key `key` if given.
+pub fn request(
+    user: Option<&User>,
+    (method, uri): (Method, &str),
+    (body, key): (Option<&Value>, Option<&str>),
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(user) = user {
+        builder = builder
+            .header(header::AUTHORIZATION, format!("Bearer {}", user.api_key))
+            .header(TENANT_HEADER, TENANT_NAME);
+    }
+    if let Some(key) = key {
+        builder = builder.header(IDEMPOTENCY_KEY_HEADER, key);
+    }
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(serde_json::to_vec(value).expect("write the body"))
+        }
+        None => Body::empty(),
+    };
+    builder.body(body).expect("build the request")
+}
