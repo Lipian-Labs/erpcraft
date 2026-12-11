@@ -2,9 +2,10 @@
 name: Triage labels
 
 on:
-  # pull_request_target runs the base branch's workflow with a token that can label. It checks out
-  # the base branch only, never the pull request's code: the script reads just the changed paths.
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks that trigger on public repositories by default, so the
+  # run failed to start on every pull request. On pull_request the token can label only a pull
+  # request from one of this repository's own branches; a fork's is labelled by hand.
+  pull_request:
     types: [opened, synchronize, reopened]
   issues:
     types: [opened, milestoned, labeled]
@@ -15,7 +16,8 @@ permissions:
 jobs:
   pull-request:
     name: Label by changed files
-    if: github.event_name == 'pull_request_target'
+    # A fork's pull request gets a read-only token: skip it instead of failing.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,9 +27,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
     steps:
+      # The default branch's script, never the pull request's: the script reads just the changed
+      # paths.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts
       - name: Add the labels the changed paths call for
         # One --add-label call per label adds to what is there; it never replaces the set, so a
         # label added meanwhile (ci-approved, CodeRabbit's) survives.

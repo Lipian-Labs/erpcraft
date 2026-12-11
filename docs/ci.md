@@ -88,17 +88,17 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 |---|---|---|---|---|---|
 | `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write` and `id-token: write` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
-| `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
+| `triage.yml` | pull request from one of this repository's branches, issue | the default branch's `scripts/triage-labels.sh` for a pull request, never the pull request's own code; nothing for an issue | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
 | `after-merge.yml` | `ci.yml` or `merge-approved.yml` finishing (`workflow_run`) | nothing: it runs from the default branch and checks out no code | `actions: write`, `contents: read` | starts `ci.yml` on `develop` when its tip has no CI run | no |
 | `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |
 
 What keeps an outside pull request from doing harm:
 
-- **Approval before the pull request's code runs.** The repository requires a maintainer's approval for workflow runs from every outside contributor. This does not cover `triage.yml`: it runs on `pull_request_target`, which GitHub starts without that approval (see the last point).
-- **No secrets.** The repository has none. On the `pull_request` event a fork's pull request gets a read-only token whatever the workflow asks for; `triage.yml` is the exception, with a token that can write.
+- **Approval before the pull request's code runs.** The repository requires a maintainer's approval for workflow runs from every outside contributor.
+- **No secrets.** The repository has none. On the `pull_request` event a fork's pull request gets a read-only token whatever the workflow asks for. No workflow here uses `pull_request_target`.
 - **No paid minutes.** The only workflow on paid runners cannot be started by a pull request.
 - **Labels are maintainers' only.** `ci-approved` and `merge-approved` cannot be added by the author of an outside pull request.
-- **`triage.yml` runs on `pull_request_target`,** which has a token that can write. It is safe only while it never checks out or runs the pull request's code; keep it that way.
+- **`triage.yml` labels only this repository's own pull requests.** It runs on `pull_request` and skips a fork's pull request, whose token is read-only; a maintainer labels those by hand. GitHub blocks `pull_request_target` on public repositories by default, and the workflow no longer needs it.
 
 ## Known gaps
 
