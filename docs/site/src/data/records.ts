@@ -51,6 +51,14 @@ const SITE = import.meta.glob<SiteFacts>("../../generated/site.json", { eager: t
 const MISSING = "run cargo xtask docs, which writes docs/site/generated/ and then builds this site";
 
 /** Every generated page: its record and its content. */
+/** How the route of a folder's index page ends (blueprint/index). */
+export const INDEX_SUFFIX = "/index";
+
+/** Whether `route` is a folder's index page, which has a page route of its own. */
+export function isIndexRoute(route: string): boolean {
+  return route.endsWith(INDEX_SUFFIX);
+}
+
 export function pages(): { record: PageRecord; content: string }[] {
   return Object.entries(RECORDS).map(([path, record]) => {
     const content = CONTENT[path.replace(/\.json$/, ".html")];
