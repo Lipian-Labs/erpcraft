@@ -10,6 +10,8 @@ name: CI
 # - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
 #   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
 #   about every failed run, and waiting for a review is not a failure.
+# - A push to develop also publishes the docs site (blueprint, run report) to GitHub Pages: the
+#   `publish` job, which is not part of `ci`.
 # - GitHub can't filter label events by label name, so adding or removing any other label
 #   (merge-approved, CodeRabbit's, the triage ones) starts a run whose jobs all skip. It gets a
 #   concurrency group of its own so it never cancels the real run, and it posts nothing: the commit's
@@ -277,6 +279,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      # 'success' when the docs site was put together whole; the publish job reads it.
+      site: ${{ steps.site.outcome }}
     defaults:
       run:
         # An explicit bash shell runs with -o pipefail, so a tool that fails before `| tee`
@@ -377,6 +382,41 @@ jobs:
             ${{ runner.temp }}/checkdecls.log
             ${{ runner.temp }}/cargo-test.log
             ${{ runner.temp }}/verus/
+
+  publish:
+    name: Publish the docs site
+    # The blueprint, the run report and the docs go to GitHub Pages from develop only, never from
+    # a pull request. It publishes a site that was put together whole even when a proof layer
+    # failed: the report then says so, which is what a reader should see. Not part of the `ci`
+    # status: a failed upload must not turn a good commit red.
+    needs: blueprint
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.blueprint.outputs.site == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One publish at a time, and the newest wins.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      # GitHub Pages takes the deployment through this job's own short-lived token: no secret.
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Fetch the docs site
+        uses: actions/download-artifact@v4
+        with:
+          name: docs-site
+          path: site
+      - name: Hand the site to GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Publish
+        id: deploy
+        uses: actions/deploy-pages@v4
 
   gate:
     # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
