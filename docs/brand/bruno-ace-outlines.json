@@ -1,4 +1,8 @@
 {
+ "license": "OFL-1.1",
+ "copyright": "Copyright 2023 The Bruno Ace Project Authors (https://github.com/googlefonts/Bruno-ace)",
+ "source": "Bruno Ace Regular: outlines of thirteen letters, unmodified",
+ "licenseText": "bruno-ace-OFL.txt",
  "unitsPerEm": 1000,
  "capHeight": 700,
  "space": 375,

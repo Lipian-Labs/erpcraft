@@ -6,6 +6,7 @@ The banner at the top of the repository's README: ERPCRAFT with BY LIPIAN LABS u
 |---|---|
 | `make-banner.py` | Draws all four banners; standard library only. Run `python docs/brand/make-banner.py` after changing it |
 | `bruno-ace-outlines.json` | The outlines, widths and ink edges of the letters the banner uses, taken from the Bruno Ace typeface |
+| `bruno-ace-OFL.txt` | The SIL Open Font License 1.1 as Bruno Ace ships it, which covers the outline data |
 | `erpcraft-banner-ace-dark.svg`, `erpcraft-banner-ace-light.svg` | The Bruno Ace lettering as outlines: lime on ink for GitHub's dark theme, dark green on lime for the light theme |
 | `erpcraft-banner-blocks-dark.svg`, `erpcraft-banner-blocks-light.svg` | The same words in pixel blocks on a 5 by 7 grid, in the same two colour pairs |
 
@@ -19,4 +20,4 @@ The generated files are committed, because GitHub can only show a file that is i
 
 ## Credit
 
-Bruno Ace: Copyright 2023 The Bruno Ace Project Authors (https://github.com/googlefonts/Bruno-ace), licensed under the SIL Open Font License, Version 1.1. `bruno-ace-outlines.json` holds outlines of thirteen of its letters.
+Bruno Ace: Copyright 2023 The Bruno Ace Project Authors (https://github.com/googlefonts/Bruno-ace), licensed under the SIL Open Font License, Version 1.1. `bruno-ace-outlines.json` holds outlines of thirteen of its letters and names that licence and copyright in its own `license` and `copyright` fields; the licence text is `bruno-ace-OFL.txt`.
