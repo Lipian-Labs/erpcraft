@@ -113,16 +113,19 @@ impl Client {
             AfterWait::Changed => return Err(ClientError::CredentialsChanged),
             AfterWait::Spent => return Err(ClientError::RefreshSpent),
         }
+        // Declared after the turn, so it is dropped (and marks the token) before the turn is
+        // released: no waiter presents a token this refresh may have spent, also when the
+        // caller drops this future while the exchange is under way.
+        let mut spent_unless_settled =
+            SpentUnlessSettled { state, ticket: &ticket, settled: false };
         let session = match self.exchange_refresh(&ticket).await {
             Ok(session) => session,
             Err(error) => {
-                // Marked before the turn is released, so no waiter presents the token.
-                if may_have_rotated(&error) {
-                    state.with(|store| store.mark_spent(&ticket));
-                }
+                spent_unless_settled.settled = !may_have_rotated(&error);
                 return Err(error);
             }
         };
+        spent_unless_settled.settled = true;
         if state.with(|store| store.install_refreshed(&ticket, session.clone())) {
             Ok(session)
         } else {
@@ -188,6 +191,23 @@ fn sign_out_error(error: ClientError, revocation: Revocation) -> ClientError {
     }
 }
 
+/// Marks a refresh's token as possibly spent when dropped, unless the refresh settled: its
+/// pair was received, or its failure certainly rotated nothing. Covers a future dropped while
+/// the exchange was under way, whose request the server may already have answered.
+struct SpentUnlessSettled<'a> {
+    state: &'a SessionState,
+    ticket: &'a RefreshTicket,
+    settled: bool,
+}
+
+impl Drop for SpentUnlessSettled<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.state.with(|store| store.mark_spent(self.ticket));
+        }
+    }
+}
+
 /// Whether a failed refresh may have reached the server and rotated the token, so the stored
 /// refresh token may be spent. Conservative: only a failure that certainly sent nothing (the
 /// body could not be written, the request could not be built or, natively, no connection was
@@ -208,6 +228,28 @@ mod tests {
 
     use super::*;
     use crate::credentials::tests::session;
+
+    fn signed_in_state() -> (SessionState, RefreshTicket) {
+        let state = SessionState::new();
+        let credentials = Credentials::Session { tenant: "acme".to_owned(), session: session("1") };
+        state.with(|store| store.set(credentials));
+        let ticket = state.with(|store| store.refresh_ticket()).unwrap();
+        (state, ticket)
+    }
+
+    #[test]
+    fn a_refresh_dropped_before_it_settled_leaves_its_token_spent() {
+        let (state, ticket) = signed_in_state();
+        drop(SpentUnlessSettled { state: &state, ticket: &ticket, settled: false });
+        assert!(matches!(state.with(|store| store.after_wait(&ticket)), AfterWait::Spent));
+    }
+
+    #[test]
+    fn a_refresh_that_settled_leaves_its_token_usable() {
+        let (state, ticket) = signed_in_state();
+        drop(SpentUnlessSettled { state: &state, ticket: &ticket, settled: true });
+        assert!(matches!(state.with(|store| store.after_wait(&ticket)), AfterWait::Proceed));
+    }
 
     fn revocation() -> Revocation {
         Revocation { tenant: "acme".to_owned(), access_token: "secret-access".to_owned() }
