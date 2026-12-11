@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: CI after a label merge
+
+# A pull request merged through the merge-approved label is merged by GitHub's own bot, and a
+# push made by that bot starts no workflow. So develop would get no CI run and the docs site
+# would never be published. This starts ci.yml on develop by hand after such a merge.
+#
+# pull_request_target, so that it also works for a pull request from a fork: it runs this file
+# from the base branch, checks nothing out and passes nothing from the pull request to a shell.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [develop]
+
+permissions: {}
+
+jobs:
+  run-ci:
+    name: Start CI on develop
+    # A merge by a person already starts CI through its push.
+    if: github.event.pull_request.merged == true && github.event.pull_request.merged_by.login == 'github-actions[bot]' && github.repository == 'lipian-labs/erpcraft'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start ci.yml on develop
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref develop

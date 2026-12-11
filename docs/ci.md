@@ -54,7 +54,7 @@ flowchart LR
     blueprint -. on develop only .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
 
-On a push to `develop`, the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. It never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
+On `develop` (a push, or a run started by hand there), the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. A merge through the `merge-approved` label is made by GitHub's bot, whose push starts no workflow, so `after-merge.yml` starts `ci.yml` on `develop` after such a merge. The publish job never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
 Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.
 
@@ -89,6 +89,7 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 | `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write` and `id-token: write` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
 | `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
+| `after-merge.yml` | a pull request into `develop` closing (`pull_request_target`) | nothing: it checks out no code | `actions: write` | starts `ci.yml` on `develop` after a merge made by GitHub's bot | no |
 | `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |
 
 What keeps an outside pull request from doing harm:
