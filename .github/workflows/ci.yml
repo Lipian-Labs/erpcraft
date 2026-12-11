@@ -385,12 +385,13 @@ jobs:
 
   publish:
     name: Publish the docs site
-    # The blueprint, the run report and the docs go to GitHub Pages from develop only, never from
-    # a pull request. It publishes a site that was put together whole even when a proof layer
+    # The blueprint, the run report and the docs go to GitHub Pages from develop only (a push, or
+    # a run started by hand on develop, which is how after-merge.yml starts it), never from a
+    # pull request. It publishes a site that was put together whole even when a proof layer
     # failed: the report then says so, which is what a reader should see. Not part of the `ci`
     # status: a failed upload must not turn a good commit red.
     needs: blueprint
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.blueprint.outputs.site == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.blueprint.outputs.site == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One publish at a time, and the newest wins.
