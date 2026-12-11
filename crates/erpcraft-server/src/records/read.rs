@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use erpcraft_api::{DEFAULT_LIMIT, Envelope, ListQuery, MAX_LIMIT, Meta};
 use erpcraft_meta::Operation;
-use erpcraft_records::{PageRequest, Scope};
+use erpcraft_records::{PageRequest, RecordError, Scope};
 
 use super::context::RecordContext;
 use crate::app::AppState;
@@ -57,8 +57,8 @@ async fn list_page(
     context: &RecordContext,
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Response, ServerError> {
-    let Query(query) = query.map_err(|_| {
-        ServerError::BadRequest("The query could not be read: it takes cursor and limit.")
+    let Query(query) = query.map_err(|source| {
+        ServerError::malformed("The query could not be read: it takes cursor and limit.", source)
     })?;
     let page = PageRequest { cursor: query.cursor.as_deref(), limit: page_limit(query.limit)? };
     let status = success_status(context, Operation::List)?;
@@ -77,10 +77,17 @@ async fn read_one(state: &AppState, context: &RecordContext) -> Result<Response,
         .ok_or(ServerError::Internal("a read was mounted on a collection path"))?;
     let status = success_status(context, Operation::Read)?;
     let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
-    let stored =
-        state.records().read(&mut tx, scope(context), key).await.map_err(ServerError::Records)?;
+    let stored = state.records().read(&mut tx, scope(context), key).await.map_err(hide_refusal)?;
     tx.commit().await.map_err(ServerError::Database)?;
     Ok(ok_response(status, stored.record, &context.request_id))
+}
+
+/// A read's error; a refusal is [`ServerError::Hidden`], answered as if the record were missing.
+fn hide_refusal(error: RecordError) -> ServerError {
+    match error {
+        RecordError::Refused(_) => ServerError::Hidden(error),
+        other => ServerError::Records(other),
+    }
 }
 
 /// The page size asked for: [`DEFAULT_LIMIT`] when none, refused outside 1 to [`MAX_LIMIT`].

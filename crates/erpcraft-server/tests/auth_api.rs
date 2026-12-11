@@ -9,12 +9,16 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use erpcraft_server::TENANT_HEADER;
+use erpcraft_auth::limits::{ACCOUNT_FAILURE_WINDOW, ACCOUNT_MAX_FAILURES};
+use erpcraft_server::{Config, TENANT_HEADER};
 use serde_json::{Value, json};
 
-use common::{Fixture, PASSWORD, TENANT_NAME, User, request};
+use common::{AheadClock, Fixture, PASSWORD, TENANT_NAME, User, request};
 
 const SIGN_IN: &str = "/api/v1/auth/sign-in";
 const REFRESH: &str = "/api/v1/auth/refresh";
@@ -76,6 +80,31 @@ async fn a_wrong_password_and_an_unknown_tenant_read_the_same() {
         replies.push(reply.body["error"].clone());
     }
     assert!(replies.windows(2).all(|pair| pair[0] == pair[1]), "{replies:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_locked_account_says_when_to_retry_by_the_sign_in_services_clock() {
+    // A clock a day ahead of the system's: a `Retry-After` measured against the system clock
+    // would be a day too long.
+    let clock = Arc::new(AheadClock(Duration::from_hours(24)));
+    let fixture = Fixture::with_clock(Config::default(), clock).await;
+    let user = fixture.user("ana@example.com", &[]).await;
+    let wrong = sign_in_body(TENANT_NAME, &user.email, "not the password at all");
+    let mut locked = None;
+    for _ in 0..=ACCOUNT_MAX_FAILURES {
+        let attempt = request(None, (Method::POST, SIGN_IN), (Some(&wrong), None));
+        let reply = fixture.send(attempt).await;
+        if reply.status == StatusCode::TOO_MANY_REQUESTS {
+            locked = Some(reply);
+            break;
+        }
+    }
+    let locked = locked.expect("the account locks after its failures");
+    assert_eq!(locked.code(), Some("RATE_LIMITED"));
+    let retry_after: u64 = locked.header("retry-after").expect("a lock says when").parse().unwrap();
+    let lockout = ACCOUNT_FAILURE_WINDOW.as_secs();
+    assert!((1..=lockout).contains(&retry_after), "Retry-After {retry_after} s");
     fixture.finish().await;
 }
 

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use erpcraft_auth::clock::SystemClock;
+use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::{AuthError, AuthService};
 use erpcraft_meta::MetaError;
 use erpcraft_records::Records;
@@ -39,6 +39,7 @@ pub struct AppState {
 struct Inner {
     pool: PgPool,
     auth: AuthService,
+    clock: Arc<dyn Clock>,
     records: Records,
     routes: RouteTable,
     config: Config,
@@ -50,21 +51,30 @@ impl AppState {
     /// # Errors
     /// [`StartError`] if the sign-in service can't start or the schema's routes are refused.
     pub fn new(pool: PgPool, config: Config) -> Result<Self, StartError> {
-        let auth =
-            AuthService::new(pool.clone(), Arc::new(SystemClock)).map_err(StartError::Auth)?;
-        Self::with_auth(pool, auth, config)
+        Self::with_clock(pool, Arc::new(SystemClock), config)
     }
 
-    /// The state for `pool` with a sign-in service of the caller's (a test's, with its own
-    /// clock), the platform schema and `config`.
+    /// The state for `pool` reading the time from `clock` (a test's fake one), the platform
+    /// schema and `config`. The sign-in service gets the same clock, and the server measures a
+    /// sign-in lock's `Retry-After` against it, so the two never disagree.
     ///
     /// # Errors
-    /// [`StartError`] if the schema's routes are refused.
-    pub fn with_auth(pool: PgPool, auth: AuthService, config: Config) -> Result<Self, StartError> {
+    /// [`StartError`] if the sign-in service can't start or the schema's routes are refused.
+    pub fn with_clock(
+        pool: PgPool,
+        clock: Arc<dyn Clock>,
+        config: Config,
+    ) -> Result<Self, StartError> {
+        let auth = AuthService::new(pool.clone(), Arc::clone(&clock)).map_err(StartError::Auth)?;
         let schema = Arc::new(erpcraft_core::platform_schema().map_err(StartError::Schema)?);
         let routes = RouteTable::build(&schema)?;
         let records = Records::new(schema);
-        Ok(Self { inner: Arc::new(Inner { pool, auth, records, routes, config }) })
+        Ok(Self { inner: Arc::new(Inner { pool, auth, clock, records, routes, config }) })
+    }
+
+    /// The current time, from the clock the sign-in service reads too.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.inner.clock.now()
     }
 
     pub(crate) fn pool(&self) -> &PgPool {

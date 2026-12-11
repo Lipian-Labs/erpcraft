@@ -29,7 +29,7 @@ pub fn connect_lazy(options: PgConnectOptions, settings: &PoolSettings) -> PgPoo
         ("idle_in_transaction_session_timeout", millis(settings.idle_in_transaction_timeout)),
     ]);
     let pool = PgPoolOptions::new()
-        .max_connections(settings.max_connections)
+        .max_connections(settings.max_connections.get())
         .min_connections(0)
         .acquire_timeout(settings.acquire_timeout)
         .max_lifetime(settings.max_lifetime)

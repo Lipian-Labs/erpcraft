@@ -12,14 +12,16 @@
 pub mod db;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, REQUEST_ID_HEADER};
-use erpcraft_auth::clock::SystemClock;
+use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, UserType};
 use erpcraft_auth::{AuthService, Principal, TenantId};
@@ -49,6 +51,16 @@ pub struct Fixture {
     pub pool: PgPool,
     pub auth: AuthService,
     pub router: Router,
+}
+
+/// The system clock moved forward by a fixed amount, so a time measured against the wrong
+/// clock shows.
+pub struct AheadClock(pub Duration);
+
+impl Clock for AheadClock {
+    fn now(&self) -> Timestamp {
+        SystemClock.now().checked_add(self.0).expect("the time stays in range")
+    }
 }
 
 /// A user made by a test, and the API key it sends.
@@ -96,15 +108,21 @@ impl Fixture {
     }
 
     pub async fn with_config(config: Config) -> Self {
+        Self::with_clock(config, Arc::new(SystemClock)).await
+    }
+
+    /// The app reading the time from `clock`; the fixture's own sign-in service (which makes
+    /// users and keys) keeps the system clock.
+    pub async fn with_clock(config: Config, clock: Arc<dyn Clock>) -> Self {
         let db = TestDb::new().await;
         let settings = PoolSettings {
-            max_connections: 4,
+            max_connections: NonZeroU32::new(4).expect("4 is not zero"),
             role: Some(APP_ROLE.to_owned()),
             ..PoolSettings::default()
         };
         let pool = connect_lazy(db.admin.clone().database(&db.name), &settings);
         let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).expect("start auth");
-        let state = AppState::new(pool.clone(), config).expect("build the app state");
+        let state = AppState::with_clock(pool.clone(), clock, config).expect("build the app state");
         let router = app(state).layer(MockConnectInfo(CLIENT));
         Self { db, pool, auth, router }
     }
@@ -176,17 +194,7 @@ impl Fixture {
 
     /// Sends `request` through the router.
     pub async fn send(&self, request: Request<Body>) -> Reply {
-        let response = self.router.clone().oneshot(request).await.expect("the router answers");
-        let status = response.status();
-        let headers = response.headers().clone();
-        let bytes =
-            axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("read the body");
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).expect("every body is JSON")
-        };
-        Reply { status, headers, body }
+        send_to(&self.router, request).await
     }
 
     /// `method` on `uri` as `user`, with `body` as JSON and an idempotency key if given.
@@ -208,6 +216,21 @@ impl Fixture {
     ) -> Reply {
         self.send(request(Some(user), (method, uri), (body, Some(key)))).await
     }
+}
+
+/// Sends `request` through `router` and reads the reply.
+pub async fn send_to(router: &Router, request: Request<Body>) -> Reply {
+    let response = router.clone().oneshot(request).await.expect("the router answers");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes =
+        axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("read the body");
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("every body is JSON")
+    };
+    Reply { status, headers, body }
 }
 
 /// A request to `uri`: as `user` (bearer key and tenant header) if given, with `body` as JSON

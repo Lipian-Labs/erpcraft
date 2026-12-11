@@ -217,6 +217,28 @@ fn assert_forbidden(reply: &common::Reply) {
     reply.assert_request_id_matches();
 }
 
+/// Checks a read of `path` by `user` answers exactly as a read of a record that does not exist:
+/// the same status, code and message, so a refusal never tells the client the record is there.
+async fn assert_reads_as_missing(fixture: &Fixture, user: &User, path: &str) {
+    let hidden = fixture.call(user, (Method::GET, path), None).await;
+    let missing = fixture.call(user, (Method::GET, "/api/v1/companies/No%20Such%20Co"), None).await;
+    assert_eq!((missing.status, missing.code()), (StatusCode::NOT_FOUND, Some("NOT_FOUND")));
+    let shown = |reply: &common::Reply| {
+        (reply.status, reply.body["error"]["code"].clone(), reply.body["error"]["message"].clone())
+    };
+    assert_eq!(shown(&hidden), shown(&missing), "{hidden:?}");
+    hidden.assert_request_id_matches();
+}
+
+#[tokio::test]
+async fn a_record_the_user_may_not_read_reads_like_a_missing_one() {
+    // Rule kind: deny by default, on a read of one record (a list stays FORBIDDEN, below).
+    let fixture = Fixture::new().await;
+    let user = fixture.user("nobody@example.com", &[]).await;
+    assert_reads_as_missing(&fixture, &user, "/api/v1/companies/Test%20Co").await;
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn a_user_with_no_role_granting_it_is_refused() {
     // Rule kind: deny by default. No role of the user has a rule on Company at all.
@@ -257,14 +279,13 @@ async fn the_all_role_reads_currencies_but_may_not_change_them() {
 #[tokio::test]
 async fn a_user_permission_keeps_a_user_to_their_company() {
     // Rule kind: a user permission restricting the records of a record type (one company).
-    // The store reports this as refused, not as missing (the server follows its distinction).
+    // The store reports the other company as refused; the server answers as if it were missing.
     let fixture = Fixture::new().await;
     let user = fixture.user("held@example.com", &["Accounts Manager"]).await;
     fixture.restrict_to_company(&user, COMPANY).await;
     let own = fixture.call(&user, (Method::GET, "/api/v1/companies/Test%20Co"), None).await;
     assert_eq!(own.status, StatusCode::OK, "{own:?}");
-    let other = fixture.call(&user, (Method::GET, "/api/v1/companies/Other%20Co"), None).await;
-    assert_forbidden(&other);
+    assert_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co").await;
     let listed = fixture.call(&user, (Method::GET, COMPANIES), None).await;
     assert_eq!(names(&listed), ["Test Co"]);
     fixture.finish().await;

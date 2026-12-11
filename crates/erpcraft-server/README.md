@@ -12,7 +12,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 - **Writes** need an `idempotency-key` header (1 to 128 bytes of visible ASCII), or are refused with `IDEMPOTENCY_KEY_REQUIRED`. Each runs in one transaction whose first statement is `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: claim the key (insert its row with the SHA-256 of method, path and query, and body, per tenant and user), make the change through the store (which checks permissions and writes the audit row on the same connection), store the response (status, `data`, `Location`) on the key's row, commit. A retry with the same key and request gets the stored response, marked `idempotency-replayed: true`, with nothing run again; the same key with another request is `IDEMPOTENCY_KEY_REUSED`. Two requests with one key at once: the second waits on the first's row, then fails its serializable insert, and its retry replays. A serialization failure or deadlock, from the store or from the commit, runs the whole transaction again: 5 attempts in all, waiting 10, 20, 40 and 80 ms plus up to as much again of random jitter (`RetryPolicy`), then `UNAVAILABLE`.
 - **Rate limits** are counters in Postgres (`api_rate_limits`), one per bucket and fixed one-minute window, stepped by one `INSERT ... ON CONFLICT ... DO UPDATE SET hits = hits + 1 RETURNING` outside any write's transaction, so refused and rolled-back requests count. 60 a minute per client address for the sign-in routes and for requests with refused credentials, 600 per principal, 30 writes per principal (the defaults in `src/config/limits.rs`; `Config::rate_limits` overrides them). Over the limit is `RATE_LIMITED` with `Retry-After`. Every gated response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the window ends) of its tightest bucket. erpcraft-auth's own sign-in limits (per account, per address) apply too.
 - **Security headers** on every response: `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Frame-Options: DENY`.
-- **Limits on everything:** the request timeout (30 s; the request's work is dropped and its transaction rolls back), the body limit (1 MiB, `PAYLOAD_TOO_LARGE`), the pool's acquire timeout (5 s), Postgres's `statement_timeout` (20 s) and `idle_in_transaction_session_timeout` (60 s).
+- **Limits on everything:** the request timeout (30 s; the request's work is dropped, and whether a write was kept is unknown, since the timeout may fire while `COMMIT`'s reply is awaited: the caller retries it with the same idempotency key, which is safe because the change and its stored response commit together), the body limit (1 MiB, `PAYLOAD_TOO_LARGE`), the pool's acquire timeout (5 s), Postgres's `statement_timeout` (20 s) and `idle_in_transaction_session_timeout` (60 s).
 
 ## Routes
 
@@ -37,10 +37,10 @@ The binary reads the environment. The database URL holds a password: it is never
 
 | Variable | Default | What it sets |
 |---|---|---|
-| `ERPCRAFT_DATABASE_URL` | (required) | The Postgres URL of the server's login role |
+| `ERPCRAFT_DATABASE_URL` | (required) | The Postgres URL of the server's login role; it may ask for TLS (`sslmode=require` or `verify-full`, through the platform's TLS, native-tls) |
 | `ERPCRAFT_LISTEN` | `127.0.0.1:8080` | Where to listen |
 | `ERPCRAFT_DATABASE_ROLE` | none | A role each connection switches to when it opens (`erpcraft_app`), for a login role that is a member without inheriting it |
-| `ERPCRAFT_DATABASE_MAX_CONNECTIONS` | `10` | The pool's size |
+| `ERPCRAFT_DATABASE_MAX_CONNECTIONS` | `10` | The pool's size, 1 or more (`PoolSettings::max_connections` is a `NonZeroU32`) |
 | `ERPCRAFT_REQUEST_TIMEOUT_SECS` | `30` | The request timeout |
 | `ERPCRAFT_LOG` | `info` | The log filter (`tracing_subscriber::EnvFilter`) |
 
@@ -121,12 +121,15 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 - **The client address is the connection's peer**, never `X-Forwarded-For`.
 - **The rate-limit window follows the database's clock**, so servers with drifting clocks count alike; `X-RateLimit-Reset` is in seconds from now.
 - **Readiness reads `_sqlx_migrations`** (the migration grants the application role `SELECT` on it), so a server ahead of its database stays out of rotation.
-- A lock reported by erpcraft-auth's sign-in becomes `RATE_LIMITED` with `Retry-After` measured from the system clock.
+- A lock reported by erpcraft-auth's sign-in becomes `RATE_LIMITED` with `Retry-After` measured from the clock the sign-in service reads (`AppState::with_clock` hands both the same one; `AppState::new` uses the system clock), so a test's fake clock and the header agree.
+- **A record the user may not read reads as missing.** A read of one record (by name, by id, or a single record type's) that the permission check refuses is answered exactly as a record that does not exist: 404 `NOT_FOUND`, "No such record.", so a refusal never tells the client the record is there. The refusal goes to the log only, at debug level with the request id like every other 4xx. A refused list and a refused write stay 403 `FORBIDDEN`: neither names one record.
+- **Replays do not check permissions again.** A replay returns the stored response even if the user has lost read access since the write. It stays that way: a replay is only for the same tenant and user, with a byte-identical request, within the key's 24-hour life, and it hands back what that user was already sent.
 
 ## Not yet
 
 - A trusted-proxy setting, so a deployment behind a reverse proxy can take the client address from a forwarded header it trusts; until then every request behind a proxy shares the proxy's address limit.
 - The clean-up job for expired idempotency keys and old rate-limit windows (the queries are above; the indexes are in place).
 - CORS: the browser UI decides its origins.
+- Deleting a record through the API can leave its attachments' content queued for erpcraft-files' sweep, and nothing in this server runs the sweep: the sweeper needs a consumer (issue #45).
 - The change feed (WebSocket), background jobs and the history route of the audit log.
 - Tenant names outside ASCII in `x-tenant`.

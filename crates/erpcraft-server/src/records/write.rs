@@ -67,6 +67,9 @@ pub(crate) async fn delete(
     write(&state, &context, Input { operation: Operation::Delete, headers, body }).await
 }
 
+/// The text of a write's body that is not a JSON object.
+const NOT_A_RECORD: &str = "The body must be a JSON object of the record's fields.";
+
 /// A write as it arrived.
 struct Input {
     operation: Operation,
@@ -97,24 +100,17 @@ async fn write(state: &AppState, context: &RecordContext, input: Input) -> Respo
 /// Checks what can be checked before any transaction: the key, the body, the status.
 fn prepare(context: &RecordContext, input: Input) -> Result<Plan, ServerError> {
     let key = IdempotencyKey::from_headers(&input.headers)?;
-    let bytes = input.body.map_err(body_error)?;
+    let bytes = input.body.map_err(ServerError::BodyRejected)?;
     let body = match input.operation {
         Operation::Delete => None,
-        _ => Some(serde_json::from_slice::<Record>(&bytes).map_err(|_| {
-            ServerError::BadRequest("The body must be a JSON object of the record's fields.")
-        })?),
+        _ => Some(
+            serde_json::from_slice::<Record>(&bytes)
+                .map_err(|source| ServerError::malformed(NOT_A_RECORD, source))?,
+        ),
     };
     let hash = request_hash(context.method.as_str(), &context.path, &bytes);
     let status = success_status(context, input.operation)?;
     Ok(Plan { operation: input.operation, key, hash, body, status })
-}
-
-fn body_error(rejection: BytesRejection) -> ServerError {
-    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        ServerError::PayloadTooLarge
-    } else {
-        ServerError::BadRequest("The body could not be read.")
-    }
 }
 
 /// Runs the write's transaction until it commits, fails for good, or runs out of retries.

@@ -26,16 +26,25 @@ const UNAUTHENTICATED_MESSAGE: &str =
 pub(crate) fn api_error(error: &ServerError) -> ApiError {
     match error {
         ServerError::Records(error) => record_error(error),
+        ServerError::Hidden(_) => record_error(&RecordError::NotFound),
         ServerError::Auth(error) => auth_error(error),
         ServerError::Database(error) => database_error(error),
         ServerError::Unauthenticated => {
             ApiError::new(ErrorCode::Unauthenticated, UNAUTHENTICATED_MESSAGE)
         }
         ServerError::BadRequest(what) => ApiError::new(ErrorCode::BadRequest, *what),
-        ServerError::PayloadTooLarge => ApiError::new(
-            ErrorCode::PayloadTooLarge,
-            "The body is larger than the server accepts. Send less.",
-        ),
+        ServerError::PayloadTooLarge => too_large(),
+        ServerError::BodyRejected(rejection) => {
+            if rejection.status().as_u16() == ErrorCode::PayloadTooLarge.status() {
+                too_large()
+            } else {
+                ApiError::new(ErrorCode::BadRequest, "The body could not be read.")
+            }
+        }
+        ServerError::Malformed { message, .. } => ApiError::new(ErrorCode::BadRequest, *message),
+        ServerError::TimeOutOfRange(_) | ServerError::StoredJson { .. } => {
+            ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE)
+        }
         ServerError::NotFound => ApiError::new(ErrorCode::NotFound, "No such route."),
         ServerError::MethodNotAllowed => ApiError::new(
             ErrorCode::MethodNotAllowed,
@@ -57,7 +66,8 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
         ),
         ServerError::Timeout => ApiError::new(
             ErrorCode::Unavailable,
-            "The request took too long and was stopped; nothing it started was kept. Try again.",
+            "The request took too long and was stopped; a write may or may not have been kept. \
+             Retry it with the same idempotency key.",
         ),
         ServerError::Busy(_) => ApiError::new(
             ErrorCode::Unavailable,
@@ -69,6 +79,14 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
         }
         ServerError::Internal(_) => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
     }
+}
+
+/// The body over the limit, however it was noticed.
+fn too_large() -> ApiError {
+    ApiError::new(
+        ErrorCode::PayloadTooLarge,
+        "The body is larger than the server accepts. Send less.",
+    )
 }
 
 /// What the client sees for a record store's error.
@@ -135,6 +153,7 @@ fn database_error(error: &sqlx::Error) -> ApiError {
 mod tests {
     use erpcraft_api::ErrorDetail;
     use erpcraft_auth::{CredentialRefusal, TokenRefusal};
+    use erpcraft_core::permissions::Refusal;
 
     use super::*;
 
@@ -180,6 +199,35 @@ mod tests {
         let detail = ErrorDetail { field: "abbr".to_owned(), issue: "required".to_owned() };
         let invalid = api_error(&ServerError::Records(RecordError::Invalid(vec![detail.clone()])));
         assert_eq!((invalid.code, invalid.details), (ErrorCode::ValidationFailed, vec![detail]));
+    }
+
+    #[test]
+    fn a_hidden_record_reads_exactly_like_a_missing_one() {
+        let hidden = api_error(&ServerError::Hidden(RecordError::Refused(Refusal::NoRule)));
+        let missing = api_error(&ServerError::Records(RecordError::NotFound));
+        assert_eq!(
+            (hidden.code, hidden.message, hidden.details),
+            (missing.code, missing.message, missing.details)
+        );
+    }
+
+    #[test]
+    fn a_malformed_request_says_what_was_expected_and_keeps_its_cause() {
+        let cause = "x".parse::<i64>().unwrap_err();
+        let error = ServerError::malformed("The id is not a whole number.", cause);
+        let shown = api_error(&error);
+        let expected = (ErrorCode::BadRequest, "The id is not a whole number.");
+        assert_eq!((shown.code, shown.message.as_str()), expected);
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[test]
+    fn a_stored_response_that_is_not_json_is_internal_and_keeps_its_cause() {
+        let source = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        let error = ServerError::StoredJson { what: "not JSON", source };
+        let shown = api_error(&error);
+        assert_eq!((shown.code, shown.message.as_str()), (ErrorCode::Internal, INTERNAL_MESSAGE));
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]

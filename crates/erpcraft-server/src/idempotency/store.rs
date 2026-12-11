@@ -147,7 +147,8 @@ pub(crate) async fn claim(
 /// Stores `reply` on `claim`'s row, on the write's transaction.
 ///
 /// # Errors
-/// [`ServerError::Database`], or [`ServerError::Internal`] if the reply can't be written.
+/// [`ServerError::Database`], [`ServerError::Internal`] for a status that does not fit, or
+/// [`ServerError::StoredJson`] if the reply can't be written.
 pub(crate) async fn save(
     conn: &mut PgConnection,
     claim: &Claim<'_>,
@@ -160,7 +161,10 @@ pub(crate) async fn save(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()
-        .map_err(|_| ServerError::Internal("a response could not be written as JSON"))?;
+        .map_err(|source| ServerError::StoredJson {
+            what: "a response could not be written as JSON",
+            source,
+        })?;
     sqlx::query(SAVE)
         .bind(claim.principal.tenant_id.0)
         .bind(claim.principal.user_id.0)
@@ -189,7 +193,10 @@ fn stored_reply(
     let data = body
         .map(|text| serde_json::from_str::<Value>(&text))
         .transpose()
-        .map_err(|_| ServerError::Internal("a stored idempotent response is not JSON"))?;
+        .map_err(|source| ServerError::StoredJson {
+            what: "a stored idempotent response is not JSON",
+            source,
+        })?;
     Ok(Reply { status, data, location })
 }
 

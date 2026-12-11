@@ -121,7 +121,7 @@ async fn record_key(
     };
     let Path(mut params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
         .await
-        .map_err(|_| ServerError::BadRequest("The path could not be read."))?;
+        .map_err(|source| ServerError::malformed("The path could not be read.", source))?;
     let value =
         params.remove(param).ok_or(ServerError::Internal("a record path lacks its parameter"))?;
     if param == NAME_PARAM {
@@ -130,5 +130,7 @@ async fn record_key(
     value
         .parse::<i64>()
         .map(RecordKey::Id)
-        .map_err(|_| ServerError::BadRequest("The id in the path is not a whole number."))
+        .map_err(|source| {
+            ServerError::malformed("The id in the path is not a whole number.", source)
+        })
 }

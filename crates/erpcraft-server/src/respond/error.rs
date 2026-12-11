@@ -2,6 +2,7 @@
 //! [`ServerError`]: every way a request can fail, with its cause kept for the log. What the
 //! client sees is decided in one place, `super::map::api_error`.
 
+use axum::extract::rejection::BytesRejection;
 use erpcraft_auth::AuthError;
 use erpcraft_auth::clock::Timestamp;
 use erpcraft_records::RecordError;
@@ -30,9 +31,39 @@ pub(crate) enum ServerError {
     /// The request could not be read; the text says which part, safely.
     #[error("bad request: {0}")]
     BadRequest(&'static str),
+    /// A read of one record that the user may not see. The client is answered exactly as for
+    /// a missing record, so a refusal never tells it the record exists; the refusal (the
+    /// source) goes to the log only.
+    #[error("the record is hidden from this user")]
+    Hidden(#[source] RecordError),
     /// The body is over the limit.
     #[error("the body is too large")]
     PayloadTooLarge,
+    /// The body could not be read: over the limit (shown as [`ServerError::PayloadTooLarge`])
+    /// or cut off.
+    #[error("the body could not be read")]
+    BodyRejected(#[source] BytesRejection),
+    /// Part of the request (the body's JSON, the path, the query) is not what the route takes.
+    #[error("the request is malformed: {message}")]
+    Malformed {
+        /// What the client is told, safely: what the part should be.
+        message: &'static str,
+        /// Why it could not be read (serde's, Axum's or the parser's error).
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// A time could not be written in ISO 8601.
+    #[error("a time is outside the calendar's range")]
+    TimeOutOfRange(#[source] jiff::Error),
+    /// A stored idempotent response could not be written as, or read back from, JSON.
+    #[error("{what}")]
+    StoredJson {
+        /// Which way it failed.
+        what: &'static str,
+        /// serde's error.
+        #[source]
+        source: serde_json::Error,
+    },
     /// No route has this path.
     #[error("no such route")]
     NotFound,
@@ -69,6 +100,14 @@ pub(crate) enum ServerError {
 }
 
 impl ServerError {
+    /// [`ServerError::Malformed`]: the client is told `message`; `source` goes to the log.
+    pub(crate) fn malformed(
+        message: &'static str,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::Malformed { message, source: source.into() }
+    }
+
     /// The sign-in service's error, with a lock's end turned into seconds from `now`.
     pub(crate) fn from_auth(error: AuthError, now: Timestamp) -> Self {
         match error {

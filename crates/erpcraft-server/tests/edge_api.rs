@@ -9,20 +9,18 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use erpcraft_api::REQUEST_ID_HEADER;
-use erpcraft_auth::AuthService;
-use erpcraft_auth::clock::SystemClock;
 use erpcraft_server::{AppState, Config, PoolSettings, RateLimits, app, connect_lazy};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use common::{CLIENT, Fixture, PASSWORD, TENANT_NAME, US, request};
+use common::{CLIENT, Fixture, PASSWORD, TENANT_NAME, US, request, send_to};
 
 const COMPANIES: &str = "/api/v1/companies";
 
@@ -60,8 +58,7 @@ async fn readiness_is_503_while_the_database_is_out_of_reach() {
         PoolSettings { acquire_timeout: Duration::from_millis(500), ..PoolSettings::default() };
     let missing = fixture.db.admin.clone().database("erpcraft_no_such_database");
     let pool = connect_lazy(missing, &settings);
-    let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).unwrap();
-    let state = AppState::with_auth(pool, auth, Config::default()).unwrap();
+    let state = AppState::new(pool, Config::default()).unwrap();
     let router = app(state).layer(MockConnectInfo(CLIENT));
     let ready = router.clone().oneshot(get("/readyz")).await.unwrap();
     assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -158,33 +155,80 @@ fn assert_limited(reply: &common::Reply) {
     assert_eq!(reply.header("x-ratelimit-remaining"), Some("0"));
 }
 
+/// Tries of a rate-limit sequence before giving up. A try that straddles a minute boundary is
+/// run again on a fresh bucket; two in a row would need a try to last a minute.
+const WINDOW_TRIES: u8 = 3;
+
+/// Whether `replies` all fell in one rate-limit window. Within a window the seconds to its end
+/// (`X-RateLimit-Reset`) only fall, so a rise means a minute boundary passed between two
+/// replies, and the counts after it started again.
+fn in_one_window(replies: &[common::Reply]) -> bool {
+    let resets: Vec<u64> = replies
+        .iter()
+        .map(|reply| reply.header("x-ratelimit-reset").expect("a gated reply").parse().unwrap())
+        .collect();
+    resets.windows(2).all(|pair| pair[1] <= pair[0])
+}
+
+/// Runs `sequence` (given the try's number, to pick a fresh bucket) until its replies fall in
+/// one window, and returns them. Windows follow the database's clock in whole minutes, so a
+/// test can't place itself in one; it notices a boundary instead, without sleeping.
+async fn within_one_window<F, Fut>(mut sequence: F) -> Vec<common::Reply>
+where
+    F: FnMut(u8) -> Fut,
+    Fut: std::future::Future<Output = Vec<common::Reply>>,
+{
+    for attempt in 0..WINDOW_TRIES {
+        let replies = sequence(attempt).await;
+        if in_one_window(&replies) {
+            return replies;
+        }
+    }
+    panic!("every try straddled a minute boundary");
+}
+
 #[tokio::test]
 async fn a_principal_over_its_limit_is_refused_until_the_window_ends() {
     let fixture = Fixture::with_config(small_limits(100, 3, 100)).await;
-    let user = fixture.user("ana@example.com", &[]).await;
-    for remaining in ["2", "1", "0"] {
-        let reply = fixture.call(&user, (Method::GET, "/api/v1/currencies/USD"), None).await;
+    let shared = &fixture;
+    let replies = within_one_window(move |attempt| async move {
+        let user = shared.user(&format!("ana{attempt}@example.com"), &[]).await;
+        let mut replies = Vec::new();
+        for _ in 0..4 {
+            replies.push(shared.call(&user, (Method::GET, "/api/v1/currencies/USD"), None).await);
+        }
+        replies
+    })
+    .await;
+    let (allowed, over) = replies.split_at(3);
+    for (reply, remaining) in allowed.iter().zip(["2", "1", "0"]) {
         assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
         assert_eq!(reply.header("x-ratelimit-limit"), Some("3"));
         assert_eq!(reply.header("x-ratelimit-remaining"), Some(remaining));
-        assert!(reply.header("x-ratelimit-reset").is_some());
     }
-    assert_limited(&fixture.call(&user, (Method::GET, "/api/v1/currencies/USD"), None).await);
+    assert_limited(&over[0]);
     fixture.finish().await;
 }
 
 #[tokio::test]
 async fn writes_have_their_own_tighter_limit() {
     let fixture = Fixture::with_config(small_limits(100, 100, 1)).await;
-    let user = fixture.user("ana@example.com", &["System Manager"]).await;
+    let shared = &fixture;
     let patch = json!({ "tax_id": "T-1" });
-    let path = (Method::PATCH, "/api/v1/companies/Test%20Co");
-    let first = fixture.write(&user, path.clone(), (Some(&patch), "w1")).await;
-    assert_eq!(first.status, StatusCode::OK, "{first:?}");
-    assert_eq!(first.header("x-ratelimit-limit"), Some("1"));
-    assert_limited(&fixture.write(&user, path, (Some(&patch), "w2")).await);
-    let read = fixture.call(&user, (Method::GET, "/api/v1/companies/Test%20Co"), None).await;
-    assert_eq!(read.status, StatusCode::OK, "reads still pass: {read:?}");
+    let patch = &patch;
+    let path = "/api/v1/companies/Test%20Co";
+    let replies = within_one_window(move |attempt| async move {
+        let user = shared.user(&format!("ana{attempt}@example.com"), &["System Manager"]).await;
+        let first = shared.write(&user, (Method::PATCH, path), (Some(patch), "w1")).await;
+        let second = shared.write(&user, (Method::PATCH, path), (Some(patch), "w2")).await;
+        let read = shared.call(&user, (Method::GET, path), None).await;
+        vec![first, second, read]
+    })
+    .await;
+    assert_eq!(replies[0].status, StatusCode::OK, "{:?}", replies[0]);
+    assert_eq!(replies[0].header("x-ratelimit-limit"), Some("1"));
+    assert_limited(&replies[1]);
+    assert_eq!(replies[2].status, StatusCode::OK, "reads still pass: {:?}", replies[2]);
     fixture.finish().await;
 }
 
@@ -193,11 +237,24 @@ async fn an_address_over_its_limit_is_refused_on_the_sign_in_routes() {
     let fixture = Fixture::with_config(small_limits(2, 100, 100)).await;
     let user = fixture.user("ana@example.com", &[]).await;
     let body = json!({ "tenant": TENANT_NAME, "email": user.email, "password": PASSWORD });
-    let sign_in = || request(None, (Method::POST, "/api/v1/auth/sign-in"), (Some(&body), None));
-    for _ in 0..2 {
-        let reply = fixture.send(sign_in()).await;
+    let (pool, body) = (&fixture.pool, &body);
+    let replies = within_one_window(move |attempt| async move {
+        // Each try comes from its own address, so it starts with an empty bucket.
+        let host = Ipv4Addr::new(192, 0, 2, attempt.saturating_add(10));
+        let address = SocketAddr::new(IpAddr::V4(host), 40_000);
+        let state = AppState::new(pool.clone(), small_limits(2, 100, 100)).unwrap();
+        let router = app(state).layer(MockConnectInfo(address));
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            let sign_in = request(None, (Method::POST, "/api/v1/auth/sign-in"), (Some(body), None));
+            replies.push(send_to(&router, sign_in).await);
+        }
+        replies
+    })
+    .await;
+    for reply in &replies[..2] {
         assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
     }
-    assert_limited(&fixture.send(sign_in()).await);
+    assert_limited(&replies[2]);
     fixture.finish().await;
 }

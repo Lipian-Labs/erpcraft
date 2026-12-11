@@ -8,10 +8,35 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use erpcraft_server::{AppState, Settings, app, connect_lazy};
+use erpcraft_server::{AppState, Settings, StartError, app, connect_lazy};
 use sqlx::postgres::PgConnectOptions;
+use thiserror::Error;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+
+/// Why the server could not start, or stopped serving.
+#[derive(Debug, Error)]
+enum ServeError {
+    /// The database URL could not be read. Its parse error is not kept: it could repeat the
+    /// URL, password and all.
+    #[error("ERPCRAFT_DATABASE_URL is not a valid Postgres URL")]
+    DatabaseUrl,
+    /// The app could not be built.
+    #[error("the app could not be built")]
+    Start(#[source] StartError),
+    /// The listen address could not be bound.
+    #[error("could not listen on {address}")]
+    Listen {
+        /// The address asked for.
+        address: SocketAddr,
+        /// Why not.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Serving failed after it started.
+    #[error("serving failed")]
+    Serve(#[source] std::io::Error),
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -27,7 +52,8 @@ async fn main() -> ExitCode {
     match serve(settings).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(error = %error, "the server stopped");
+            let error: &(dyn std::error::Error + 'static) = &error;
+            tracing::error!(error, "the server stopped");
             ExitCode::FAILURE
         }
     }
@@ -44,20 +70,24 @@ fn start_logging(filter: &str) {
 }
 
 /// Builds the app and serves it until a shutdown signal.
-async fn serve(settings: Settings) -> Result<(), String> {
-    // The URL's parse error is not shown: it could repeat the URL, password and all.
-    let options = PgConnectOptions::from_str(&settings.database_url)
-        .map_err(|_| "ERPCRAFT_DATABASE_URL is not a valid Postgres URL".to_owned())?;
+async fn serve(settings: Settings) -> Result<(), ServeError> {
+    let options = connect_options(&settings.database_url)?;
     let pool = connect_lazy(options, &settings.pool);
-    let state = AppState::new(pool, settings.config.clone()).map_err(|error| error.to_string())?;
-    let listener = TcpListener::bind(settings.listen)
-        .await
-        .map_err(|error| format!("could not listen on {}: {error}", settings.listen))?;
-    tracing::info!(listen = %settings.listen, "serving");
+    let state = AppState::new(pool, settings.config.clone()).map_err(ServeError::Start)?;
+    let address = settings.listen;
+    let listener =
+        TcpListener::bind(address).await.map_err(|source| ServeError::Listen { address, source })?;
+    tracing::info!(listen = %address, "serving");
     axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .map_err(|error| format!("serving failed: {error}"))
+        .map_err(ServeError::Serve)
+}
+
+/// The connection options in `url`; its parse error is dropped, never logged (it could repeat
+/// the password).
+fn connect_options(url: &str) -> Result<PgConnectOptions, ServeError> {
+    PgConnectOptions::from_str(url).map_err(|_| ServeError::DatabaseUrl)
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM where there is one. If a signal can't be watched, the
@@ -93,4 +123,28 @@ async fn terminate() {
 #[cfg(not(unix))]
 async fn terminate() {
     std::future::pending::<()>().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    #[test]
+    fn a_bad_database_url_is_refused_without_repeating_it() {
+        let error = connect_options("postgres://ana:hunter2@db:not-a-port/erp").unwrap_err();
+        assert!(matches!(error, ServeError::DatabaseUrl));
+        assert!(error.source().is_none());
+        assert!(!format!("{error} {error:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_listen_failure_keeps_its_cause() {
+        let source = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let address = SocketAddr::from(([127, 0, 0, 1], 8080));
+        let error = ServeError::Listen { address, source };
+        assert_eq!(error.to_string(), "could not listen on 127.0.0.1:8080");
+        assert!(error.source().is_some());
+    }
 }

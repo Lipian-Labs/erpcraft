@@ -16,14 +16,14 @@ const ISO_8601_UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
 /// real one).
 ///
 /// # Errors
-/// [`ServerError::Internal`] for a time outside jiff's range (years -9999 to 9999).
+/// [`ServerError::TimeOutOfRange`], with jiff's error as its source, for a time outside jiff's
+/// range (years -9999 to 9999).
 pub(crate) fn iso_8601(time: Timestamp) -> Result<String, ServerError> {
     let seconds = time
         .unix_micros()
         .checked_div_euclid(MICROS_PER_SECOND)
         .ok_or(ServerError::Internal("a timestamp could not be divided into seconds"))?;
-    let instant = jiff::Timestamp::from_second(seconds)
-        .map_err(|_| ServerError::Internal("a timestamp is outside the calendar's range"))?;
+    let instant = jiff::Timestamp::from_second(seconds).map_err(ServerError::TimeOutOfRange)?;
     Ok(instant.strftime(ISO_8601_UTC).to_string())
 }
 
@@ -48,7 +48,9 @@ mod tests {
     }
 
     #[test]
-    fn a_time_outside_the_calendar_is_an_error_not_a_panic() {
-        assert!(iso_8601(Timestamp::from_unix_micros(i64::MAX)).is_err());
+    fn a_time_outside_the_calendar_is_an_error_not_a_panic_and_keeps_its_cause() {
+        let error = iso_8601(Timestamp::from_unix_micros(i64::MAX)).unwrap_err();
+        assert!(matches!(error, ServerError::TimeOutOfRange(_)), "{error:?}");
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

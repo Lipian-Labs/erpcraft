@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -100,7 +101,7 @@ impl Settings {
         let mut config = Config::default();
         if let Some(secs) = lookup(REQUEST_TIMEOUT_SECS) {
             let secs = positive(&secs).ok_or(SettingsError::Invalid(REQUEST_TIMEOUT_SECS))?;
-            config.request_timeout = Duration::from_secs(u64::from(secs));
+            config.request_timeout = Duration::from_secs(u64::from(secs.get()));
         }
         let log_filter = lookup(LOG).unwrap_or_else(|| DEFAULT_LOG_FILTER.to_owned());
         Ok(Self { database_url, listen, pool, config, log_filter })
@@ -108,8 +109,8 @@ impl Settings {
 }
 
 /// `text` as a number above zero.
-fn positive(text: &str) -> Option<u32> {
-    text.trim().parse::<u32>().ok().filter(|value| *value > 0)
+fn positive(text: &str) -> Option<NonZeroU32> {
+    text.trim().parse::<NonZeroU32>().ok()
 }
 
 /// `role` if it is a plain lower-case Postgres identifier, the only kind ERPCraft's roles use.
@@ -164,7 +165,7 @@ mod tests {
         .unwrap();
         assert_eq!(settings.listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(settings.pool.role.as_deref(), Some("erpcraft_app"));
-        assert_eq!(settings.pool.max_connections, 4);
+        assert_eq!(settings.pool.max_connections.get(), 4);
         assert_eq!(settings.config.request_timeout, Duration::from_secs(5));
         for (name, bad) in [
             (LISTEN, "localhost"),

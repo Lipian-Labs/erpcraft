@@ -21,7 +21,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use erpcraft_api::{RefreshRequest, SessionResponse, SignInRequest};
-use erpcraft_auth::clock::{Clock, SystemClock};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{AuthError, CredentialRefusal, SessionTokens, SignIn};
 use serde::de::DeserializeOwned;
@@ -96,7 +95,8 @@ async fn signed_in(
     let unknown = AuthError::InvalidCredentials(CredentialRefusal::UnknownEmail);
     let tenant = find_tenant(state.pool(), &tenant).await?.ok_or(ServerError::Auth(unknown))?;
     let request = SignIn { email: &email, password, client_address: peer.ip() };
-    let tokens = state.auth().sign_in(tenant, request).await.map_err(from_auth)?;
+    let tokens =
+        state.auth().sign_in(tenant, request).await.map_err(|error| from_auth(state, error))?;
     session_response(&tokens)
 }
 
@@ -107,32 +107,29 @@ async fn refreshed(
 ) -> Result<SessionResponse, ServerError> {
     let RefreshRequest { refresh_token } = read_body(body)?;
     let tenant = tenant_from_headers(state.pool(), headers).await?;
-    let tokens = state.auth().refresh(tenant, &refresh_token).await.map_err(from_auth)?;
+    let refreshed = state.auth().refresh(tenant, &refresh_token).await;
+    let tokens = refreshed.map_err(|error| from_auth(state, error))?;
     session_response(&tokens)
 }
 
 async fn signed_out(state: &AppState, headers: &HeaderMap) -> Result<(), ServerError> {
     let token = bearer_token(headers).ok_or(ServerError::Unauthenticated)?;
     let tenant = tenant_from_headers(state.pool(), headers).await?;
-    state.auth().sign_out(tenant, token).await.map_err(from_auth)
+    state.auth().sign_out(tenant, token).await.map_err(|error| from_auth(state, error))
 }
 
-/// erpcraft-auth's error, a lock's end measured from the system clock (the service's own clock
-/// is private to it; in production both are the system clock).
-fn from_auth(error: AuthError) -> ServerError {
-    ServerError::from_auth(error, SystemClock.now())
-}
+/// The text of a sign-in route's body that is not the JSON it takes.
+const NOT_THIS_ROUTES_JSON: &str = "The body is not the JSON object this route takes.";
 
 fn read_body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, ServerError> {
-    let bytes = body.map_err(|rejection| {
-        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ServerError::PayloadTooLarge
-        } else {
-            ServerError::BadRequest("The body could not be read.")
-        }
-    })?;
+    let bytes = body.map_err(ServerError::BodyRejected)?;
     serde_json::from_slice(&bytes)
-        .map_err(|_| ServerError::BadRequest("The body is not the JSON object this route takes."))
+        .map_err(|source| ServerError::malformed(NOT_THIS_ROUTES_JSON, source))
+}
+
+/// erpcraft-auth's error, a lock's end measured from the clock the service reads.
+fn from_auth(state: &AppState, error: AuthError) -> ServerError {
+    ServerError::from_auth(error, state.now())
 }
 
 fn session_response(tokens: &SessionTokens) -> Result<SessionResponse, ServerError> {

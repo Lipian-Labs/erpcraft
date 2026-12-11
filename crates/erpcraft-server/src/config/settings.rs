@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`Config`], the app's timeouts and limits, and [`PoolSettings`], the database pool's.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::limits::{RateLimits, RetryPolicy};
 
 /// How long one request may take, from the first byte read to the response, before it is
-/// answered `UNAVAILABLE` and its work dropped (an open transaction rolls back).
+/// answered `UNAVAILABLE` and its work dropped. Whether a write was kept is then unknown: a
+/// timeout while `COMMIT`'s reply is awaited may leave it committed. The caller retries it with
+/// the same idempotency key, which is safe because the change and its stored response commit
+/// together (the retry replays it if it was kept, and runs it once if not).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest request body accepted, in bytes (1 MiB); a larger one is `PAYLOAD_TOO_LARGE`.
@@ -19,8 +23,9 @@ pub const DEFAULT_IDEMPOTENCY_LIFETIME: Duration = Duration::from_hours(24);
 /// How long the readiness check waits for the database.
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Most connections the pool opens.
-pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+/// Most connections the pool opens: 10. Never zero (sqlx panics on a pool of none), so the type
+/// says so; `MIN` is 1.
+pub const DEFAULT_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::MIN.saturating_add(9);
 
 /// How long a request waits for a free connection before it is answered `UNAVAILABLE`.
 pub const DEFAULT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -75,7 +80,7 @@ impl Default for Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolSettings {
     /// See [`DEFAULT_MAX_CONNECTIONS`].
-    pub max_connections: u32,
+    pub max_connections: NonZeroU32,
     /// See [`DEFAULT_ACQUIRE_TIMEOUT`].
     pub acquire_timeout: Duration,
     /// See [`DEFAULT_STATEMENT_TIMEOUT`].
@@ -102,5 +107,15 @@ impl Default for PoolSettings {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             role: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_pool_has_ten_connections() {
+        assert_eq!(PoolSettings::default().max_connections.get(), 10);
     }
 }
