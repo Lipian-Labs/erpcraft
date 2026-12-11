@@ -44,6 +44,8 @@
 //! `--cfg erpcraft_kani_large` and CI leaves them out. `en_us`, `de_de`, `en_in` and `fr_ca`
 //! have each passed once, on the machine above. **`fr_fr` and `de_ch` have never been run**:
 //! they are written and waiting for a machine with more memory (64 GB or more is the guess).
+//! `.github/workflows/large-proofs.yml` runs all of these on larger runners, monthly and on demand
+//! (`docs/ci.md`).
 //! Until a runner can hold them, the six formats' round trip rests in CI on the unit tests. To
 //! run one where there is room:
 //!

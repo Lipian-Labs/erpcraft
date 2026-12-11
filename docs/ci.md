@@ -1,0 +1,104 @@
+# How CI works
+
+Four workflows in `.github/workflows/` check and merge changes. This page shows what runs when, on which runner, and who can start it. Read it before changing a workflow or moving jobs to another runner provider.
+
+## A pull request, from opening to merge
+
+```mermaid
+flowchart TD
+    open([Pull request opened or pushed]) --> who{Who opened it?}
+    who -- a maintainer --> fast
+    who -- an outside contributor --> wait[Nothing runs until a maintainer<br/>approves the workflow run]
+    wait --> fast
+    fast[Fast checks: format, clippy,<br/>licences and SPDX headers, names] --> pending[ci is pending:<br/>waiting for ci-approved]
+    pending --> review[Review: CodeRabbit and a maintainer]
+    review --> label1[A maintainer adds ci-approved]
+    label1 --> heavy[Heavy checks: tests on Linux and Windows,<br/>Postgres, Lean, Verus, Kani, blueprint]
+    heavy --> green{Every job passed?}
+    green -- no --> fix[Fix and push:<br/>fast and heavy checks run again]
+    fix --> heavy
+    green -- yes --> ok[ci is green]
+    ok --> label2[A maintainer adds merge-approved]
+    label2 --> merge([Auto-merge lands it on develop<br/>once ci is green and threads are resolved])
+```
+
+The two labels are the two decisions a maintainer makes: `ci-approved` spends runner time on a change, `merge-approved` lets it land. Only people with write access can add labels.
+
+## The jobs of `ci.yml`
+
+```mermaid
+flowchart LR
+    subgraph always [Every push to a pull request]
+        start[Mark ci pending]
+        checks[Format and clippy]
+        licences[Licences and SPDX headers]
+    end
+    subgraph approved [Only with ci-approved, or on develop and main]
+        rust[Rust tests<br/>Linux and Windows]
+        postgres[Postgres<br/>ledger constraints]
+        lean[Lean model]
+        verus[Verus<br/>ledger kernel]
+        kani[Kani<br/>7 runners side by side]
+        blueprint[Blueprint and<br/>proof report]
+        verus --> blueprint
+        kani --> blueprint
+    end
+    start --> gate
+    checks --> gate
+    licences --> gate
+    rust --> gate
+    postgres --> gate
+    lean --> gate
+    blueprint --> gate
+    gate[CI gate] --> status([Posts the commit status ci:<br/>the one required check])
+```
+
+Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.
+
+## The large proofs
+
+Nine Kani proofs need more memory than that. They are compiled only with `--cfg erpcraft_kani_large`, so `ci.yml` never sees them. `large-proofs.yml` runs each on its own larger runner.
+
+```mermaid
+flowchart TD
+    month([First day of the month]) --> plan
+    hand([A maintainer starts it by hand,<br/>all proofs or one]) --> plan
+    plan{Both runner variables set,<br/>and this is not a fork?}
+    plan -- no --> skip([Nothing runs, nothing is billed])
+    plan -- yes --> choose[Choose the proofs<br/>standard runner, free]
+    choose --> r32[32 GB runner, one per proof:<br/>en_us, de_de, en_in, fr_ca text round trips,<br/>fr_fr and fr_ca reading, series name]
+    choose --> r64[64 GB runner, one per proof:<br/>fr_fr and de_ch text round trips]
+    r32 --> out[Result, time and peak memory<br/>in the run summary; log kept 30 days]
+    r64 --> out
+```
+
+| Variable | Size | With Blacksmith |
+|---|---|---|
+| `LARGE_PROOFS_RUNNER_32GB` | 32 GB | `blacksmith-8vcpu-ubuntu-2404` |
+| `LARGE_PROOFS_RUNNER_64GB` | 64 GB | `blacksmith-16vcpu-ubuntu-2404` |
+
+Only a maintainer can start it by hand, and the run's summary names the branch and commit it checked, so a result from a feature branch is not mistaken for `develop`'s. The workflow does not gate merging. A broken large proof is found by the next monthly run, or at once when a maintainer runs it after changing that code; that holds only while both runner variables are set and the monthly run itself completes, so a skipped or failed run needs looking at, not ignoring. Its timeouts cap one full run at 14 runner-hours in the worst case; the measured proofs take 13 to 37 minutes each, and the three never-run ones are unknown.
+
+## Who can start what
+
+| Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
+|---|---|---|---|---|---|
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci` | posts the `ci` commit status | no |
+| `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
+| `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
+| `large-proofs.yml` | monthly, by hand | `develop` on the monthly run; the branch chosen when started by hand | `contents: read` | nothing beyond reading the code | yes |
+
+What keeps an outside pull request from doing harm:
+
+- **Approval before the pull request's code runs.** The repository requires a maintainer's approval for workflow runs from every outside contributor. This does not cover `triage.yml`: it runs on `pull_request_target`, which GitHub starts without that approval (see the last point).
+- **No secrets.** The repository has none. On the `pull_request` event a fork's pull request gets a read-only token whatever the workflow asks for; `triage.yml` is the exception, with a token that can write.
+- **No paid minutes.** The only workflow on paid runners cannot be started by a pull request.
+- **Labels are maintainers' only.** `ci-approved` and `merge-approved` cannot be added by the author of an outside pull request.
+- **`triage.yml` runs on `pull_request_target`,** which has a token that can write. It is safe only while it never checks out or runs the pull request's code; keep it that way.
+
+## Known gaps
+
+- **A fork's pull request cannot turn `ci` green.** The "Mark ci pending" and "CI gate" jobs post a commit status, and a fork's read-only token cannot. Until that is changed (a second workflow on `workflow_run` that posts the status, or the gate as a plain required job), an outside contribution has to be pushed to a branch in this repository by a maintainer to merge. Tracked in #32.
+- **Clippy runs before `ci-approved`.** It compiles build scripts from the pull request. Approval before the run covers it for outside contributors; #32 has the choice of moving it behind the label.
+- **Actions are pinned to tags, not commit SHAs** (#32).
+- **"Label by changed files" fails to start** in this repository (#32).
