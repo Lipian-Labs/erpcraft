@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-client"
+description = "A typed client for ERPCraft's HTTP API, for native programs and the browser (wasm32): sign-in, records by name or id, idempotent writes with retries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The wire shapes the server writes: the envelope, error codes, sign-in bodies, header names.
+erpcraft-api = { path = "../erpcraft-api" }
+# Typed records: a record type's struct goes through JSON on its way to and from the wire.
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+
+# Native: HTTPS over the platform's TLS, the same reqwest and TLS as erpcraft-files. No `json`
+# or `query` feature: bodies and query strings are written here, so the client builds the same
+# on both targets. The timer that waits between retries is tokio's, which reqwest's native
+# transport runs on already (no runtime is added: the caller's runtime drives both).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+tokio = { version = "1.54.1", features = ["time"] }
+
+# The browser: reqwest goes through `fetch`, whose TLS is the browser's; random bytes come from
+# the Web Crypto API (`wasm_js`); the wait between retries is a `setTimeout` future.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
+gloo-timers = { version = "0.3.0", features = ["futures"] }
+reqwest = { version = "0.13.5", default-features = false }
+
+[dev-dependencies]
+# The tests' typed record derives its JSON form.
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true
