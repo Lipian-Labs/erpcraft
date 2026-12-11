@@ -24,6 +24,7 @@ mod error;
 mod ident;
 pub mod naming;
 mod permissions;
+mod record_idents;
 mod routes;
 mod schema;
 mod single;

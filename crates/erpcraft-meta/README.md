@@ -37,6 +37,7 @@ Change the definition, never the generated output (`.claude/skills/erpcraft-sche
 | `src/permissions/check.rs` | The checks `Schema::new` runs on each record type's rules, and `permission_rule_problem` (ported from Frappe's `validate_permissions`, MIT) |
 | `src/permissions/defaults.rs` | `default_permissions`, `default_roles`: what the platform seeds for every tenant |
 | `src/permissions/columns.rs` | `Schema::table_ident`, `Schema::link_columns`: the checked identifiers permission SQL is built from |
+| `src/record_idents.rs` | `Schema::column_ident`, `Schema::child_table_ident`: the checked identifiers `erpcraft-records` reads and writes any record type with |
 | `src/single.rs` | The checks only single record types need: no link to a single, no table or unique field on one, no plural |
 | `src/naming/mod.rs` | Numbering series: declares the files below and re-exports the pattern, the context, the errors and the counter's limits |
 | `src/naming/pattern.rs` | `SeriesPattern::parse`: a pattern as typed parts (`Part`, `DateToken`), and `check_name_length`; GPL-3.0-only, ported from Frappe's `naming.py` (MIT) and ERPNext's naming variables |
