@@ -90,33 +90,38 @@ def blocks_banner(background, ink):
     return frame(width, height, background, ink, style, content)
 
 
-# The Bruno Ace lettering: sizes in pixels, and the space added between letters.
-ACE_TITLE_SIZE, ACE_TITLE_TRACK = 190, 26
-ACE_MAKER_SIZE, ACE_MAKER_TRACK = 34, 12
-# The C is open to the right, which leaves a hole before the next letter: font units taken off.
-ACE_TIGHTEN = {"C": 90}
+# The Bruno Ace lettering: sizes in pixels, and the space left between one letter's ink and the
+# next letter's.
+ACE_TITLE_SIZE, ACE_TITLE_SPACE = 190, 34
+ACE_MAKER_SIZE, ACE_MAKER_SPACE = 34, 13
+# The C is open on the right, which leaves a hole before the next letter and made the title read
+# as ERPC RAFT. Font units taken off the space after a letter; the F gets a little more, so
+# that its arm does not run into the bar of the T.
+ACE_TIGHTEN = {"C": 170, "F": -110}
 ACE_GAP = 46
 LETTER_DELAY = 0.09
 RULE_DROP, RULE_HEIGHT = 18, 4
 
 
-def outlined(font, text, size, track):
-    """Each letter of `text` as (x, path), the line's width, and the scale from font units."""
+def outlined(font, text, size, space):
+    """Each letter of `text` as (x, path), the line's width, and the scale from font units.
+    Letters are set by their ink, not their advance, so the gaps between them look even."""
     scale = size / font["unitsPerEm"]
     x, out = 0.0, []
     for ch in text:
         if ch == " ":
-            x += font["space"] * scale + track
+            x += font["space"] * scale
             continue
         glyph = font["glyphs"][ch]
-        out.append((x, glyph["path"]))
-        x += (glyph["advance"] - ACE_TIGHTEN.get(ch, 0)) * scale + track
-    return out, x - track, scale
+        out.append((x - glyph["left"] * scale, glyph["path"]))
+        ink = glyph["right"] - glyph["left"] - ACE_TIGHTEN.get(ch, 0)
+        x += ink * scale + space
+    return out, x - space, scale
 
 
 def ace_banner(font, background, ink):
-    title, title_w, title_s = outlined(font, TITLE, ACE_TITLE_SIZE, ACE_TITLE_TRACK)
-    maker, maker_w, maker_s = outlined(font, MAKER, ACE_MAKER_SIZE, ACE_MAKER_TRACK)
+    title, title_w, title_s = outlined(font, TITLE, ACE_TITLE_SIZE, ACE_TITLE_SPACE)
+    maker, maker_w, maker_s = outlined(font, MAKER, ACE_MAKER_SIZE, ACE_MAKER_SPACE)
     width = round(title_w + 2 * PAD)
     title_y = PAD + font["capHeight"] * title_s
     maker_y = title_y + ACE_GAP + font["capHeight"] * maker_s

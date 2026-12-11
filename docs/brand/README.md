@@ -5,7 +5,7 @@ The banner at the top of the repository's README: ERPCRAFT with BY LIPIAN LABS u
 | File | What it holds |
 |---|---|
 | `make-banner.py` | Draws all four banners; standard library only. Run `python docs/brand/make-banner.py` after changing it |
-| `bruno-ace-outlines.json` | The outlines and widths of the letters the banner uses, taken from the Bruno Ace typeface |
+| `bruno-ace-outlines.json` | The outlines, widths and ink edges of the letters the banner uses, taken from the Bruno Ace typeface |
 | `erpcraft-banner-ace-dark.svg`, `erpcraft-banner-ace-light.svg` | The Bruno Ace lettering as outlines: lime on ink for GitHub's dark theme, dark green on lime for the light theme |
 | `erpcraft-banner-blocks-dark.svg`, `erpcraft-banner-blocks-light.svg` | The same words in pixel blocks on a 5 by 7 grid, in the same two colour pairs |
 
@@ -13,7 +13,7 @@ The banner at the top of the repository's README: ERPCRAFT with BY LIPIAN LABS u
 
 GitHub removes scripts and styles from a README, so the movement is inside the image: every letter or block is a shape with a CSS animation in the SVG's own `<style>`. In the Bruno Ace banner the letters rise into place one by one, a rule draws under them and the second line fades in. In the block banner the blocks drop into place, left to right and bottom row first. Each plays once and then holds still. A reader who asked for reduced motion gets the finished picture with no movement. The README picks the dark or light file with a `<picture>` tag.
 
-The banners hold shapes only, no font file. The script spaces the letters by their widths in the data file, and tightens the open C by hand.
+The banners hold shapes only, no font file. The script sets the letters by their ink, so the gaps look even, and adjusts two by hand: less after the C, which is open on the right, and more after the F, whose arm would run into the bar of the T.
 
 The generated files are committed, because GitHub can only show a file that is in the repository. Change the script, not the SVGs.
 
