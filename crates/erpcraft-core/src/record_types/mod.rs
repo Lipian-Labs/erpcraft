@@ -3,6 +3,7 @@
 
 mod attachment;
 mod company;
+mod company_abbr;
 mod country;
 mod currency;
 mod permission_rule;
@@ -15,6 +16,7 @@ use erpcraft_meta::{MetaError, Schema};
 
 pub use attachment::attachment;
 pub use company::company;
+pub use company_abbr::default_company_abbr;
 pub use country::country;
 pub use currency::currency;
 pub use permission_rule::permission_rule;
