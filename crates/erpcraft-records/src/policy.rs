@@ -15,9 +15,10 @@
 //!   checks the language and time zone, and revokes every session of a disabled user
 //!   (`20261213100000_users_and_sign_in.sql`). A generic write would skip all three, so create,
 //!   replace and update are refused; read, list and delete are generic.
-//! - **Attachment**: added only through `erpcraft-files`, which checks and stores the content its
-//!   read-only fields describe (`20261215100000_attachments.sql`); the rules grant no create or
-//!   write. Create, replace and update are refused; read, list and delete are generic.
+//! - **Attachment**: added and removed only through `erpcraft-files`, which checks and stores the
+//!   content its read-only fields describe (`20261215100000_attachments.sql`), asks for Write on
+//!   the record it is attached to before a delete, and sweeps the stored content after. Create,
+//!   replace, update and delete are refused; read and list are generic.
 //! - **User Permission** and **Permission Rule**: named by the server with a random value
 //!   (their definitions say so: Frappe names them by a random hash), here a UUID from Postgres.
 //!
@@ -74,7 +75,7 @@ const ISO_COUNTRIES: &str =
 const USERS: &str = "Users are created and changed through user administration, which checks the \
      email and signs a disabled user out everywhere.";
 const ATTACHMENTS: &str =
-    "Attachments are added through file upload, never through the record API.";
+    "Attachments are added and removed through file upload, never through the record API.";
 const SINGLE: &str = "A single record type has one record per tenant, which always exists: read it \
      and replace it.";
 const KEY_ON_SINGLE: &str = "A single record type's record is addressed without a name or an id.";
@@ -116,7 +117,7 @@ const PLATFORM: [Policy; 6] = [
         record_type: "attachment",
         create: Some(ATTACHMENTS),
         change: Some(ATTACHMENTS),
-        delete: None,
+        delete: Some(ATTACHMENTS),
         fixed: &[],
         random_name: false,
     },
@@ -239,6 +240,7 @@ mod tests {
             ("user", Operation::Change),
             ("attachment", Operation::Create),
             ("attachment", Operation::Change),
+            ("attachment", Operation::Delete),
             ("tenant_settings", Operation::Create),
             ("tenant_settings", Operation::Delete),
             ("tenant_settings", Operation::List),
@@ -258,7 +260,7 @@ mod tests {
             ("permission_rule", Operation::Create),
             ("currency", Operation::Change),
             ("user", Operation::Delete),
-            ("attachment", Operation::Delete),
+            ("attachment", Operation::List),
             ("tenant_settings", Operation::Change),
         ] {
             assert!(!refused(&schema, record_type, operation), "{record_type} {operation:?}");

@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 
 use crate::credentials::Bearer;
 use crate::error::ClientError;
+use crate::key::IdempotencyKey;
 
 /// The header the server sets on the answer to a write it had already done for the same key.
 pub(crate) const REPLAYED_HEADER: &str = "idempotency-replayed";
@@ -41,6 +42,8 @@ pub(crate) struct Prepared {
     pub(crate) headers: Vec<(&'static str, String)>,
     /// The JSON body, if any.
     pub(crate) body: Option<Vec<u8>>,
+    /// The idempotency key in the headers, for the errors of a failed write.
+    pub(crate) key: Option<IdempotencyKey>,
 }
 
 /// The parts of a call before it is prepared.
@@ -57,7 +60,7 @@ pub(crate) struct Call {
 }
 
 /// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key.
-pub(crate) fn prepare(call: Call, key: Option<String>) -> Prepared {
+pub(crate) fn prepare(call: Call, key: Option<IdempotencyKey>) -> Prepared {
     let mut headers = vec![("accept", JSON.to_owned())];
     match call.signature {
         Signature::Anonymous => {}
@@ -70,10 +73,10 @@ pub(crate) fn prepare(call: Call, key: Option<String>) -> Prepared {
     if call.body.is_some() {
         headers.push(("content-type", JSON.to_owned()));
     }
-    if let Some(key) = key {
-        headers.push((IDEMPOTENCY_KEY_HEADER, key));
+    if let Some(key) = &key {
+        headers.push((IDEMPOTENCY_KEY_HEADER, key.as_str().to_owned()));
     }
-    Prepared { method: call.method, url: call.url, headers, body: call.body }
+    Prepared { method: call.method, url: call.url, headers, body: call.body, key }
 }
 
 /// Whether `method` changes something, so it carries an idempotency key.
@@ -92,6 +95,8 @@ pub(crate) struct Answer {
     pub(crate) replayed: bool,
     /// The body.
     pub(crate) body: Vec<u8>,
+    /// The idempotency key the request was sent with.
+    pub(crate) key: Option<IdempotencyKey>,
 }
 
 /// The data of a successful answer, with what the server said about it.
@@ -141,13 +146,13 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
 
 /// The error of a failed answer: the server's error envelope, or just its status.
 fn failure(answer: Answer) -> ClientError {
-    let status = answer.status;
+    let Answer { status, request_id: header_id, key: idempotency_key, .. } = answer;
     match serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body) {
         Ok(Envelope { error: Some(error), meta, .. }) => {
-            let request_id = Some(meta.request_id).filter(|id| !id.is_empty());
-            ClientError::Api { status, error, request_id: request_id.or(answer.request_id) }
+            let request_id = Some(meta.request_id).filter(|id| !id.is_empty()).or(header_id);
+            ClientError::Api { status, error, request_id, idempotency_key }
         }
-        Ok(_) | Err(_) => ClientError::Http { status, request_id: answer.request_id },
+        Ok(_) | Err(_) => ClientError::Http { status, request_id: header_id, idempotency_key },
     }
 }
 
@@ -160,7 +165,12 @@ mod tests {
 
     fn answer(status: u16, body: &serde_json::Value) -> Answer {
         let body = serde_json::to_vec(body).unwrap();
-        Answer { status, request_id: Some("header-id".to_owned()), replayed: false, body }
+        let request_id = Some("header-id".to_owned());
+        Answer { status, request_id, replayed: false, body, key: Some(key()) }
+    }
+
+    fn key() -> IdempotencyKey {
+        IdempotencyKey::parse("k1").unwrap()
     }
 
     fn header<'p>(prepared: &'p Prepared, name: &str) -> Option<&'p str> {
@@ -176,7 +186,7 @@ mod tests {
             signature: Signature::Bearer(bearer),
             body: Some(b"{}".to_vec()),
         };
-        let prepared = prepare(call, Some("k1".to_owned()));
+        let prepared = prepare(call, Some(key()));
         assert_eq!(header(&prepared, "authorization"), Some("Bearer t0k"));
         assert_eq!(header(&prepared, TENANT_HEADER), Some("acme"));
         assert_eq!(header(&prepared, IDEMPOTENCY_KEY_HEADER), Some("k1"));
@@ -212,11 +222,13 @@ mod tests {
         let body = json!({"data": null, "meta": {"request_id": "r2", "cursor": null,
             "has_more": null}, "error": {"code": "VALIDATION_FAILED", "message": "Check it.",
             "details": [{"field": "abbr", "issue": "is required"}]}});
-        let Err(ClientError::Api { status, error, request_id }) =
+        let Err(ClientError::Api { status, error, request_id, idempotency_key }) =
             decode::<Record>(answer(422, &body))
         else {
             panic!("expected an API error");
         };
+        // A failed write keeps its key, to be sent again.
+        assert_eq!(idempotency_key, Some(key()));
         let detail = ErrorDetail { field: "abbr".to_owned(), issue: "is required".to_owned() };
         let expected =
             ApiError::new(ErrorCode::ValidationFailed, "Check it.").with_details(vec![detail]);
@@ -226,7 +238,9 @@ mod tests {
     #[test]
     fn a_failure_without_an_envelope_keeps_the_status_and_header_id() {
         let failed = decode::<Record>(answer(502, &json!("Bad Gateway")));
-        let Err(ClientError::Http { status, request_id }) = failed else { panic!("{failed:?}") };
+        let Err(ClientError::Http { status, request_id, .. }) = failed else {
+            panic!("{failed:?}")
+        };
         assert_eq!((status, request_id.as_deref()), (502, Some("header-id")));
     }
 
@@ -242,7 +256,8 @@ mod tests {
 
     #[test]
     fn no_content_is_success_and_a_replay_is_reported() {
-        let empty = Answer { status: 204, request_id: None, replayed: true, body: Vec::new() };
+        let empty =
+            Answer { status: 204, request_id: None, replayed: true, body: Vec::new(), key: None };
         let reply = decode_empty(empty).unwrap();
         assert!(reply.replayed && reply.meta.is_none());
         let refused = decode_empty(answer(404, &json!(null)));

@@ -3,7 +3,7 @@
 //! record read as it was (for the audit row), deleted with its rows, and audited.
 //!
 //! The record is not locked first: `SELECT … FOR NO KEY UPDATE` needs the `UPDATE` privilege,
-//! which some tables grant the application role only for deleting (attachments). A change that
+//! which not every table grants the application role (attachment grants none). A change that
 //! commits between the read and the delete makes the audit row's "before" one change old; a
 //! server that needs it exact runs the transaction at `REPEATABLE READ` or above.
 

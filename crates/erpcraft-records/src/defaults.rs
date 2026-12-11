@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from ERPNext (erpnext/setup/doctype/company/company.py),
+// Copyright (c) Frappe Technologies Pvt. Ltd. and contributors, GPL-3.0.
+// Modified by the ERPCraft contributors: translated to Rust, 2026-12-11.
 //! Server-side defaults the database cannot set: one hook per record type, run on a body before
 //! it is checked, on create and on every save (as ERPNext's `validate` runs on every save).
 //!

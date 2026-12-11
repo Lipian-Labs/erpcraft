@@ -45,7 +45,14 @@ pub(crate) fn check_body(
     let children = shape
         .children
         .iter()
-        .map(|child| check_rows(child, body.get(&child.field.name), &mut details))
+        .map(|child| {
+            // A read-only table field is never written: its key is refused above, and its rows
+            // are left as stored (no rows here means "not given", never "delete them").
+            if child.field.read_only {
+                return Vec::new();
+            }
+            check_rows(child, body.get(&child.field.name), &mut details)
+        })
         .collect();
     if details.is_empty() { Ok(CheckedBody { columns, children }) } else { Err(details) }
 }

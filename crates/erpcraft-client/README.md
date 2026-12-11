@@ -4,29 +4,31 @@ A typed client for ERPCraft's HTTP API (#13), for native programs and the browse
 
 ## How it works
 
-- **`Client::new(base_url)`** checks the URL (absolute `http` or `https`, no query or fragment; a path prefix is kept) and builds one reqwest client; clones share its connection pool and the credentials.
-- **Credentials.** `sign_in(SignInRequest)` posts to `/api/v1/auth/sign-in` and keeps the session's tokens and the tenant its body named; `refresh()` posts the refresh token to `/api/v1/auth/refresh` and keeps the new pair; `sign_out()` posts to `/api/v1/auth/sign-out` and forgets the credentials whatever the answer. `with_api_key(tenant, key)` signs with an API key instead (signing out then only forgets it). Every signed call carries `Authorization: Bearer <token or key>` and the tenant's name in `erpcraft_api::TENANT_HEADER`; a refresh carries the tenant header alone, sign-in neither.
+- **`Client::new(base_url)`** checks the URL (absolute `https`, or plain `http` only to `localhost`, `127.0.0.1` or `[::1]`; no query or fragment; a path prefix is kept) and builds one reqwest client that follows no redirect, so a token never travels to another host or scheme; clones share its connection pool and the credentials. `Client::new_insecure_http` also takes plain `http` to other hosts, for a network the caller trusts. In a browser `fetch` follows redirects itself (reqwest offers no policy there) and drops `Authorization` on a redirect to another origin.
+- **Credentials.** `sign_in(SignInRequest)` posts to `/api/v1/auth/sign-in` and keeps the session and the tenant its body named; `refresh()` posts the refresh token to `/api/v1/auth/refresh` and keeps the new pair; `with_api_key(tenant, key)` signs with an API key instead. Refreshes run one at a time across clones (an async mutex from `futures-util`, which needs no runtime and builds for wasm32): one that waited while another refreshed returns that pair instead of spending the same refresh token again, which erpcraft-auth would treat as reuse and answer by revoking the session. Every change of the credentials starts a new generation, and a refresh installs its pair only if the generation is the one it started from, so a sign-in, sign-out or API key that came meanwhile wins (`CredentialsChanged`). Every signed call carries `Authorization: Bearer <token or key>` and the tenant's name in `erpcraft_api::TENANT_HEADER`; a refresh carries the tenant header alone, sign-in neither.
 - **Records, untyped.** `list(path, &ListQuery)`, `create`, `read`, `replace` (`PUT`), `update` (`PATCH`) and `delete` on `/api/v1/<path>`, with a record named by `RecordRef::Name` (`/api/v1/<path>/<name>`, the name percent-encoded as one segment) or `RecordRef::Id` (`/api/v1/<path>/by-id/<id>`); `read_single` and `replace_single` for a single record type at `/api/v1/<path>`. A list gives a `Page` (records and the next cursor), a write a `Written` (the record as stored, and whether the server replayed an earlier answer: `idempotency-replayed: true`).
 - **Records, typed.** `client.records::<T>()` for a `T: ApiRecord` (`Serialize + DeserializeOwned`, with `const PATH`) gives the same routes reading and writing `T`; `update` takes an untyped `Record`, since a change names only some fields.
-- **Idempotent writes.** Every call but a `GET` carries an `idempotency-key`: 128 random bits as 32 hex digits, made once per call (`getrandom`) and sent unchanged on every retry, so a retry cannot apply a change twice.
+- **Idempotent writes.** Every call but a `GET` carries an `idempotency-key`: 128 random bits as 32 hex digits, made once per call (`getrandom`) and sent unchanged on every retry, so a retry cannot apply a change twice. Every failed write carries the key it used (`ClientError::idempotency_key`); `client.with_idempotency_key(key)` gives a clone whose record writes, typed or not, send that key, so the same change can be sent again later and is applied at most once. `IdempotencyKey::parse` takes back a kept key.
+- **Sign-out.** `sign_out()` forgets the credentials here in every case, then asks the server to end the session. When the server was not reached or its answer was lost, it returns `SignOutIncomplete` with a `Revocation` (its `Debug` shows only the tenant) to pass to `revoke` later.
 - **Retries.** Only a connection that could not be made, `503` and `429` are retried. The wait doubles from 200 ms up to 5 s, three retries by default; a `Retry-After` in seconds is honoured up to 30 s, and one asking more ends the retries with the error. All in integer milliseconds. `RetryPolicy::NONE` never retries.
-- **Timeouts.** Each try has a timeout on native targets (30 s by default, `with_timeout`). In a browser reqwest's `fetch` transport takes none here; a try lasts as long as the browser allows.
-- **Errors.** `ClientError::Api` holds the server's `ApiError` (code, message, fields at fault), the HTTP status and the request id; `Http` is a failure without the API's envelope (a proxy's 502); `Decode` a success that is not the envelope expected; `Transport` no answer at all; `Convert` a typed record that is not a JSON object or does not read back; `InvalidBaseUrl`, `InvalidPath` and `NotSignedIn` the client's own refusals; `Random` no random bytes for a key.
+- **Timeouts and limits.** Each try has a timeout on native targets (30 s by default, `with_timeout`). In a browser reqwest's `fetch` transport takes none here; a try lasts as long as the browser allows. An answer body is read up to `DEFAULT_MAX_BODY` (8 MiB, `with_max_body`): natively chunk by chunk, stopping as soon as it passes the limit; in a browser reqwest gives the body only whole, so a larger announced `Content-Length` is refused before reading and anything else is checked once read. A wait between retries in a browser is split into timers of at most `u32::MAX` milliseconds, the most `gloo-timers` takes without panicking.
+- **Errors.** `ClientError::Api` holds the server's `ApiError` (code, message, fields at fault), the HTTP status, the request id and a write's key; `Http` is a failure without the API's envelope (a proxy's 502); `Decode` a success that is not the envelope expected; `Transport` no answer at all; `BodyTooLarge` an answer over the limit; `Convert` a typed record that is not a JSON object or does not read back; `InvalidBaseUrl`, `InsecureBaseUrl`, `InvalidPath`, `InvalidIdempotencyKey` and `NotSignedIn` the client's own refusals; `CredentialsChanged` and `SignOutIncomplete` from the session calls; `Random` no random bytes for a key.
 
 ## Files
 
 | File | What it holds |
 |---|---|
 | `src/lib.rs` | Crate root: documentation and re-exports |
-| `src/client.rs` | `Client`: base URL, credentials, sign-in, refresh, sign-out, and the call every route goes through |
-| `src/credentials.rs` | The credentials kept between calls, with a `Debug` that shows no secret |
+| `src/client.rs` | `Client`: base URL checks, the HTTP client, settings, and the call every route goes through |
+| `src/session.rs` | Sign-in, refresh (one at a time across clones), sign-out, `revoke`, `Revocation` |
+| `src/credentials.rs` | The credentials kept between calls and their generation, with a `Debug` that shows no secret |
 | `src/records.rs` | The record routes, untyped; `Page`, `Written` |
 | `src/typed.rs` | `ApiRecord`, `TypedRecords`: the record routes for a struct |
 | `src/path.rs` | `RecordRef`, the API's paths, percent-encoding, list query strings |
 | `src/wire.rs` | A call's headers, and an answer decoded into data or a `ClientError` (no network) |
-| `src/transport.rs` | Sending over reqwest with retries, timeouts and the wait between tries, per target |
+| `src/transport.rs` | Sending over reqwest with retries, timeouts, the body limit and the wait between tries, per target |
 | `src/retry.rs` | `RetryPolicy`: what is retried and how long to wait |
-| `src/key.rs` | Idempotency keys |
+| `src/key.rs` | `IdempotencyKey` |
 | `src/error.rs` | `ClientError` |
 
 ## Building for the browser

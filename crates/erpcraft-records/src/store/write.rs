@@ -99,6 +99,7 @@ pub(crate) async fn update(
 }
 
 /// Replaces every row of table field `child` of record `parent` with `rows`, numbered from 1.
+/// A read-only table field is never touched: its rows are not the generic path's to write.
 ///
 /// # Errors
 /// The database's refusal, mapped as for the record during `operation`, or
@@ -108,6 +109,9 @@ pub(crate) async fn write_rows(
     (shape, child, operation): (&Shape<'_>, &ChildTable<'_>, Operation),
     (tenant, parent, rows): (i64, i64, Vec<Vec<SqlValue>>),
 ) -> Result<(), RecordError> {
+    if child.field.read_only {
+        return Ok(());
+    }
     let refused = |error| map_write_error(error, shape, operation);
     sqlx::query(AssertSqlSafe(delete_rows(child)))
         .bind(tenant)

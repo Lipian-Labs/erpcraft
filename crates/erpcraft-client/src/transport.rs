@@ -2,8 +2,13 @@
 //! Sending a [`Prepared`] call over reqwest, retrying as [`crate::RetryPolicy`] allows. The same
 //! request goes out on every try, idempotency key included. On native targets each try has the
 //! client's timeout and the wait is tokio's timer; in a browser the wait is a `setTimeout`
-//! future and a try ends when `fetch` gives up (reqwest's `fetch` transport takes no timeout
-//! here).
+//! future, split so no one timer exceeds its range, and a try ends when `fetch` gives up
+//! (reqwest's `fetch` transport takes no timeout here).
+//!
+//! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
+//! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
+//! announces a larger `Content-Length` is refused before it is read, and one without is checked
+//! once read.
 
 use std::time::Duration;
 
@@ -14,7 +19,11 @@ use crate::error::ClientError;
 use crate::retry::{Outcome, RetryPolicy, next_delay};
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER};
 
-/// How calls are sent: the HTTP client, the retry policy and the time each try may take.
+/// The largest answer body read by default: 8 MiB, far above any page of records.
+pub const DEFAULT_MAX_BODY: usize = 8_388_608;
+
+/// How calls are sent: the HTTP client, the retry policy, the time each try may take and the
+/// largest body read.
 #[derive(Debug, Clone)]
 pub(crate) struct Transport {
     /// The HTTP client, shared by clones.
@@ -23,6 +32,8 @@ pub(crate) struct Transport {
     pub(crate) policy: RetryPolicy,
     /// How long one try may take (native targets only).
     pub(crate) timeout: Duration,
+    /// The largest answer body read, in bytes.
+    pub(crate) max_body: usize,
 }
 
 impl Transport {
@@ -31,7 +42,7 @@ impl Transport {
     ///
     /// # Errors
     /// [`ClientError::Transport`] when no answer came (after the retries a connection failure
-    /// allows).
+    /// allows), [`ClientError::BodyTooLarge`] for a body over the limit.
     pub(crate) async fn send(&self, prepared: &Prepared) -> Result<Answer, ClientError> {
         let mut retry = 0_u32;
         loop {
@@ -42,7 +53,7 @@ impl Transport {
                     let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
                     match next_delay(&self.policy, retry, outcome) {
                         Some(wait) => wait,
-                        None => return read(response).await,
+                        None => return self.read(response, prepared).await,
                     }
                 }
                 Err(error) => {
@@ -53,7 +64,7 @@ impl Transport {
                     };
                     match wait {
                         Some(wait) => wait,
-                        None => return Err(ClientError::Transport(error)),
+                        None => return Err(transport_error(error, prepared)),
                     }
                 }
             };
@@ -73,20 +84,73 @@ impl Transport {
         }
         with_timeout(request, self.timeout)
     }
+
+    /// The answer's status, the headers that matter, and its body, up to the limit.
+    async fn read(
+        &self,
+        response: reqwest::Response,
+        prepared: &Prepared,
+    ) -> Result<Answer, ClientError> {
+        let status = response.status().as_u16();
+        let request_id = header(response.headers(), REQUEST_ID_HEADER);
+        let replayed =
+            header(response.headers(), REPLAYED_HEADER).is_some_and(|value| value == "true");
+        let too_large = || ClientError::BodyTooLarge {
+            status,
+            limit: self.max_body,
+            idempotency_key: prepared.key.clone(),
+        };
+        let announced = response.content_length().and_then(|length| usize::try_from(length).ok());
+        if announced.is_some_and(|length| length > self.max_body) {
+            return Err(too_large());
+        }
+        let body = read_body(response, self.max_body)
+            .await
+            .map_err(|error| transport_error(error, prepared))?
+            .ok_or_else(too_large)?;
+        Ok(Answer { status, request_id, replayed, body, key: prepared.key.clone() })
+    }
 }
 
-/// The answer's status, headers that matter, and body.
-async fn read(response: reqwest::Response) -> Result<Answer, ClientError> {
-    let status = response.status().as_u16();
-    let request_id = header(response.headers(), REQUEST_ID_HEADER);
-    let replayed = header(response.headers(), REPLAYED_HEADER).is_some_and(|value| value == "true");
-    let body = response.bytes().await.map_err(ClientError::Transport)?.to_vec();
-    Ok(Answer { status, request_id, replayed, body })
+/// `error` with the key of the request it failed.
+fn transport_error(source: reqwest::Error, prepared: &Prepared) -> ClientError {
+    ClientError::Transport { source, idempotency_key: prepared.key.clone() }
 }
 
 /// Header `name` as text, if present and visible ASCII.
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned)
+}
+
+/// Whether `body`, so far, still fits `limit` once `more` bytes are added.
+fn fits(body: &[u8], more: usize, limit: usize) -> bool {
+    body.len().checked_add(more).is_some_and(|length| length <= limit)
+}
+
+/// The body, chunk by chunk; `None` as soon as it passes `limit`.
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if !fits(&body, chunk.len(), limit) {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
+/// The body, whole (reqwest's `fetch` transport gives no chunks); `None` if it passes `limit`.
+#[cfg(target_arch = "wasm32")]
+async fn read_body(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    let body = response.bytes().await?;
+    Ok(fits(&[], body.len(), limit).then(|| body.to_vec()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +176,17 @@ fn is_connect_failure(error: &reqwest::Error) -> bool {
     error.is_request()
 }
 
+/// The longest one browser timer may wait: `gloo-timers` takes whole milliseconds as a `u32`
+/// and panics above.
+#[cfg(any(target_arch = "wasm32", test))]
+const MAX_TIMER_STEP: Duration = Duration::from_millis(4_294_967_295);
+
+/// The next timer's wait for `remaining`: all of it, or as much as one timer can take.
+#[cfg(any(target_arch = "wasm32", test))]
+fn timer_step(remaining: Duration) -> Duration {
+    remaining.min(MAX_TIMER_STEP)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 async fn sleep(wait: Duration) {
     tokio::time::sleep(wait).await;
@@ -119,5 +194,39 @@ async fn sleep(wait: Duration) {
 
 #[cfg(target_arch = "wasm32")]
 async fn sleep(wait: Duration) {
-    gloo_timers::future::sleep(wait).await;
+    let mut remaining = wait;
+    while !remaining.is_zero() {
+        let step = timer_step(remaining);
+        gloo_timers::future::sleep(step).await;
+        remaining = remaining.saturating_sub(step);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_is_split_into_steps_one_browser_timer_can_take() {
+        assert_eq!(timer_step(Duration::from_millis(250)), Duration::from_millis(250));
+        assert_eq!(timer_step(Duration::MAX), MAX_TIMER_STEP);
+        let step = u32::try_from(timer_step(Duration::from_secs(u64::MAX)).as_millis());
+        assert_eq!(step, Ok(u32::MAX));
+        let mut remaining = MAX_TIMER_STEP.saturating_add(Duration::from_millis(5));
+        let mut steps = Vec::new();
+        while !remaining.is_zero() {
+            let step = timer_step(remaining);
+            steps.push(step);
+            remaining = remaining.saturating_sub(step);
+        }
+        assert_eq!(steps, [MAX_TIMER_STEP, Duration::from_millis(5)]);
+    }
+
+    #[test]
+    fn a_body_fits_up_to_the_limit_and_not_a_byte_more() {
+        assert!(fits(&[0; 6], 2, 8));
+        assert!(!fits(&[0; 6], 3, 8));
+        assert!(!fits(&[0; 1], usize::MAX, usize::MAX));
+        assert_eq!(DEFAULT_MAX_BODY, 8_usize.saturating_mul(1024).saturating_mul(1024));
+    }
 }

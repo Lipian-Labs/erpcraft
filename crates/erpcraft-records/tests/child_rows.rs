@@ -55,6 +55,9 @@ async fn add_job_tables(db: &TestDb, schema: &Schema) {
         .expect("create the job tables");
 }
 
+/// The id of the first job: the table is made fresh by each test.
+const FIRST_JOB: i64 = 1;
+
 #[tokio::test]
 async fn rows_and_their_links_are_written_read_and_replaced() {
     let db = TestDb::new().await;
@@ -71,9 +74,11 @@ async fn rows_and_their_links_are_written_read_and_replaced() {
         "lines": [{"company": "Other Co", "qty": 4}, {"qty": 1}]
     }));
     let created = records.create(&mut conn, job, new).await.unwrap();
-    let id = created.id.unwrap();
+    // The job table is new in this database: its identity hands out 1 first.
+    assert_eq!(created.id, Some(FIRST_JOB));
+    let id = FIRST_JOB;
     let expected = body(json!({
-        "id": id, "name": "Brackets", "job_name": "Brackets", "company": "Test Co",
+        "id": FIRST_JOB, "name": "Brackets", "job_name": "Brackets", "company": "Test Co",
         "currency": "USD", "amount": "12050", "due": "2026-12-31",
         "lines": [{"company": "Other Co", "qty": 4}, {"company": null, "qty": 1}]
     }));

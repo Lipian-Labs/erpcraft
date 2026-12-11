@@ -21,6 +21,7 @@ use sqlx::PgConnection;
 use super::support::{invalid_if_any, record_name};
 use crate::body::{
     CheckedBody, Identity, check_body, check_identity, detail, field_name, merge, rows_json, same,
+    writable_rows,
 };
 use crate::defaults;
 use crate::error::RecordError;
@@ -191,8 +192,14 @@ async fn write_changes(
     Ok(())
 }
 
-/// The positions of the table fields whose rows differ from the stored ones.
-fn changed_tables(shape: &Shape<'_>, checked: &CheckedBody, before: &Record) -> Vec<usize> {
+/// The positions of the writable table fields whose rows' writable fields differ from the
+/// stored ones. A read-only table field is never rewritten, and a row's read-only fields are
+/// not compared: a body never sets them.
+fn changed_tables(
+    shape: &Shape<'_>,
+    checked: &CheckedBody,
+    before: &Record,
+) -> Vec<usize> {
     let empty = Value::Array(Vec::new());
     shape
         .children
@@ -201,8 +208,47 @@ fn changed_tables(shape: &Shape<'_>, checked: &CheckedBody, before: &Record) -> 
         .enumerate()
         .filter(|(_, (child, rows))| {
             let stored = before.get(&child.field.name).unwrap_or(&empty);
-            rows_json(child, rows) != *stored
+            !child.field.read_only
+                && writable_rows(child, &rows_json(child, rows)) != writable_rows(child, stored)
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::shape::tests::read_only_schema;
+
+    fn record(value: Value) -> Record {
+        match value {
+            Value::Object(map) => map,
+            other => panic!("not an object: {other}"),
+        }
+    }
+
+    #[test]
+    fn a_patch_of_the_parent_rewrites_no_rows_read_only_or_not() {
+        let schema = read_only_schema();
+        let shape = Shape::of(&schema, "job").unwrap();
+        let before = record(json!({
+            "id": 1, "name": "j", "code": "A",
+            "lines": [{"qty": 1, "checked_by": 9}], "history": [{"note": "made"}]
+        }));
+        let merged = merge(&shape, &before, record(json!({"code": "B"})));
+        let checked = check_body(&shape, &merged).unwrap();
+        assert!(changed_tables(&shape, &checked, &before).is_empty());
+    }
+
+    #[test]
+    fn rows_whose_writable_fields_change_are_rewritten() {
+        let schema = read_only_schema();
+        let shape = Shape::of(&schema, "job").unwrap();
+        let before = record(json!({"code": "A", "lines": [{"qty": 1, "checked_by": 9}]}));
+        let merged = merge(&shape, &before, record(json!({"lines": [{"qty": 2}]})));
+        let checked = check_body(&shape, &merged).unwrap();
+        assert_eq!(changed_tables(&shape, &checked, &before), [0]);
+    }
 }

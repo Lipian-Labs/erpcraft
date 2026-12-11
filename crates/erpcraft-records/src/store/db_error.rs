@@ -43,7 +43,8 @@ pub(crate) struct Refusal<'e> {
     pub(crate) column: Option<&'e str>,
 }
 
-/// `error`, from a write of `shape` during `operation`, as a [`RecordError`].
+/// `error`, from a write of `shape` during `operation`, as a [`RecordError`]: a refusal a client
+/// can act on becomes [`RecordError::RefusedByDatabase`], which keeps `error` as its source.
 pub(crate) fn map_write_error(
     error: sqlx::Error,
     shape: &Shape<'_>,
@@ -63,7 +64,12 @@ pub(crate) fn map_write_error(
         };
         refusal_error(shape, refusal, operation)
     });
-    mapped.unwrap_or(RecordError::Database(error))
+    match mapped {
+        Some(refusal) => {
+            RecordError::RefusedByDatabase { refusal: Box::new(refusal), cause: error }
+        }
+        None => RecordError::Database(error),
+    }
 }
 
 /// The error for `refusal`, or `None` when it is not one a client can act on.

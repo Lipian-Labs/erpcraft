@@ -17,6 +17,9 @@ erpcraft-api = { path = "../erpcraft-api" }
 serde = "1"
 serde_json = "1"
 thiserror = "2"
+# Refreshes across clones run one at a time on its async mutex, which needs no runtime and so
+# builds for wasm32 too; already in the workspace through reqwest.
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 # Native: HTTPS over the platform's TLS, the same reqwest and TLS as erpcraft-files. No `json`
 # or `query` feature: bodies and query strings are written here, so the client builds the same
