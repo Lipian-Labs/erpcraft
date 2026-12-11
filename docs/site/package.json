@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "astro": "7.5.0",
-    "lipian-labs-website": "https://codeload.github.com/lipian-labs/lipian-labs.github.io/tar.gz/15703d1ebbd83aff13f917a3b498d58ed0ef4fc8",
+    "lipian-labs-website": "https://codeload.github.com/lipian-labs/lipian-labs.github.io/tar.gz/260ad10c9cbdf89ccccf14125d6f0968647d7e9d",
     "motion": "15.0.2"
   },
   "devDependencies": {
