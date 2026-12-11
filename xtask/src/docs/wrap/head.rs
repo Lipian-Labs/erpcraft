@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the wrapper adds to a page's `<head>`: the theme script first, so saved settings apply
 //! before the page paints, and ERPCraft's stylesheets last, after plasTeX's or Quarto's own,
-//! followed by the deferred animation and backdrop scripts.
+//! followed by the deferred scripts: the page behaviour, the settings form, the animations and
+//! the backdrop.
 
 use super::error::WrapError;
 
 const HEAD_START: &str = "<head>";
 const HEAD_END: &str = "</head>";
-/// On every page, in this order, before the page kind's own stylesheet.
-const SHARED_STYLESHEETS: [&str; 5] = [
+/// On every page, in this order, before the page kind's own stylesheet: the fonts and the colour
+/// themes first, since the rest is written in their custom properties, and the corners after the
+/// chrome and code blocks whose outlines they draw.
+const SHARED_STYLESHEETS: [&str; 8] = [
+    "erpcraft-fonts.css",
+    "erpcraft-themes.css",
     "erpcraft.css",
     "erpcraft-code.css",
     "erpcraft-chrome.css",
+    "erpcraft-corners.css",
     "erpcraft-scroll.css",
     "erpcraft-backdrop.css",
 ];
-/// Deferred, in this order, after the stylesheets: Motion, then the animations made with it,
-/// then the page backdrop (which does not use Motion).
-const DEFERRED_SCRIPTS: [&str; 3] =
-    ["vendor/motion/motion.js", "erpcraft-motion.js", "erpcraft-backdrop.js"];
+/// Deferred, in this order, after the stylesheets: the page behaviour and the settings form
+/// first, so they run as soon as the page is parsed and never wait for Motion's download; then
+/// Motion and the animations made with it; then the page backdrop (which does not use Motion).
+const DEFERRED_SCRIPTS: [&str; 5] = [
+    "erpcraft-page.js",
+    "erpcraft-settings-form.js",
+    "vendor/motion/motion.js",
+    "erpcraft-motion.js",
+    "erpcraft-backdrop.js",
+];
 
 /// `page` with the theme script, the stylesheets (the shared ones, then `stylesheet`, the page
 /// kind's own) and the deferred scripts in its head, their addresses starting with `root`.
@@ -48,12 +60,17 @@ mod tests {
         let expected = concat!(
             "<html><head>\n<script src=\"../style/erpcraft-theme.js\"></script>\n<title>T</title>\n",
             "<link rel=\"stylesheet\" href=\"own.css\">\n",
+            r#"<link rel="stylesheet" href="../style/erpcraft-fonts.css">"#,
+            r#"<link rel="stylesheet" href="../style/erpcraft-themes.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft-code.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft-chrome.css">"#,
+            r#"<link rel="stylesheet" href="../style/erpcraft-corners.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft-scroll.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft-backdrop.css">"#,
             r#"<link rel="stylesheet" href="../style/erpcraft-report.css">"#,
+            r#"<script defer src="../style/erpcraft-page.js"></script>"#,
+            r#"<script defer src="../style/erpcraft-settings-form.js"></script>"#,
             r#"<script defer src="../style/vendor/motion/motion.js"></script>"#,
             r#"<script defer src="../style/erpcraft-motion.js"></script>"#,
             r#"<script defer src="../style/erpcraft-backdrop.js"></script>"#,

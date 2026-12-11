@@ -126,7 +126,7 @@ pub(super) fn wrap_page(page: &str, path: &str, site: &Site) -> Result<String, W
     let wide = if route == "graph" { " k-article--wide" } else { "" };
     let band =
         if matches!(route, "home" | "report") { ticker(&site.chips, root) } else { String::new() };
-    // tabindex="-1": erpcraft-theme.js gives the region the focus when a scrolling key is pressed.
+    // tabindex="-1": erpcraft-page.js gives the region the focus when a scrolling key is pressed.
     Ok([
         before,
         open,

@@ -80,7 +80,7 @@
   }
 
   // The contents menu slides in from the left edge when it opens, then its entries follow.
-  // erpcraft-theme.js opens it by setting data-contents="open" on <html>; closing hides it at
+  // erpcraft-page.js opens it by setting data-contents="open" on <html>; closing hides it at
   // once, as before, so focus never stays in a menu that is still leaving.
   function contentsMenu() {
     var root = document.documentElement;
@@ -158,9 +158,8 @@
     codeGlow();
   }
 
-  // erpcraft-theme.js wraps the code blocks as soon as the page is parsed, before any deferred
-  // script runs, so they are there by now; waiting for DOMContentLoaded keeps this off the
-  // parser's path all the same.
+  // erpcraft-page.js, the first deferred script, wraps the code blocks before this one runs, so
+  // they are there by now; waiting for DOMContentLoaded, after every deferred script, makes sure.
   if (document.readyState === "complete") {
     start();
   } else {

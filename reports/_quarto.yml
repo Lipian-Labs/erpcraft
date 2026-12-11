@@ -15,7 +15,7 @@ format:
     embed-resources: true
     toc: false
     page-layout: custom
-    code-copy: false # erpcraft-theme.js adds the site's own Copy button
+    code-copy: false # erpcraft-page.js adds the site's own Copy button
     theme: [default, erpcraft.scss]
 
 execute:
