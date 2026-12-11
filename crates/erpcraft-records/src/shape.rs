@@ -162,6 +162,29 @@ pub(crate) mod tests {
         Schema::new(vec![party, line, order, settings]).unwrap()
     }
 
+    /// A job whose rows have a read-only field (`checked_by`), and whose `history` table field
+    /// is read-only as a whole.
+    pub(crate) fn read_only_schema() -> Schema {
+        let line = RecordType::child("job_line", "Job Line").section(
+            None,
+            vec![
+                Field::int("qty", "Qty").required(),
+                Field::int("checked_by", "Checked By").read_only(),
+            ],
+        );
+        let note = RecordType::child("job_note", "Job Note")
+            .section(None, vec![Field::text("note", "Note")]);
+        let job = RecordType::standalone("job", "Job", NamingRule::Custom).section(
+            None,
+            vec![
+                Field::data("code", "Code").required(),
+                Field::table("lines", "Lines", "job_line"),
+                Field::table("history", "History", "job_note").read_only(),
+            ],
+        );
+        Schema::new(vec![line, note, job]).unwrap()
+    }
+
     #[test]
     fn every_field_but_a_table_has_a_column_and_tables_have_their_own() {
         let schema = sample_schema();

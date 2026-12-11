@@ -3,8 +3,8 @@
 //!
 //! Messages a client may see ([`RecordError::Conflict`], [`RecordError::NotAllowedHere`], the
 //! details of [`RecordError::Invalid`]) name fields and record types only: never a value, never
-//! SQL. The causes underneath ([`RecordError::Database`], [`RecordError::Audit`]) are for the
-//! log.
+//! SQL. The causes underneath ([`RecordError::Database`], [`RecordError::Audit`], the source of
+//! [`RecordError::RefusedByDatabase`]) are for the log.
 
 use erpcraft_api::ErrorDetail;
 use erpcraft_audit::AuditLogError;
@@ -66,9 +66,30 @@ pub enum RecordError {
     /// The audit row could not be written (the caller's transaction must roll back).
     #[error("audit log error")]
     Audit(#[source] AuditLogError),
+    /// The database refused the write by a constraint, and `refusal` is what a client is told: a
+    /// [`RecordError::Conflict`] or a [`RecordError::Invalid`]. `cause` is the database's error
+    /// (its SQLSTATE, table and constraint), kept as the source for the log. Match on
+    /// [`RecordError::for_client`] to treat this like the error it wraps.
+    #[error("{refusal}")]
+    RefusedByDatabase {
+        /// What the client is told: always `Conflict` or `Invalid`.
+        refusal: Box<RecordError>,
+        /// The database's own error.
+        #[source]
+        cause: sqlx::Error,
+    },
 }
 
 impl RecordError {
+    /// The error a client is told about: the refusal a [`RecordError::RefusedByDatabase`] wraps,
+    /// or this error itself.
+    pub fn for_client(&self) -> &RecordError {
+        match self {
+            Self::RefusedByDatabase { refusal, .. } => refusal,
+            other => other,
+        }
+    }
+
     /// `true` when the database refused the transaction as a serialization failure or a
     /// deadlock (SQLSTATE `40001` or `40P01`): the caller rolls back and may run the whole
     /// transaction again.
@@ -129,5 +150,20 @@ mod tests {
         let refused = RecordError::from(PermissionError::Refused(Refusal::NoRule));
         assert!(matches!(refused, RecordError::Refused(Refusal::NoRule)));
         assert!(matches!(RecordError::from(PermissionError::NotFound), RecordError::NotFound));
+    }
+
+    #[test]
+    fn a_database_refusal_keeps_its_cause_and_reads_as_its_refusal() {
+        use std::error::Error as _;
+
+        let refused = RecordError::RefusedByDatabase {
+            refusal: Box::new(RecordError::Conflict("`abbr` is taken.".to_owned())),
+            cause: sqlx::Error::RowNotFound,
+        };
+        let told = refused.for_client();
+        assert!(matches!(told, RecordError::Conflict(text) if text.contains("abbr")));
+        assert!(refused.source().is_some());
+        assert_eq!(refused.to_string(), "`abbr` is taken.");
+        assert!(matches!(RecordError::NotFound.for_client(), RecordError::NotFound));
     }
 }

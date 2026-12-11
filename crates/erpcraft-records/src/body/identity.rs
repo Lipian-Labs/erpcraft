@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::check::{CheckedBody, detail};
 use super::value::Checked;
-use crate::shape::Shape;
+use crate::shape::{ChildTable, Shape};
 
 /// What the `id` and `name` of the record will be.
 #[derive(Debug, Clone, Copy)]
@@ -73,15 +73,44 @@ pub(crate) fn field_name(shape: &Shape<'_>, checked: &CheckedBody) -> Option<Str
 /// The body of a partial update: the stored record's writable fields with `patch`'s keys laid
 /// over them, so a table field in `patch` replaces all its rows and an absent key keeps its
 /// value. `id`, `name` and read-only fields of the stored record are left out (a body never sets
-/// them); `patch`'s own are kept, to be checked like any key.
+/// them), and so are the read-only fields of the rows it keeps; `patch`'s own are kept, to be
+/// checked like any key.
 pub(crate) fn merge(shape: &Shape<'_>, before: &Record, patch: Record) -> Record {
-    let mut merged: Record = before
-        .iter()
-        .filter(|(key, _)| shape.record_type.field(key).is_some_and(|field| !field.read_only))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
+    let mut merged = Record::new();
+    for (key, value) in before {
+        if !shape.record_type.field(key).is_some_and(|field| !field.read_only) {
+            continue;
+        }
+        let value = match shape.children.iter().find(|child| child.field.name == *key) {
+            Some(child) => writable_rows(child, value),
+            None => value.clone(),
+        };
+        merged.insert(key.clone(), value);
+    }
     merged.extend(patch);
     merged
+}
+
+/// Stored rows of table field `child` without their read-only fields: what a body may carry,
+/// and all a change compares.
+pub(crate) fn writable_rows(child: &ChildTable<'_>, rows: &Value) -> Value {
+    let Value::Array(rows) = rows else {
+        return rows.clone();
+    };
+    let writable = |key: &String| {
+        child.columns.iter().any(|column| column.field.name == *key && !column.field.read_only)
+    };
+    let rows = rows.iter().map(|row| match row {
+        Value::Object(values) => Value::Object(
+            values
+                .iter()
+                .filter(|(key, _)| writable(*key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    });
+    Value::Array(rows.collect())
 }
 
 /// `true` if `value` and the stored `before` are the same value, a missing key being `null`.
@@ -95,7 +124,7 @@ mod tests {
 
     use super::*;
     use crate::body::check::check_body;
-    use crate::shape::tests::sample_schema;
+    use crate::shape::tests::{read_only_schema, sample_schema};
 
     fn record(value: Value) -> Record {
         match value {
@@ -147,5 +176,22 @@ mod tests {
         }));
         let merged = merge(&shape, &before, record(json!({"code": "B", "lines": []})));
         assert_eq!(merged, record(json!({"code": "B", "party": "Acme", "lines": []})));
+    }
+
+    #[test]
+    fn kept_rows_lose_their_read_only_fields_so_a_patch_of_the_parent_passes() {
+        let schema = read_only_schema();
+        let shape = Shape::of(&schema, "job").unwrap();
+        let before = record(json!({
+            "id": 1, "name": "j", "code": "A",
+            "lines": [{"qty": 1, "checked_by": 9}], "history": [{"note": "made"}]
+        }));
+        let merged = merge(&shape, &before, record(json!({"code": "B"})));
+        assert_eq!(merged, record(json!({"code": "B", "lines": [{"qty": 1}]})));
+        assert!(check_body(&shape, &merged).is_ok());
+        // A read-only field the request itself sends is still refused.
+        let sent = record(json!({"lines": [{"qty": 1, "checked_by": 2}]}));
+        let details = check_body(&shape, &merge(&shape, &before, sent)).unwrap_err();
+        assert_eq!(fields(&details), ["lines[0].checked_by"]);
     }
 }

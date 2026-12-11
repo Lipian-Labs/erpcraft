@@ -9,5 +9,5 @@ mod identity;
 mod value;
 
 pub(crate) use check::{CheckedBody, check_body, detail, rows_json};
-pub(crate) use identity::{Identity, check_identity, field_name, merge, same};
+pub(crate) use identity::{Identity, check_identity, field_name, merge, same, writable_rows};
 pub(crate) use value::Checked;
