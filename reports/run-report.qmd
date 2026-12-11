@@ -32,7 +32,7 @@ def code(value):
 
 
 def table(headers, rows):
-    # The fenced div is the scroll wrapper (.erpcraft-table in docs/style/erpcraft.css).
+    # The fenced div is the scroll wrapper (.erpcraft-table in docs/style/erpcraft-content.css).
     lines = ["::: {.erpcraft-table}", ""]
     lines += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows]
@@ -200,4 +200,4 @@ quarto render reports
 cargo xtask docs --assemble-only --serve
 ```
 
-The blueprint build needs `latexmk`, `pdflatex`, Graphviz and `pip install leanblueprint`. The report is written to `reports/_output/run-report.html`; `quarto render reports` renders it from the results just collected, and the last line renders nothing itself: it puts the rendered reports and the blueprint together in `site/` and serves them at http://127.0.0.1:8000/ (`cargo xtask docs` alone runs the blueprint build and Quarto too, without keeping their logs for the collector). CI runs the same steps in the "Blueprint and proof report" job and keeps the site (with the PDF) as an artifact.
+The blueprint build needs `latexmk`, `pdflatex`, Graphviz and `pip install leanblueprint`. The report is written to `reports/_output/run-report.html`; `quarto render reports` renders it from the results just collected, and the last line renders nothing itself: it puts the rendered reports and the blueprint together in `site/` and serves them at http://127.0.0.1:8000/erpcraft/ (`cargo xtask docs` alone runs the blueprint build and Quarto too, without keeping their logs for the collector). CI runs the same steps in the "Blueprint and proof report" job and keeps the site (with the PDF) as an artifact.

@@ -54,6 +54,8 @@ flowchart LR
     blueprint -. on develop only .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
 
+The blueprint job ends with `cargo xtask docs --assemble-only`, which builds the docs site's pages with Astro in the Lipian Labs website's shell (`docs/site/README.md`). It sets up Node.js first (`actions/setup-node`, the version the website's `engines` field asks for, 22.12), with npm's cache keyed on `docs/site/package-lock.json`, so a run whose lock file has not changed installs the packages from the cache. The website's shell comes from GitHub at the commit `docs/site/package.json` pins, so the job also needs GitHub reachable from the runner, which it always is.
+
 On a push to `develop`, the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. It never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
 Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.

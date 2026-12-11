@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Run reports: `quarto render reports` (needs Python 3 with Jupyter); output goes to _output/,
-# which is never committed. `cargo xtask docs` then puts the report in the docs site and
-# the page wrapper (xtask/src/docs/wrap/) gives it the site's header, contents sidebar and ERPCraft's styles, so
+# which is never committed. `cargo xtask docs` then puts the report's body in the docs site
+# (xtask/src/docs/wrap/), in the site's layout with its contents menu and ERPCraft's styles, so
 # the report here has no contents list or styling of its own beyond Bootstrap's defaults.
 project:
   type: default
@@ -15,7 +15,7 @@ format:
     embed-resources: true
     toc: false
     page-layout: custom
-    code-copy: false # erpcraft-page.js adds the site's own Copy button
+    code-copy: false # the docs site adds its own Copy button (docs/site/src/scripts/article.ts)
     theme: [default, erpcraft.scss]
 
 execute:

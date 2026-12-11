@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// ERPCraft's Quarto theme layer, on Bootstrap's default theme. The themes, layout and fonts are
-// CSS custom properties in docs/style/ (erpcraft-themes.css, erpcraft-fonts.css and friends),
-// which the page wrapper (xtask/src/docs/wrap/) links after Bootstrap; this only gives Bootstrap
-// the Paper theme's values for what it compiles, so the report looks close to right even on its
-// own, where the site's fonts are not loaded and IBM Plex or the system's faces stand in. Keep
-// the two in step.
+// ERPCraft's Quarto theme layer, on Bootstrap's default theme, for a report opened on its own
+// (reports/_output/). The docs site uses none of it: it takes only the report's body
+// (xtask/src/docs/wrap/) and styles it with the Lipian Labs website's themes and docs/style/.
+// This gives Bootstrap the Paper theme's values, so the report on its own looks close to the
+// site, with IBM Plex or the system's faces standing in for the site's fonts.
 
 /*-- scss:defaults --*/
 $primary: #141414;
