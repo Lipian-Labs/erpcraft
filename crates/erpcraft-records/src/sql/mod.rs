@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The SQL of the generic operations, as pure functions of a `Shape`: the text of the reads
+//! (`select`) and writes (`write`), binding values (`bind`) and reading rows back into records
+//! (`decode`). Identifiers only from the checked schema, every value a parameter.
+
+mod bind;
+mod decode;
+mod select;
+mod write;
+
+pub(crate) use bind::{SqlValue, bind_all};
+pub(crate) use decode::{read_columns, read_record};
+pub(crate) use select::{
+    PageParams, lock_record, select_by_id, select_id_by_name, select_page, select_rows,
+    select_single, select_single_links,
+};
+pub(crate) use write::{
+    Changes, NameValue, delete_record, delete_rows, insert_record, insert_row, update_record,
+};

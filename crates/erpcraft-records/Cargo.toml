@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-records"
+description = "Create, read, change, list and delete for any record type over Postgres, from its definition: names and links turned into ids, child rows, permissions and the audit row on every operation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Compiles the tests that need a live Postgres (ERPCRAFT_TEST_DATABASE_URL), as in erpcraft-db.
+postgres-tests = []
+
+[dependencies]
+# The wire shapes: `Record`, the field details of a refused body, the largest page.
+erpcraft-api = { path = "../erpcraft-api" }
+# The audit row every create, change and delete writes on the caller's connection.
+erpcraft-audit = { path = "../erpcraft-audit" }
+# Who asks (`Principal`) and whose records they are (`TenantId`).
+erpcraft-auth = { path = "../erpcraft-auth" }
+# The audit event, the permission facts and refusals, and Company's default abbreviation.
+erpcraft-core = { path = "../erpcraft-core" }
+# The definitions every query is built from, and the checked identifiers.
+erpcraft-meta = { path = "../erpcraft-meta" }
+# `authorize` and `list_filter`: nothing reaches data unguarded.
+erpcraft-permissions = { path = "../erpcraft-permissions" }
+# Records are JSON objects; JSON crosses into SQL as bound values, never as text in the query.
+serde_json = "1"
+# The same sqlx as erpcraft-db, with the same features.
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+] }
+thiserror = "2"
+
+[dev-dependencies]
+# The migrations the Postgres tests run, through erpcraft-db's shared test helpers.
+erpcraft-db = { path = "../erpcraft-db" }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+
+[[test]]
+name = "records"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "child_rows"
+required-features = ["postgres-tests"]
+
+[lints]
+workspace = true
