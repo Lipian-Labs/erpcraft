@@ -6,11 +6,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::tools::{Step, is_installed};
+use super::tools::{Step, is_installed, version_text};
 use crate::error::XtaskError;
 
-const NODE_HINT: &str = "Install Node.js 22.12 or later (it comes with npm) from \
+const NODE_HINT: &str = "Install Node.js 22.23.4 or later (it comes with npm) from \
                          https://nodejs.org: the docs site is built with Astro.";
+/// The oldest Node.js the locked Astro starts on: its `engines` field in the lock file, which
+/// `docs/site/package.json` repeats. A test holds the two together.
+const NODE_MINIMUM: [u32; 3] = [22, 23, 4];
 const LOCK_HINT: &str = "Make it with npm install in docs/site, and commit it.";
 const INSTALL_HINT: &str = "npm's output above says why; deleting docs/site/node_modules and \
                             running this again starts from a clean copy.";
@@ -40,12 +43,32 @@ fn needs_install(project: &Path) -> bool {
     }
 }
 
-/// Fails when Node.js or npm is missing, so the task stops before the long builds.
+/// The version in what `node --version` prints (`v22.23.4`), if it has that shape.
+fn node_version(printed: &str) -> Option<[u32; 3]> {
+    let mut parts = printed.trim().strip_prefix('v')?.split('.');
+    let mut version = [0; 3];
+    for part in &mut version {
+        *part = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+/// Fails when Node.js or npm is missing or Node.js is too old for Astro, so the task stops
+/// before the long builds. A version printed in a shape this does not know is let through:
+/// Astro checks it again when it starts.
 pub(crate) fn check_tools() -> Result<(), XtaskError> {
-    if is_installed("node", "--version") && is_installed(npm(), "--version") {
-        Ok(())
-    } else {
-        Err(XtaskError::MissingTool { tool: "node", hint: NODE_HINT })
+    let missing = || XtaskError::MissingTool { tool: "node", hint: NODE_HINT };
+    let printed = version_text("node", "--version").ok_or_else(missing)?;
+    if !is_installed(npm(), "--version") {
+        return Err(missing());
+    }
+    match node_version(&printed) {
+        Some(found) if found < NODE_MINIMUM => Err(XtaskError::OldTool {
+            tool: "node",
+            found: printed.trim().to_owned(),
+            hint: NODE_HINT,
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -72,6 +95,35 @@ pub(crate) fn build(project: &Path) -> Result<PathBuf, XtaskError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_versions_are_read_and_compared_with_the_minimum() {
+        assert_eq!(node_version("v22.23.4\n"), Some([22, 23, 4]));
+        assert_eq!(node_version("v26.11.1\r\n"), Some([26, 11, 1]));
+        assert_eq!(node_version("22.23.4"), None);
+        assert_eq!(node_version("v22.23"), None);
+        assert_eq!(node_version("v22.23.4.1"), None);
+        assert_eq!(node_version("v22.x.4"), None);
+        assert!([22, 12, 0] < NODE_MINIMUM);
+        assert!([22, 23, 3] < NODE_MINIMUM);
+        assert!([22, 23, 4] >= NODE_MINIMUM);
+        assert!([24, 0, 0] >= NODE_MINIMUM);
+    }
+
+    #[test]
+    fn the_minimum_is_the_one_astro_and_the_project_declare() {
+        let [major, minor, patch] = NODE_MINIMUM;
+        let declared = format!("\"node\": \">={major}.{minor}.{patch}\"");
+        let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("docs").join("site");
+        let project = fs::read_to_string(site.join("package.json")).unwrap();
+        assert!(project.contains(&declared), "docs/site/package.json");
+        let lock = fs::read_to_string(site.join(LOCK_FILE)).unwrap();
+        let astro = lock.split_once("\"node_modules/astro\": {").unwrap().1;
+        let engines = astro.split_once("\"engines\": {").unwrap().1;
+        let node = engines.lines().find(|line| line.contains("\"node\"")).unwrap();
+        assert!(node.contains(&declared), "astro in the lock file asks for {node}");
+        assert!(NODE_HINT.contains(&format!("{major}.{minor}.{patch}")));
+    }
 
     #[test]
     fn packages_are_installed_when_missing_or_older_than_the_lock_file() {

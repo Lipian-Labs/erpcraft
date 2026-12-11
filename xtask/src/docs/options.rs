@@ -11,7 +11,7 @@ usage: cargo xtask docs [--reports-only] [--assemble-only] [--serve] [--port N]
 
 Builds the docs site in site/: the blueprint (docs/blueprint/build.sh), the Quarto reports
 (quarto render reports), then the pages in the Lipian Labs website's shell (the Astro project
-in docs/site, built with npm: it needs Node.js 22.12 or later).
+in docs/site, built with npm: it needs Node.js 22.23.4 or later).
 
   --reports-only    leave the blueprint out: for a machine without TeX and leanblueprint
   --assemble-only   run neither the blueprint build nor Quarto; build the pages from what

@@ -43,6 +43,18 @@ pub(crate) fn is_installed(program: &str, version_flag: &str) -> bool {
     started.is_ok()
 }
 
+/// What `program` prints when asked for its version, or nothing when it cannot be started or
+/// prints something that is not text.
+pub(crate) fn version_text(program: &str, version_flag: &str) -> Option<String> {
+    let output = Command::new(program)
+        .arg(version_flag)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout).ok()
+}
+
 /// A step: what to call it, the command, and what usually makes it fail.
 pub(crate) struct Step<'a> {
     pub(crate) name: &'a str,

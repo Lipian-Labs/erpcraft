@@ -20,6 +20,16 @@ pub(crate) enum XtaskError {
         /// How to get it, or what to run instead.
         hint: &'static str,
     },
+    /// A program a step needs is installed, but in a version too old for it.
+    #[error("{tool} {found} is too old. {hint}")]
+    OldTool {
+        /// The program.
+        tool: &'static str,
+        /// The version it printed.
+        found: String,
+        /// The version needed, and how to get it.
+        hint: &'static str,
+    },
     /// A step's program could not be started.
     #[error("could not start {step}: {source}")]
     Start {

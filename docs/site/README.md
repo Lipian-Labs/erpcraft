@@ -15,7 +15,7 @@ Then open http://127.0.0.1:8000/erpcraft/. That one command builds the blueprint
 | `--serve` | Serves `site/` on 127.0.0.1 only, under `/erpcraft/` as GitHub Pages does, never cached, so a rebuild in another terminal shows on reload |
 | `--port N` | The port to serve on (default 8000) |
 
-The Astro build needs Node.js 22.12 or later (the website's own requirement), with npm. The task runs `npm ci` here when `node_modules` is missing or older than `package-lock.json`, then `npm run build`. `QUARTO_PYTHON` names the Python 3 Quarto runs the reports with, which needs `nbclient`, `nbformat` and `ipykernel`. On Windows the blueprint build also needs Git Bash on `PATH`.
+The Astro build needs Node.js 22.23.4 or later (what the locked Astro asks for; `cargo xtask docs` checks it before it builds anything), with npm. The task runs `npm ci` here when `node_modules` is missing or older than `package-lock.json`, then `npm run build`. `QUARTO_PYTHON` names the Python 3 Quarto runs the reports with, which needs `nbclient`, `nbformat` and `ipykernel`. On Windows the blueprint build also needs Git Bash on `PATH`.
 
 ### Windows with TeX in WSL
 

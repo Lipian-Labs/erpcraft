@@ -32,7 +32,9 @@
   --article-text: color-mix(in srgb, var(--fg) 88%, var(--bg));
 }
 
-.docs-article:focus {
+/* The article takes the focus from "Skip to content" and from a click inside it. A click gets
+   no ring; the keyboard keeps the shell's. */
+.docs-article:focus:not(:focus-visible) {
   outline: none;
 }
 
