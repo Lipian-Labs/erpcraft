@@ -7,6 +7,9 @@ name: CI
 # - Heavy checks (tests on Linux and Windows, Postgres, Lean, Verus, Kani, the blueprint) wait for the
 #   owner's ci-approved label, so CodeRabbit reviews first and runner minutes go to changes the owner
 #   has looked at. Adding the label starts them in this same workflow; every later push runs them too.
+# - A pull request that only changes files no heavy check reads (prose, the brand files; the list is
+#   scripts/ci-areas.sh) skips the heavy checks and `ci` turns green on the fast ones, still only
+#   with ci-approved. A push to develop or main always runs everything.
 # - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
 #   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
 #   about every failed run, and waiting for a review is not a failure.
@@ -57,6 +60,54 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=ci \
             -f description="Checks are running" -f target_url="$RUN_URL" > /dev/null
 
+  areas:
+    # Works out whether this run needs the heavy checks. A pull request that only changes prose
+    # and the like (scripts/ci-areas.sh has the list) skips them; a push and a run started by
+    # hand always run everything.
+    name: What changed
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      heavy: ${{ steps.decide.outputs.heavy }}
+    steps:
+      # The rule comes from the base branch, so a pull request cannot loosen the rule it is
+      # judged by.
+      - uses: actions/checkout@v4
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts
+      - name: Decide from the changed paths
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          heavy=true
+          if [ "$EVENT" = pull_request ] && [ -f scripts/ci-areas.sh ]; then
+            # Both names of a renamed file count.
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty)' > paths.txt
+            files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' | wc -l)"
+            # The list is only trusted when it is whole: GitHub stops at 3000 files.
+            if [ "$files" -eq "$EXPECTED" ]; then
+              heavy="$(bash scripts/ci-areas.sh < paths.txt | sed -n 's/^heavy=//p')"
+            fi
+          fi
+          [ "$heavy" = false ] || heavy=true
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          if [ "$heavy" = true ]; then
+            echo "The heavy checks run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Only files that no heavy check reads changed: the heavy checks are skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   checks:
     name: Format and clippy (fast)
     if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
@@ -74,7 +125,8 @@ jobs:
 
   rust:
     name: Rust (${{ matrix.os }})
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: areas
+    if: ${{ needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +147,8 @@ jobs:
 
   postgres:
     name: Postgres (ledger constraints)
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: areas
+    if: ${{ needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -141,7 +194,8 @@ jobs:
 
   lean:
     name: Lean model (erpcraft-spec)
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: areas
+    if: ${{ needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -167,7 +221,8 @@ jobs:
 
   verus:
     name: Verus (erpcraft-ledger-kernel)
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: areas
+    if: ${{ needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -212,7 +267,8 @@ jobs:
 
   kani:
     name: Kani (${{ matrix.proofs }})
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: areas
+    if: ${{ needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     strategy:
       fail-fast: false
       matrix:
@@ -275,8 +331,8 @@ jobs:
   blueprint:
     name: Blueprint and proof report
     # Runs after Verus and Kani so the report can include their results, and also when they failed.
-    needs: [verus, kani]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    needs: [areas, verus, kani]
+    if: ${{ !cancelled() && needs.areas.outputs.heavy == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -371,6 +427,14 @@ jobs:
         with:
           name: docs-site
           path: site/
+      # On develop the site also goes up in the form GitHub Pages takes; the publish job deploys
+      # it. Uploading it here, a job ahead, gives the artifact time to show in the run's list:
+      # uploaded and deployed in one job, the deploy step did not find it yet.
+      - name: Hand the site to GitHub Pages
+        if: ${{ !cancelled() && steps.site.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
       - name: Keep the run results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -402,19 +466,12 @@ jobs:
       # GitHub Pages takes the deployment through this job's own short-lived token: no secret.
       pages: write
       id-token: write
+      # deploy-pages looks the uploaded site up among this run's artifacts.
+      actions: read
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - name: Fetch the docs site
-        uses: actions/download-artifact@v4
-        with:
-          name: docs-site
-          path: site
-      - name: Hand the site to GitHub Pages
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
       - name: Publish
         id: deploy
         uses: actions/deploy-pages@v4
@@ -422,7 +479,7 @@ jobs:
   gate:
     # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
     name: CI gate
-    needs: [start, checks, licences, rust, postgres, lean, verus, kani, blueprint]
+    needs: [start, areas, checks, licences, rust, postgres, lean, verus, kani, blueprint]
     # Not on a cancelled run (a newer push or ci-approved replaced it), so it can't overwrite the
     # newer run's status; not on a run another label started.
     if: ${{ !cancelled() && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
@@ -437,6 +494,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           APPROVED: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) }}
+          HEAVY: ${{ needs.areas.outputs.heavy }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -448,10 +506,11 @@ jobs:
           }
           result() { jq -r --arg job "$1" '.[$job].result' <<<"$NEEDS"; }
           failed=""
-          for job in start checks licences; do
+          for job in start areas checks licences; do
             [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
           done
-          if [ "$APPROVED" = true ]; then
+          # Anything but an explicit "false" counts as heavy.
+          if [ "$APPROVED" = true ] && [ "$HEAVY" != false ]; then
             for job in rust postgres lean verus kani blueprint; do
               [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
             done
@@ -465,6 +524,12 @@ jobs:
             msg="Fast checks passed; the heavy checks wait for the ci-approved label"
             post pending "$msg"
             echo "$msg (add it once CodeRabbit's review is done)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$HEAVY" = false ]; then
+            msg="Fast checks passed; heavy checks skipped, nothing they read changed"
+            post success "$msg"
+            echo "$msg (scripts/ci-areas.sh)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           post success "Every job passed"

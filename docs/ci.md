@@ -54,6 +54,8 @@ flowchart LR
     blueprint -. on develop only .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
 
+A pull request that only changes files no heavy check reads skips the heavy checks: the `What changed` job reads the changed paths and `scripts/ci-areas.sh` decides. The list is short on purpose (Markdown outside the blueprint and the reports, licence files, `docs/brand/`, `.claude/`, the issue templates and review configuration); any other path, or a list that could not be read whole, runs everything. The rule is taken from the base branch, so a pull request cannot loosen the rule it is judged by. `ci` still needs `ci-approved` to turn green, and a push to `develop` or `main` always runs everything.
+
 On `develop` (a push, or a run started by hand there), the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. A merge through the `merge-approved` label is made by GitHub's bot, whose push starts no workflow, and neither does anything else the bot does. So `after-merge.yml` follows `ci.yml` and `merge-approved.yml` (a `workflow_run`, which is exempt from that rule) and, when the tip of `develop` has no CI run, starts one. The publish job never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
 Every job here runs on GitHub's standard runner, which is free for a public repository and has 16 GB of memory. None of them needs more.
@@ -86,7 +88,7 @@ Only a maintainer can start it by hand, and the run's summary names the branch a
 
 | Workflow | Starts on | Runs code from | Token is granted | What the workflow does with it | Paid runners |
 |---|---|---|---|---|---|
-| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write` and `id-token: write` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
+| `ci.yml` | pull request, push to `develop` or `main`, by hand | the pull request's code on a pull request; the pushed commit on a push; the branch chosen when started by hand | `contents: read`; `statuses: write` in the two jobs that post `ci`; `pages: write`, `id-token: write` and `actions: read` in the publish job, on `develop` only | posts the `ci` commit status; publishes the docs site from `develop` | no |
 | `merge-approved.yml` | a label on a pull request | nothing: it calls GitHub's API | `contents: write`, `pull-requests: write` | turns auto-merge on or off for that pull request | no |
 | `triage.yml` | pull request (`pull_request_target`), issue | the default branch's `scripts/triage-labels.sh` (also for a pull request that targets another branch), never the pull request | `contents: read`, `pull-requests: write`; `issues: write` for issues | adds and removes labels | no |
 | `after-merge.yml` | `ci.yml` or `merge-approved.yml` finishing (`workflow_run`) | nothing: it runs from the default branch and checks out no code | `actions: write`, `contents: read` | starts `ci.yml` on `develop` when its tip has no CI run | no |
