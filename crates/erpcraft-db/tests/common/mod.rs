@@ -7,7 +7,8 @@
 //!
 //! Needs `ERPCRAFT_TEST_DATABASE_URL`: the URL of a throwaway Postgres as a superuser, who may
 //! create databases and roles and act as any role (CI's service container, or a scratch cluster).
-//! Each test makes its own database, migrates it and drops it, so tests share nothing but the
+//! Each test makes its own database, migrates it and drops it ([`drop_database`], which also
+//! outlasts sessions slow to end in a full parallel run), so tests share nothing but the
 //! cluster-wide roles `erpcraft_owner` and `erpcraft_app`, which the migrations create only if
 //! missing. Tests that need a role with bad privileges make a throwaway one of their own.
 // Each test binary compiles this module and uses only part of it.
@@ -31,6 +32,10 @@ pub const FOREIGN_KEY_VIOLATION: &str = "23503";
 pub const NOT_NULL_VIOLATION: &str = "23502";
 pub const INSUFFICIENT_PRIVILEGE: &str = "42501";
 pub const INVALID_ROLE_SPECIFICATION: &str = "0P000";
+/// `DROP DATABASE` found sessions still in the database ("being accessed by other users").
+pub const OBJECT_IN_USE: &str = "55006";
+/// How many times [`drop_database`] asks for a drop that found sessions still in the database.
+pub const DROP_ATTEMPTS: u32 = 4;
 pub const APP_ROLE: &str = "erpcraft_app";
 pub const OWNER_ROLE: &str = "erpcraft_owner";
 pub const TENANT: i64 = 1;
@@ -124,12 +129,13 @@ impl TestDb {
         Self { admin, name, pool }
     }
 
+    /// Closes the pool (waiting until its connections are closed on this side) and drops the
+    /// database ([`drop_database`]).
     pub async fn drop_db(self) {
         self.pool.close().await;
         let mut conn = PgConnection::connect_with(&self.admin).await.expect("connect");
-        conn.execute(AssertSqlSafe(format!("DROP DATABASE {} WITH (FORCE)", self.name)))
-            .await
-            .expect("drop the test database");
+        drop_database(&mut conn, &self.name).await;
+        conn.close().await.expect("close");
     }
 
     /// A connection of its own (not from the pool) acting as the application role, so the role
@@ -152,6 +158,54 @@ impl TestDb {
             .expect("count rows")
             .get(0)
     }
+}
+
+/// Drops database `name` over `conn`, an admin connection to another database, whatever sessions
+/// are still in it. `name` comes from [`unique_name`], so it is safe to splice into SQL.
+///
+/// `DROP DATABASE ... WITH (FORCE)` takes the database's lock (a connection starting meanwhile
+/// waits on it and is not counted), signals every session in it to end, and waits up to five
+/// seconds for them to leave; one still there fails the drop with [`OBJECT_IN_USE`] ("being
+/// accessed by other users"). A session whose client has closed it, or which the drop signalled,
+/// can take longer than that to exit on a cluster loaded by a full parallel run, so the drop is
+/// asked again, up to [`DROP_ATTEMPTS`] times, each giving those sessions five seconds more.
+/// Between attempts the failed drop has released its lock, so connections are refused first
+/// (`ALLOW_CONNECTIONS false`): otherwise a client that reconnects by itself (the server's change
+/// feed reopens its listening connection) could start a new session before every attempt. A drop
+/// that still fails names the sessions left, from `pg_stat_activity`.
+pub async fn drop_database(conn: &mut PgConnection, name: &str) {
+    let refuse = format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false");
+    sqlx::raw_sql(AssertSqlSafe(refuse))
+        .execute(&mut *conn)
+        .await
+        .expect("refuse new connections to the test database");
+    for attempt in 1..=DROP_ATTEMPTS {
+        let statement = format!("DROP DATABASE {name} WITH (FORCE)");
+        let error = match sqlx::raw_sql(AssertSqlSafe(statement)).execute(&mut *conn).await {
+            Ok(_) => return,
+            Err(error) => error,
+        };
+        if attempt == DROP_ATTEMPTS || sqlstate(&error).as_deref() != Some(OBJECT_IN_USE) {
+            let sessions = sessions_in(conn, name).await;
+            panic!("drop the test database {name} (attempt {attempt}): {error}; left: {sessions}");
+        }
+    }
+}
+
+/// The sessions in database `name` (process id, kind, state, what it waits for, its query), for
+/// the message of a drop that failed.
+async fn sessions_in(conn: &mut PgConnection, name: &str) -> String {
+    let sessions: Result<Vec<(i32, String, String, String, String)>, sqlx::Error> =
+        sqlx::query_as(
+            "SELECT pid, coalesce(backend_type, ''), coalesce(state, ''), \
+                    coalesce(wait_event_type || ':' || wait_event, ''), \
+                    coalesce(left(query, 80), '') \
+               FROM pg_stat_activity WHERE datname = $1",
+        )
+        .bind(name)
+        .fetch_all(&mut *conn)
+        .await;
+    format!("{sessions:?}")
 }
 
 /// Moves each identity past the ids that inserts with `OVERRIDING SYSTEM VALUE` set by hand, so
