@@ -44,7 +44,7 @@ enum ServeError {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let settings = match Settings::from_env().and_then(with_feed_env) {
+    let settings = match Settings::from_env().and_then(with_optional_env) {
         Ok(settings) => settings,
         Err(error) => {
             start_logging("info");
@@ -63,10 +63,10 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `settings` with the change feed's `ERPCRAFT_FEED_*` variables read from the environment.
-fn with_feed_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
+/// `settings` with the variables of the change feed (`ERPCRAFT_FEED_*`), the clean-up job
+/// (`ERPCRAFT_CLEANUP_*`) and the trusted proxies read from the environment.
+fn with_optional_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
     settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
-
     settings.config.cleanup.read_env(|name| std::env::var(name).ok())?;
     settings.config.trusted_proxies.read_env(|name| std::env::var(name).ok())?;
     Ok(settings)

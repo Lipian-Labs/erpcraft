@@ -125,13 +125,17 @@ impl TrustedProxies {
     /// `10.0.0.0/8, 2001:db8::/32`. Unset, the list stays as it is.
     ///
     /// # Errors
-    /// [`SettingsError::Invalid`] naming the variable, if an entry is not an address or a range.
+    /// [`SettingsError::InvalidProxies`] naming the variable, with the entry that is not an
+    /// address or a range as its cause.
     pub fn read_env(
         &mut self,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<(), SettingsError> {
         if let Some(text) = lookup(TRUSTED_PROXIES) {
-            *self = text.parse().map_err(|_| SettingsError::Invalid(TRUSTED_PROXIES))?;
+            *self = text.parse().map_err(|source| SettingsError::InvalidProxies {
+                variable: TRUSTED_PROXIES,
+                source,
+            })?;
         }
         Ok(())
     }
@@ -221,6 +225,12 @@ mod tests {
         let set = read(&[(TRUSTED_PROXIES, "10.0.0.0/8")]).unwrap();
         assert!(set.contains(ip("10.9.9.9")));
         let bad = read(&[(TRUSTED_PROXIES, "10.0.0.0/99")]).unwrap_err();
-        assert_eq!(bad, SettingsError::Invalid(TRUSTED_PROXIES));
+        let expected = SettingsError::InvalidProxies {
+            variable: "ERPCRAFT_TRUSTED_PROXIES",
+            source: InvalidRange("10.0.0.0/99".to_owned()),
+        };
+        assert_eq!(bad, expected);
+        // The message names the variable only; the entry is in the cause.
+        assert_eq!(bad.to_string(), "ERPCRAFT_TRUSTED_PROXIES is not valid");
     }
 }

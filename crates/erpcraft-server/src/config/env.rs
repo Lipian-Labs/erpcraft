@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use super::proxies::InvalidRange;
 use super::settings::{Config, PoolSettings};
 
 /// Where the server listens when `ERPCRAFT_LISTEN` is not set: this machine only.
@@ -70,6 +71,16 @@ pub enum SettingsError {
     /// A variable is set to something that can't be used.
     #[error("{0} is not valid")]
     Invalid(&'static str),
+    /// A list of proxy addresses holds an entry that is neither an address nor a range. The
+    /// message names the variable; the cause names the entry, which is never a secret.
+    #[error("{variable} is not valid")]
+    InvalidProxies {
+        /// The variable at fault.
+        variable: &'static str,
+        /// The entry that could not be read.
+        #[source]
+        source: InvalidRange,
+    },
 }
 
 impl Settings {
