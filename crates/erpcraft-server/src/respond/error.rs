@@ -36,9 +36,9 @@ pub(crate) enum ServerError {
     /// either way), a bad page, or a failure underneath.
     #[error("the record's history could not be read")]
     History(#[source] AuditLogError),
-    /// A read of one record that the user may not see. The client is answered exactly as for
-    /// a missing record, so a refusal never tells it the record exists; the refusal (the
-    /// source) goes to the log only.
+    /// A read of one record that the user may not see, or a refused write to one they may not
+    /// read either. The client is answered exactly as for a missing record, so a refusal never
+    /// tells it the record exists; the refusal (the source) goes to the log only.
     #[error("the record is hidden from this user")]
     Hidden(#[source] RecordError),
     /// The body is over the limit.

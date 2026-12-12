@@ -6,6 +6,9 @@
 //! connection), stores the response under the key and commits. A serialization failure or
 //! deadlock, from the store or from the commit, runs the whole transaction again after a short,
 //! growing, jittered wait, a bounded number of times (`RetryPolicy`).
+//!
+//! A write the permission check refuses is answered as a missing record when the caller may
+//! not read the record either (`super::refusal`), asked in the same transaction.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,12 +17,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use erpcraft_api::Record;
 use erpcraft_meta::Operation;
+use erpcraft_records::RecordError;
 use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::context::RecordContext;
 use super::location::location;
 use super::read::{scope, success_status};
+use super::refusal::refused_write;
 use crate::app::AppState;
 use crate::db::{begin_serializable, retry_delay};
 use crate::idempotency::{
@@ -157,7 +162,12 @@ async fn attempt(
         }
         Claimed::Reused => return Err(ServerError::IdempotencyKeyReused),
     }
-    let reply = apply(state, &mut tx, (context, plan)).await?;
+    let reply = match apply(state, &mut tx, (context, plan)).await {
+        Err(ServerError::Records(refusal @ RecordError::Refused(_))) => {
+            return Err(refused_write(state, &mut tx, (context, refusal)).await);
+        }
+        outcome => outcome?,
+    };
     idempotency::save(&mut tx, &claim, &reply).await?;
     tx.commit().await.map_err(ServerError::Database)?;
     Ok((reply, false))
