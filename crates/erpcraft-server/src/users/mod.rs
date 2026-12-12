@@ -13,7 +13,7 @@
 //!   for one.
 //! - Every route is a write, run as the record writes are (`write.rs`): an idempotency key, one
 //!   `SERIALIZABLE` transaction holding the claim, the permission check (`access.rs`),
-//!   erpcraft-auth's `_on` methods on the same connection, the read-back (no second permission
+//!   erpcraft-auth's `_on` methods with the same transaction, the read-back (no second permission
 //!   check: the route's own has passed) and the audit row (`stored.rs`), retried on a
 //!   serialization failure, replayed on a retry.
 //! - Setting a password and disabling stop a sign-in in progress too: erpcraft-auth's sign-in

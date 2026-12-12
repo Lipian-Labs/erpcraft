@@ -27,7 +27,7 @@ use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, PreparedPassword, UserType as StoredUserType};
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{Postgres, Transaction};
 
 use super::access::may_create;
 use super::context::UserContext;
@@ -126,13 +126,13 @@ fn fingerprint_hash(
     Ok(request_hash(context.method.as_str(), &context.path, &bytes))
 }
 
-/// Creates the user of `plan`, as `principal`, on the write's connection.
+/// Creates the user of `plan`, as `principal`, in the write's transaction.
 pub(crate) async fn create_user(
     state: &AppState,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     (principal, plan): (Principal, &NewUserPlan),
 ) -> Result<Reply, ServerError> {
-    may_create(state, conn, principal).await?;
+    may_create(state, tx, principal).await?;
     let fields = &plan.fields;
     let new_user = NewUser {
         email: &fields.email,
@@ -143,14 +143,14 @@ pub(crate) async fn create_user(
     };
     let auth = state.auth();
     let tenant = principal.tenant_id;
-    let id = auth.create_user_on(conn, (tenant, &new_user)).await;
+    let id = auth.create_user_on(tx, (tenant, &new_user)).await;
     let id = id.map_err(|error| from_auth(state, error))?;
     if let Some(password) = &plan.password {
-        let set = auth.set_password_on(conn, (tenant, id), password).await;
+        let set = auth.set_password_on(tx, (tenant, id), password).await;
         set.map_err(|error| from_auth(state, error))?;
     }
-    let created = load_user(state, conn, (principal, id)).await?;
-    audit_create(state, conn, (principal, &created)).await?;
+    let created = load_user(state, tx, (principal, id)).await?;
+    audit_create(state, tx, (principal, &created)).await?;
     let location = location(&plan.target, &created);
     Ok(Reply { status: StatusCode::CREATED, data: Some(Value::Object(created.record)), location })
 }

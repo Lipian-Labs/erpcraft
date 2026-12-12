@@ -33,7 +33,7 @@ use erpcraft_auth::{
     TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::{AssertSqlSafe, Executor, PgConnection};
+use sqlx::{AssertSqlSafe, Executor};
 
 use common::{APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, sqlstate};
 
@@ -454,13 +454,28 @@ async fn the_application_role_cannot_read_or_write_password_hashes() {
     f.finish().await;
 }
 
-/// User `EMAIL`, whose password `PASSWORD` is stored from the prepared password returned, set on
-/// `conn` as a sign-in would have verified it.
-async fn verified_password(f: &Fixture, conn: &mut PgConnection) -> (Principal, PreparedPassword) {
+/// User `EMAIL`, whose password `PASSWORD` is stored, committed, from the prepared password
+/// returned: the hash a sign-in would have verified.
+async fn verified_password(f: &Fixture) -> (Principal, PreparedPassword) {
     let user = f.add_user(SEEDED_TENANT, EMAIL).await;
     let prepared = f.auth.prepare_password(Password::new(PASSWORD.to_owned())).await.unwrap();
-    f.auth.set_password_on(conn, (SEEDED_TENANT, user), &prepared).await.unwrap();
+    let mut tx = f.app_pool.begin().await.unwrap();
+    f.auth.set_password_on(&mut tx, (SEEDED_TENANT, user), &prepared).await.unwrap();
+    tx.commit().await.unwrap();
     (Principal { tenant_id: SEEDED_TENANT, user_id: user }, prepared)
+}
+
+/// Runs the session-start step for `principal` with `verified` in a transaction of its own,
+/// committed whatever the answer, as `sign_in` commits a refusal's record.
+async fn start_session(
+    f: &Fixture,
+    (principal, verified): (Principal, &PreparedPassword),
+) -> SignInResult {
+    let mut tx = f.app_pool.begin().await.unwrap();
+    let from = (principal, ADDRESS);
+    let started = f.auth.start_session_if_password_unchanged(&mut tx, from, verified).await;
+    tx.commit().await.unwrap();
+    started
 }
 
 /// The sessions `principal` has, revoked or not.
@@ -476,11 +491,9 @@ async fn sessions_of(f: &Fixture, principal: Principal) -> i64 {
 #[tokio::test]
 async fn a_session_starts_while_the_hash_verified_is_still_stored() {
     let f = Fixture::new().await;
-    let mut conn = f.db.connect_as_app().await;
-    let (principal, verified) = verified_password(&f, &mut conn).await;
+    let (principal, verified) = verified_password(&f).await;
 
-    let from = (principal, ADDRESS);
-    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+    let started = start_session(&f, (principal, &verified)).await;
 
     let tokens = started.unwrap();
     assert_eq!(tokens.user_id, principal.user_id);
@@ -493,14 +506,11 @@ async fn a_session_starts_while_the_hash_verified_is_still_stored() {
 #[tokio::test]
 async fn a_hash_replaced_after_it_was_verified_starts_no_session() {
     let f = Fixture::new().await;
-    let mut conn = f.db.connect_as_app().await;
-    let (principal, verified) = verified_password(&f, &mut conn).await;
+    let (principal, verified) = verified_password(&f).await;
     let replacement = Password::new(WRONG_PASSWORD.to_owned());
-    let replaced = f.auth.prepare_password(replacement).await.unwrap();
-    f.auth.set_password_on(&mut conn, (SEEDED_TENANT, principal.user_id), &replaced).await.unwrap();
+    f.auth.set_password(SEEDED_TENANT, principal.user_id, replacement).await.unwrap();
 
-    let from = (principal, ADDRESS);
-    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+    let started = start_session(&f, (principal, &verified)).await;
 
     assert_eq!(credential_refusal(started), CredentialRefusal::WrongPassword);
     assert_eq!(sessions_of(&f, principal).await, 0);
@@ -510,12 +520,10 @@ async fn a_hash_replaced_after_it_was_verified_starts_no_session() {
 #[tokio::test]
 async fn a_user_disabled_after_the_password_was_verified_starts_no_session() {
     let f = Fixture::new().await;
-    let mut conn = f.db.connect_as_app().await;
-    let (principal, verified) = verified_password(&f, &mut conn).await;
-    f.auth.disable_user_on(&mut conn, (SEEDED_TENANT, principal.user_id)).await.unwrap();
+    let (principal, verified) = verified_password(&f).await;
+    f.auth.disable_user(SEEDED_TENANT, principal.user_id).await.unwrap();
 
-    let from = (principal, ADDRESS);
-    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+    let started = start_session(&f, (principal, &verified)).await;
 
     assert_eq!(credential_refusal(started), CredentialRefusal::UserDisabled);
     assert_eq!(sessions_of(&f, principal).await, 0);

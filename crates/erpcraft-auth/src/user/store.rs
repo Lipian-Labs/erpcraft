@@ -15,17 +15,20 @@
 //!   both (see `sign_in/recheck.rs`).
 //! - The password hash is written through `user_set_password_hash`, a function the migration
 //!   defines: the application role may not write `user_passwords` directly.
-//! - Each write has a variant ending in `_on` that runs on the caller's connection, inside the
-//!   caller's transaction (erpcraft-server's, which claims an idempotency key and writes the
-//!   audit row in the same transaction); the plain methods run the same statements in a
-//!   transaction of their own. A password is checked and hashed first, by
+//! - Each write has a variant ending in `_on` that runs inside the caller's transaction
+//!   (erpcraft-server's, which claims an idempotency key and writes the audit row in the same
+//!   transaction); the plain methods run the same statements in a transaction of their own. The
+//!   `_on` variants take a `Transaction`, not a bare connection, so they cannot run in
+//!   autocommit, where the account write could commit and the session revocation after it fail
+//!   (a new password in force with the old sessions alive), or the row lock end before the
+//!   revocation. A password is checked and hashed first, by
 //!   [`AuthService::prepare_password`], outside any transaction.
 //! - A user changing their own password proves the current one first
 //!   ([`AuthService::verify_current_password_on`]), checked as sign-in checks a password.
 
 use std::sync::Arc;
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::{TenantId, UserId};
@@ -64,21 +67,24 @@ impl AuthService {
         tenant: TenantId,
         new_user: &NewUser<'_>,
     ) -> Result<UserId, AuthError> {
-        let mut conn = self.pool().acquire().await?;
-        self.create_user_on(&mut conn, (tenant, new_user)).await
+        let mut tx = self.pool().begin().await?;
+        let user = self.create_user_on(&mut tx, (tenant, new_user)).await?;
+        tx.commit().await?;
+        Ok(user)
     }
 
-    /// As [`AuthService::create_user`], on the caller's connection and inside its transaction if
-    /// one is open: the caller commits or rolls back. After an error the caller's transaction is
+    /// As [`AuthService::create_user`], inside the caller's transaction: the caller commits or
+    /// rolls back. After an error the caller's transaction is
     /// aborted and must roll back.
     ///
     /// # Errors
     /// As [`AuthService::create_user`].
     pub async fn create_user_on(
         &self,
-        conn: &mut PgConnection,
+        tx: &mut Transaction<'_, Postgres>,
         (tenant, new_user): (TenantId, &NewUser<'_>),
     ) -> Result<UserId, AuthError> {
+        let conn: &mut PgConnection = tx;
         let user = new_user.check().map_err(AuthError::InvalidUser)?;
         let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO \"user\" \
@@ -134,8 +140,8 @@ impl AuthService {
         Ok(PreparedPassword(stored))
     }
 
-    /// Stores `password` as `user`'s and revokes all their sessions, on the caller's connection
-    /// and inside its transaction if one is open: the caller commits or rolls back. After an
+    /// Stores `password` as `user`'s and revokes all their sessions, inside the caller's
+    /// transaction (so both commit or neither): the caller commits or rolls back. After an
     /// error the caller's transaction is aborted and must roll back. The user's row is locked
     /// first, so a sign-in in progress with the old password either finishes before (and its
     /// session is revoked here) or sees the new hash and is refused.
@@ -144,10 +150,11 @@ impl AuthService {
     /// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
     pub async fn set_password_on(
         &self,
-        conn: &mut PgConnection,
+        tx: &mut Transaction<'_, Postgres>,
         (tenant, user): (TenantId, UserId),
         password: &PreparedPassword,
     ) -> Result<(), AuthError> {
+        let conn: &mut PgConnection = tx;
         let now = self.now();
         let found: Option<i32> = sqlx::query_scalar(LOCK_USER)
             .bind(tenant.0)
@@ -175,8 +182,8 @@ impl AuthService {
         revoke_user_sessions(conn, (tenant, user), now).await
     }
 
-    /// Checks that `password` is `user`'s current password, on the caller's connection and
-    /// inside its transaction if one is open: for a user changing their own password, so a
+    /// Checks that `password` is `user`'s current password, inside the caller's transaction
+    /// (the one that then sets the new password): for a user changing their own password, so a
     /// stolen token alone can't take the account over. The password is verified against the
     /// stored argon2id hash on tokio's blocking threads, as at sign-in (the dummy hash when the
     /// user has none, so the answer takes as long; nothing when it is longer than sign-in will
@@ -191,10 +198,11 @@ impl AuthService {
     /// [`AuthError::Hashing`], [`AuthError::Task`].
     pub async fn verify_current_password_on(
         &self,
-        conn: &mut PgConnection,
+        tx: &mut Transaction<'_, Postgres>,
         (tenant, user): (TenantId, UserId),
         password: Arc<Password>,
     ) -> Result<(), AuthError> {
+        let conn: &mut PgConnection = tx;
         let stored: Option<Option<String>> = sqlx::query_scalar(
             "SELECT user_password_hash(tenant_id, id) FROM \"user\" \
               WHERE tenant_id = $1 AND id = $2",
@@ -230,17 +238,18 @@ impl AuthService {
         Ok(())
     }
 
-    /// As [`AuthService::disable_user`], on the caller's connection and inside its transaction
-    /// if one is open: the caller commits or rolls back. Disabling a disabled user disables them
-    /// again (their `modified_at` moves) and revokes any session left.
+    /// As [`AuthService::disable_user`], inside the caller's transaction (so the disable and the
+    /// revocation commit together or not at all): the caller commits or rolls back. Disabling a
+    /// disabled user disables them again (their `modified_at` moves) and revokes any session left.
     ///
     /// # Errors
     /// As [`AuthService::disable_user`].
     pub async fn disable_user_on(
         &self,
-        conn: &mut PgConnection,
+        tx: &mut Transaction<'_, Postgres>,
         (tenant, user): (TenantId, UserId),
     ) -> Result<(), AuthError> {
+        let conn: &mut PgConnection = tx;
         let now = self.now();
         let updated = sqlx::query(
             "UPDATE \"user\" \

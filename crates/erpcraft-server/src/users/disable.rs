@@ -20,7 +20,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use erpcraft_auth::Principal;
-use sqlx::PgConnection;
+use sqlx::{Postgres, Transaction};
 
 use super::access::{SelfAllowed, find_for_write};
 use super::context::{UserContext, user_name};
@@ -51,18 +51,18 @@ fn prepare(
     Ok(Plan { key, hash, change: Change::Disable { name } })
 }
 
-/// Disables the user named `name`, as `principal`, on the write's connection.
+/// Disables the user named `name`, as `principal`, in the write's transaction.
 pub(crate) async fn disable_user(
     state: &AppState,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     (principal, name): (Principal, &str),
 ) -> Result<Reply, ServerError> {
-    let target = find_for_write(state, conn, (principal, name, SelfAllowed::No)).await?;
+    let target = find_for_write(state, tx, (principal, name, SelfAllowed::No)).await?;
     let before = target.before.ok_or(ServerError::Internal("a user to disable was not read"))?;
     let tenant = principal.tenant_id;
-    let disabled = state.auth().disable_user_on(conn, (tenant, target.id)).await;
+    let disabled = state.auth().disable_user_on(tx, (tenant, target.id)).await;
     disabled.map_err(|error| from_auth(state, error))?;
-    let after = load_user(state, conn, (principal, target.id)).await?;
-    audit_change(state, conn, (principal, &before, &after)).await?;
+    let after = load_user(state, tx, (principal, target.id)).await?;
+    audit_change(state, tx, (principal, &before, &after)).await?;
     Ok(no_content())
 }

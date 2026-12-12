@@ -47,7 +47,7 @@ use erpcraft_auth::password::Password;
 use erpcraft_auth::user::PreparedPassword;
 use erpcraft_auth::{AuthError, Principal};
 use erpcraft_records::RecordError;
-use sqlx::PgConnection;
+use sqlx::{Postgres, Transaction};
 
 use super::access::{SelfAllowed, find_for_write, is_self};
 use super::context::{UserContext, user_name};
@@ -122,24 +122,24 @@ async fn names_the_caller(
     is_self(&mut conn, (context.principal, name)).await
 }
 
-/// Sets the password of `plan`'s user, as `principal`, on the write's connection: their own
+/// Sets the password of `plan`'s user, as `principal`, in the write's transaction: their own
 /// once the current password is verified, someone else's with Write on them.
 pub(crate) async fn set_password(
     state: &AppState,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     (principal, plan): (Principal, &PasswordPlan),
 ) -> Result<Reply, ServerError> {
     let named = (principal, plan.name.as_str(), SelfAllowed::Yes);
-    let target = find_for_write(state, conn, named).await?;
+    let target = find_for_write(state, tx, named).await?;
     let tenant = principal.tenant_id;
     let auth = state.auth();
     if target.is_self {
         let current = plan.current.as_ref().ok_or_else(current_password_required)?;
         let verified =
-            auth.verify_current_password_on(conn, (tenant, target.id), Arc::clone(current)).await;
+            auth.verify_current_password_on(tx, (tenant, target.id), Arc::clone(current)).await;
         verified.map_err(|error| from_auth(state, error))?;
     }
-    let set = auth.set_password_on(conn, (tenant, target.id), &plan.password).await;
+    let set = auth.set_password_on(tx, (tenant, target.id), &plan.password).await;
     set.map_err(|error| from_auth(state, error))?;
     Ok(no_content())
 }

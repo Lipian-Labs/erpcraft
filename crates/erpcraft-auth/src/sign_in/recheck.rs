@@ -26,7 +26,7 @@
 
 use std::net::IpAddr;
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::Principal;
@@ -45,12 +45,14 @@ const LOCK_USER: &str = "UPDATE \"user\" SET enabled = enabled \
 const STORED_HASH: &str = "SELECT user_password_hash($1, $2)";
 
 impl AuthService {
-    /// Starts a session for `principal` from `client_address`, on the caller's connection, only
-    /// while `password` is still the user's stored one and the user is still enabled: the last
-    /// step of a sign-in, after the password was verified, which [`AuthService::sign_in`] runs
-    /// on the hash it verified. Records no sign-in attempt. Opens no way in: only
-    /// [`AuthService::set_password_on`] stores a [`PreparedPassword`], and whoever can set a
-    /// user's password can sign in as them anyway.
+    /// Starts a session for `principal` from `client_address`, inside the caller's transaction,
+    /// only while `password` is still the user's stored one and the user is still enabled: the last
+    /// step of a sign-in, after the password was verified, which [`AuthService::sign_in`] runs on
+    /// the hash it verified. Records no sign-in attempt. It takes a `Transaction`, not a bare
+    /// connection: in autocommit the row lock would end before the session is inserted, and a reset
+    /// could commit in between; the lock holds until the caller commits. Opens no way in: only
+    /// [`AuthService::set_password_on`] stores a [`PreparedPassword`], and whoever can set a user's
+    /// password can sign in as them anyway.
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored
@@ -58,10 +60,11 @@ impl AuthService {
     /// [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
     pub async fn start_session_if_password_unchanged(
         &self,
-        conn: &mut PgConnection,
+        tx: &mut Transaction<'_, Postgres>,
         (principal, client_address): (Principal, IpAddr),
         password: &PreparedPassword,
     ) -> Result<SessionTokens, AuthError> {
+        let conn: &mut PgConnection = tx;
         let verdict = recheck(conn, principal, password.stored()).await?;
         verdict.map_err(AuthError::InvalidCredentials)?;
         let start = SessionStart { principal, client_address, now: self.now() };
@@ -70,7 +73,9 @@ impl AuthService {
 }
 
 /// Whether `principal` may still sign in with a password verified against `verified`, the
-/// user's row locked until the caller's transaction ends (see the module documentation).
+/// user's row locked until the caller's transaction ends (see the module documentation). `conn`
+/// must be inside a transaction that goes on to start the session: [`AuthService::sign_in`]'s,
+/// or the one [`AuthService::start_session_if_password_unchanged`] takes.
 ///
 /// # Errors
 /// [`AuthError::Database`]; a refusal is the inner `Err`.

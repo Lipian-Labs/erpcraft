@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The write pipeline of the user routes, the record writes' own (`crate::records`, `write.rs`):
 //! one `SERIALIZABLE` transaction claims the idempotency key, checks the caller's permission,
-//! makes the change through erpcraft-auth's `_on` methods on the same connection, reads the user
+//! makes the change through erpcraft-auth's `_on` methods with the same transaction, reads the user
 //! back and writes the audit row, stores the response under the key and commits. A
 //! serialization failure or deadlock, from any of them or from the commit, runs the whole
 //! transaction again after a short, growing, jittered wait, a bounded number of times
@@ -16,7 +16,7 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use erpcraft_auth::AuthError;
-use sqlx::PgConnection;
+use sqlx::{Postgres, Transaction};
 
 use super::context::UserContext;
 use super::create::{NewUserPlan, create_user};
@@ -127,16 +127,16 @@ async fn attempt(
     Ok((reply, false))
 }
 
-/// The change itself, on the write's connection.
+/// The change itself, in the write's transaction.
 async fn apply(
     state: &AppState,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     (context, change): (&UserContext, &Change),
 ) -> Result<Reply, ServerError> {
     let principal = context.principal;
     match change {
-        Change::Create(plan) => create_user(state, conn, (principal, plan)).await,
-        Change::Password(plan) => set_password(state, conn, (principal, plan)).await,
-        Change::Disable { name } => disable_user(state, conn, (principal, name.as_str())).await,
+        Change::Create(plan) => create_user(state, tx, (principal, plan)).await,
+        Change::Password(plan) => set_password(state, tx, (principal, plan)).await,
+        Change::Disable { name } => disable_user(state, tx, (principal, name.as_str())).await,
     }
 }
