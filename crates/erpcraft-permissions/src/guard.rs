@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The two calls the API server (#65) makes on every request: [`authorize`] for one record or a
-//! record type, and [`list_filter`] for a list. Each loads what the decision reads in three
+//! record type, and [`list_filter`] for a list; and [`link_restrictions`], for a reader that shows
+//! stored link values (a record's history) after [`authorize`] has let it read the record. Each loads what the decision reads in three
 //! queries (the user's roles, their user permissions, the tenant's rules for the record type),
 //! plus one for the record when one is named, and asks `erpcraft_core::permissions` for the
 //! answer. Every query names the tenant (there is no row-level security yet, #91).
@@ -10,13 +11,13 @@
 //! value not loaded refuses).
 
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::{Access, RecordFacts, Target};
-use erpcraft_meta::{MetaError, PermissionType, RecordType, Schema};
+use erpcraft_core::permissions::{Access, Actor, LinkRestriction, RecordFacts, Target};
+use erpcraft_meta::{MetaError, PermissionRule, PermissionType, RecordType, Schema};
 use sqlx::PgConnection;
 
 use crate::error::PermissionError;
 use crate::filter::{FilterScope, ListFilter};
-use crate::load::{RecordKey, load_actor, load_record, load_rules};
+use crate::load::{RecordKey, load_actor, load_record, load_rules, load_user_permissions};
 
 /// What a request wants to do.
 #[derive(Debug, Clone, Copy)]
@@ -53,11 +54,9 @@ pub async fn authorize(
     schema: &Schema,
     request: &Request<'_>,
 ) -> Result<(), PermissionError> {
-    let record_type = standalone(schema, request.record_type)?;
+    let policy = load_policy(conn, schema, (request.principal, request.record_type)).await?;
+    let access = policy.access();
     let tenant = request.principal.tenant_id;
-    let actor = load_actor(conn, request.principal).await?;
-    let rules = load_rules(conn, tenant, request.record_type).await?;
-    let access = Access { actor: &actor, record_type, rules: &rules };
     let stored;
     let target = match request.subject {
         Subject::RecordType => Target::RecordType,
@@ -68,6 +67,54 @@ pub async fn authorize(
         }
     };
     access.decide(request.operation, target).map_err(PermissionError::Refused)
+}
+
+/// What every decision about one record type for one user reads, loaded once by
+/// [`load_policy`]: the record type, the user's roles and user permissions, and the tenant's
+/// rules for the record type. [`Policy::decide`] then answers for any record's facts in memory,
+/// so a caller that must ask several times (`erpcraft-records` emptying each refused link in
+/// turn) makes the same queries however many times it asks.
+#[derive(Debug, Clone)]
+pub struct Policy<'s> {
+    record_type: &'s RecordType,
+    actor: Actor,
+    rules: Vec<PermissionRule>,
+}
+
+impl Policy<'_> {
+    /// May the user do `operation` to the record `facts` describes (a stored record's id and
+    /// links, or a new record's links)? The same answer [`authorize`] gives with these facts.
+    ///
+    /// # Errors
+    /// [`PermissionError::Refused`] with the reason.
+    pub fn decide(
+        &self,
+        operation: PermissionType,
+        facts: &RecordFacts,
+    ) -> Result<(), PermissionError> {
+        self.access().decide(operation, Target::Record(facts)).map_err(PermissionError::Refused)
+    }
+
+    fn access(&self) -> Access<'_> {
+        Access { actor: &self.actor, record_type: self.record_type, rules: &self.rules }
+    }
+}
+
+/// The [`Policy`] of `principal` on `record_type`, in the three queries [`authorize`] makes
+/// before it looks at a record (the user's roles, their user permissions, the tenant's rules).
+///
+/// # Errors
+/// [`PermissionError::Schema`] for a record type the schema lacks or a child record type, or
+/// [`PermissionError::Database`].
+pub async fn load_policy<'s>(
+    conn: &mut PgConnection,
+    schema: &'s Schema,
+    (principal, record_type): (Principal, &str),
+) -> Result<Policy<'s>, PermissionError> {
+    let definition = standalone(schema, record_type)?;
+    let actor = load_actor(conn, principal).await?;
+    let rules = load_rules(conn, principal.tenant_id, record_type).await?;
+    Ok(Policy { record_type: definition, actor, rules })
 }
 
 /// A list of `record_type` for `principal`, as a condition its query adds to `WHERE`, numbering
@@ -90,6 +137,25 @@ pub async fn list_filter(
     let filter = access.list_filter()?;
     let scope = FilterScope { tenant: principal.tenant_id, record_type, links: &links };
     ListFilter::write(&filter, scope, first_param)
+}
+
+/// The link fields of `record_type` whose values `principal`'s user permissions restrict, each
+/// with the ids it may hold: the rule [`authorize`] applies to a record's links
+/// (`erpcraft_core::permissions::link_restrictions`), for one record type at once, in one query.
+/// A caller showing link values a record held once (its history) hides those this refuses; it
+/// asks [`authorize`] for the record first, since this says nothing about roles or rules.
+///
+/// # Errors
+/// [`PermissionError::Schema`] for a record type the schema lacks or a child record type, or
+/// [`PermissionError::Database`].
+pub async fn link_restrictions(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    (principal, record_type): (Principal, &str),
+) -> Result<Vec<LinkRestriction>, PermissionError> {
+    let definition = standalone(schema, record_type)?;
+    let permissions = load_user_permissions(conn, principal).await?;
+    Ok(erpcraft_core::permissions::link_restrictions(&permissions, definition))
 }
 
 /// The standalone record type `name` of `schema`.

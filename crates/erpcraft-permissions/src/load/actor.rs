@@ -59,7 +59,11 @@ async fn load_roles(
     Ok(UserRoles::new(user_enabled, assigned))
 }
 
-async fn load_user_permissions(
+/// The user permissions of the user `principal` speaks for, on every record type.
+///
+/// # Errors
+/// [`PermissionError::Database`].
+pub(crate) async fn load_user_permissions(
     conn: &mut PgConnection,
     principal: Principal,
 ) -> Result<Vec<UserPermission>, PermissionError> {

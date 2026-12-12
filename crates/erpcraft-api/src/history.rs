@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! A record's history: the rows of the audit log about one record, as
-//! `GET /api/v1/<plural>/{name}/history` and `GET /api/v1/<plural>/by-id/{id}/history` send them,
-//! newest first, a page at a time ([`crate::ListQuery`]: `cursor` and `limit`).
+//! A record's history: the rows of the audit log about one record, as three routes send them:
+//! `GET /api/v1/<plural>/{name}/history` and `GET /api/v1/<plural>/by-id/{id}/history` for a
+//! record by name or by id, and `GET /api/v1/<path>/history` for a single record type's one record
+//! (`/api/v1/tenant-settings/history`); newest first, a page at a time ([`crate::ListQuery`]:
+//! `cursor` and `limit`).
 
 use serde::{Deserialize, Serialize};
 
@@ -28,8 +30,14 @@ pub struct HistoryEntry {
     /// What changed, as the audit log stores it: `fields` (each `{"kind": "value", "field",
     /// "old", "new"}`, or a kind that names the field without its values, such as `personal`)
     /// and `rows` (child-table rows added, removed or changed). Sensitive fields are never in
-    /// it.
+    /// it. A link value the reader's user permissions refuse today is `null`, its field named in
+    /// [`HistoryEntry::hidden`].
     pub changes: serde_json::Value,
+    /// The fields of `changes` whose old or new value is `null` because the reader may not see
+    /// it (`["company"]`), so "was empty" and "not shown" differ; empty when nothing is hidden,
+    /// and when an older server sent no such key.
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 /// Who made a change.
@@ -63,6 +71,7 @@ mod tests {
             actor: HistoryActor::User { user_id: 3 },
             at: "2026-12-11T10:00:00Z".to_owned(),
             changes: json!({"fields": [], "rows": []}),
+            hidden: vec!["company".to_owned()],
         };
         let value = serde_json::to_value(&entry).unwrap();
         assert_eq!(
@@ -73,7 +82,8 @@ mod tests {
                 "operation": "change",
                 "actor": {"kind": "user", "user_id": 3},
                 "at": "2026-12-11T10:00:00Z",
-                "changes": {"fields": [], "rows": []}
+                "changes": {"fields": [], "rows": []},
+                "hidden": ["company"]
             })
         );
         assert_eq!(serde_json::from_value::<HistoryEntry>(value).unwrap(), entry);
@@ -82,5 +92,19 @@ mod tests {
             serde_json::to_value(system).unwrap(),
             json!({"kind": "system", "name": "importer"})
         );
+    }
+
+    #[test]
+    fn an_entry_without_hidden_reads_as_nothing_hidden() {
+        let older = json!({
+            "id": 12,
+            "record_name": null,
+            "operation": "change",
+            "actor": {"kind": "system", "name": "importer"},
+            "at": "2026-12-11T10:00:00Z",
+            "changes": {"fields": [], "rows": []}
+        });
+        let entry = serde_json::from_value::<HistoryEntry>(older).unwrap();
+        assert!(entry.hidden.is_empty());
     }
 }
