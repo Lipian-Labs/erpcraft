@@ -2,15 +2,34 @@
 //! The check [`crate::Schema::new`] runs on a record type named by a numbering series.
 
 use super::error::PatternError;
-use super::pattern::{DATE_TEXT_LENGTH, INT_TEXT_LENGTH, SeriesPattern};
+use super::pattern::{DATE_TEXT_LENGTH, INT_TEXT_LENGTH, Part, SeriesPattern};
+
+/// The company abbreviation's token, as a pattern writes it.
+const ABBR_TOKEN: &str = "ABBR";
 use crate::definition::{FieldKind, RecordType};
 
 /// The series pattern parses, every field token names a field of `record_type` whose value can
 /// go into a name (not a personal or sensitive one: a name is shown and audited in full), and no
-/// name it writes can pass the name column.
+/// name it writes can pass the name column; and nothing of variable width stands next to the
+/// number.
 pub(crate) fn check_series(record_type: &RecordType, pattern: &str) -> Result<(), PatternError> {
-    SeriesPattern::parse(pattern)?
-        .check_name_length(|field| series_field_length(record_type, field))
+    let pattern = SeriesPattern::parse(pattern)?;
+    pattern.check_name_length(|field| series_field_length(record_type, field))?;
+    let beside = [pattern.prefix_parts().last(), pattern.suffix_parts().first()];
+    match beside.into_iter().flatten().find_map(variable_token) {
+        Some(token) => Err(PatternError::VariableNextToCounter { token }),
+        None => Ok(()),
+    }
+}
+
+/// `part` as the pattern writes it, if its value has no fixed width: a field's, or the company
+/// abbreviation. Text and date tokens always write the same number of characters.
+fn variable_token(part: &Part) -> Option<String> {
+    match part {
+        Part::Field(field) => Some(format!("{{{field}}}")),
+        Part::CompanyAbbr => Some(ABBR_TOKEN.to_owned()),
+        Part::Literal(_) | Part::Date(_) => None,
+    }
 }
 
 /// The most characters field `name`'s value has in a name: a data field's maximum length, a
@@ -98,6 +117,27 @@ mod tests {
                 check_series(&record_type, &format!("{{{field}}}.###")),
                 Err(PatternError::PrivateField { field: field.to_owned() })
             );
+        }
+    }
+
+    #[test]
+    fn refuses_a_variable_value_next_to_the_number() {
+        let record_type = thing(vec![Field::select("kind", "Kind", &["IN", "RETURN"])]);
+        for (pattern, token) in [
+            ("{kind}.###", "{kind}"),
+            ("T-.###.{kind}", "{kind}"),
+            ("ABBR.###", "ABBR"),
+            ("T-.###.ABBR", "ABBR"),
+        ] {
+            assert_eq!(
+                check_series(&record_type, pattern),
+                Err(PatternError::VariableNextToCounter { token: token.to_owned() }),
+                "{pattern}"
+            );
+        }
+        // Text or a date between them is enough: both always write the same width.
+        for pattern in ["{kind}.-.###", "{kind}.YYYY.###", "T-.###.-.ABBR"] {
+            check_series(&record_type, pattern).unwrap();
         }
     }
 

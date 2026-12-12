@@ -79,6 +79,18 @@ pub enum PatternError {
         field: String,
     },
 
+    /// A field token or the company abbreviation stands directly next to the number. Its value
+    /// has no fixed width, so once a number outgrows its digits two prefixes could write one name
+    /// (`A1` then `001`, and `A` then `1001`).
+    #[error(
+        "`{token}` stands next to the number: put text between them, such as `-`, so two \
+         series cannot write the same name"
+    )]
+    VariableNextToCounter {
+        /// The token, as the pattern writes it.
+        token: String,
+    },
+
     /// A field token names a personal or sensitive field. A record's name is shown wherever the
     /// record is linked and kept in the audit log in full, so the field's value would be too.
     #[error("field `{field}` is personal or sensitive, so its value cannot go into a name")]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Names from a numbering series, on the caller's connection and in its transaction.
 //!
-//! - **Prepared before the permission check on the new record** ([`prepare_series`]): the
+//! - **Prepared after the permission check on the new record** ([`prepare_series`]), so a caller
+//!   refused for the record learns nothing from the company it links: the
 //!   pattern's `{field}` tokens are filled from the checked body, `ABBR` from the abbreviation of
 //!   the company the record's `company` link names, and the date tokens from today in the
 //!   tenant's time zone (Tenant Settings' `time_zone`), read from the database in the create's
