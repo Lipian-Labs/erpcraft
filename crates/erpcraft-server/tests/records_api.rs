@@ -4,7 +4,8 @@
 //! single Tenant Settings (read and replace); and a refused request for each kind of rule the
 //! platform's default rules have: a read or write of a record the user may not read answers as
 //! for a missing record, a refused write of one they may read and a refused list or create stay
-//! 403. Built only with `--features postgres-tests`.
+//! 403, and a link to a record the user permissions refuse answers exactly as a link to no record
+//! (422). Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -14,7 +15,7 @@ mod common;
 use axum::http::{Method, StatusCode, header};
 use serde_json::{Value, json};
 
-use common::{COMPANY, Fixture, US, User};
+use common::{COMPANY, Fixture, TENANT, US, User};
 
 const COMPANIES: &str = "/api/v1/companies";
 const SYSTEM_MANAGER: &str = "System Manager";
@@ -355,5 +356,59 @@ async fn a_user_permission_keeps_a_user_to_their_company() {
     assert_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co").await;
     let listed = fixture.call(&user, (Method::GET, COMPANIES), None).await;
     assert_eq!(names(&listed), ["Test Co"]);
+    fixture.finish().await;
+}
+
+/// Restricts `user` to the tenant's currency named `code`, wherever currencies appear.
+async fn restrict_to_currency(fixture: &Fixture, user: &User, code: &str) {
+    sqlx::query(
+        "INSERT INTO user_permission (tenant_id, name, \"user\", allow, for_value) \
+         SELECT tenant_id, md5(random()::text), $2, 'currency', id FROM currency \
+          WHERE tenant_id = $1 AND name = $3",
+    )
+    .bind(TENANT)
+    .bind(user.principal.user_id.0)
+    .bind(code)
+    .execute(&fixture.db.pool)
+    .await
+    .expect("add the user permission");
+}
+
+/// What a client is shown of a refused write: its status and its error object as bytes.
+fn refusal_bytes(reply: &common::Reply) -> (StatusCode, Vec<u8>) {
+    let error = serde_json::to_vec(&reply.body["error"]).expect("the error as JSON");
+    (reply.status, error)
+}
+
+#[tokio::test]
+async fn a_link_the_user_may_not_have_reads_like_a_link_to_no_record() {
+    // Rule kind: a user permission on the linked record type. The user may create and change
+    // companies but use only the US dollar: the euro exists and "Nowhere Dollar" does not, and
+    // a create or a change naming either is refused alike, so neither tells the euro is there.
+    let fixture = Fixture::new().await;
+    let user = fixture.user("held@example.com", &["Accounts Manager"]).await;
+    restrict_to_currency(&fixture, &user, "USD").await;
+    let path = format!("{COMPANIES}/by-id/{COMPANY}");
+    let mut answers = Vec::new();
+    for (step, currency) in ["EUR", "Nowhere Dollar"].into_iter().enumerate() {
+        let mut body = company(&format!("Euro Co {step}"), &format!("EC{step}"));
+        body["default_currency"] = json!(currency);
+        let key = format!("create-{step}");
+        let created = fixture.write(&user, (Method::POST, COMPANIES), (Some(&body), &key)).await;
+        let patch = json!({ "default_currency": currency });
+        let key = format!("change-{step}");
+        let changed = fixture.write(&user, (Method::PATCH, &path), (Some(&patch), &key)).await;
+        for reply in [&created, &changed] {
+            let invalid = (StatusCode::UNPROCESSABLE_ENTITY, Some("VALIDATION_FAILED"));
+            assert_eq!((reply.status, reply.code()), invalid, "{currency}: {reply:?}");
+            let issue = "names no `currency` record";
+            let details = json!([{ "field": "default_currency", "issue": issue }]);
+            assert_eq!(reply.body["error"]["details"], details, "{currency}: {reply:?}");
+        }
+        answers.push((refusal_bytes(&created), refusal_bytes(&changed)));
+    }
+    let [existing, missing] = answers.as_slice() else { panic!("two answers: {answers:?}") };
+    assert_eq!(existing, missing);
+    assert!(fixture.company_id("Euro Co 0").await.is_none(), "nothing was created");
     fixture.finish().await;
 }
