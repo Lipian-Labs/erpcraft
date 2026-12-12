@@ -334,8 +334,8 @@ mod tests {
         let mut waiting = feed.subscribe_record_type("companies").unwrap();
         let error = driver.stop(&Fatal::Error(Arc::new(ClientError::NotSignedIn)));
         assert!(matches!(error, ClientError::FeedClosed { .. }));
-        let live = std::pin::pin!(waiting.live())
-            .poll(&mut Context::from_waker(std::task::Waker::noop()));
+        let live =
+            std::pin::pin!(waiting.live()).poll(&mut Context::from_waker(std::task::Waker::noop()));
         let Poll::Ready(Err(ClientError::FeedClosed { source })) = live else {
             panic!("{live:?}");
         };

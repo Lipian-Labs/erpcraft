@@ -58,9 +58,8 @@ pub(crate) fn charge_queue(queued: &AtomicUsize, text_length: usize) -> bool {
 pub(crate) fn refund_queue(queued: &AtomicUsize, text_length: usize) {
     let cost = queued_cost(text_length);
     // An `Err` cannot happen: saturating at zero always gives a value.
-    let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-        Some(held.saturating_sub(cost))
-    });
+    let _ = queued
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |held| Some(held.saturating_sub(cost)));
 }
 
 /// The largest frame the feed reads whatever the client's body limit: 1 MiB, far above any
