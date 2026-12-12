@@ -9,20 +9,23 @@
 //! 1. the advisory lock a sign-in with the account's email takes (`attempts::lock`);
 //! 2. the time, read once the lock is held, and the limits a sign-in obeys (`limit_refusal`): an
 //!    address over its rate limit or an account locked by failures is refused with the same
-//!    error as a sign-in from there, and recorded as `refused`, as a sign-in is;
+//!    error as a sign-in from there (pending, as in 5; recorded, it is `refused`, as a sign-in
+//!    is);
 //! 3. the user's stored hash and argon2's verdict on the password (on tokio's blocking threads;
 //!    against the dummy hash when the user has none, so the answer takes as long; nothing when
 //!    it is longer than sign-in will hash);
 //! 4. a right password: the commit, and a [`VerifiedPassword`];
-//! 5. a wrong password: a [`PendingRefusal`] (`pending.rs`), the transaction and its lock still
-//!    open, which the caller must decide on: record it as a `failed` attempt with that time (as
-//!    a wrong password at the sign-in form is, so guessing here counts towards the same lockout
-//!    and address limit) and commit, or withdraw it (roll back, nothing recorded) when it has a
-//!    reason the refusal was no guess, such as a duplicate of a change that committed meanwhile.
-//!    Dropped undecided, it rolls back and records nothing.
+//! 5. a wrong password, like a limit in 2: a [`PendingRefusal`] (`pending.rs`), the transaction
+//!    and its lock still open, which the caller must decide on: record it (a wrong password as a
+//!    `failed` attempt with that time, as at the sign-in form, so guessing here counts towards
+//!    the same lockout and address limit; a limit as `refused`) and commit, or withdraw it (roll
+//!    back, nothing recorded) when it has a reason the refusal was no guess, such as a duplicate
+//!    of a change that committed meanwhile. It lends its connection for the caller's look before
+//!    it decides. Dropped undecided, it rolls back and records nothing.
 //!
-//! A refusal by the limits is recorded and committed inside the check, before it returns, as at
-//! sign-in.
+//! The transaction is `READ COMMITTED`, set as its first statement, so the caller's look on the
+//! pending refusal's connection sees what committed after the hash was read. Sign-in itself
+//! records its refusals as before.
 //!
 //! A right password records nothing, so a password change never clears the account's failures
 //! (only a successful sign-in does), and returns a [`VerifiedPassword`]: the hash the password
@@ -40,7 +43,7 @@ use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::{Principal, TenantId, UserId};
 use crate::password::{Password, StoredHash, verify_password};
 use crate::service::{AuthService, run_blocking};
-use crate::sign_in::attempts::{Attempt, Outcome, limit_refusal, lock, record};
+use crate::sign_in::attempts::{Attempt, limit_refusal, lock};
 use crate::sign_in::pending::PendingRefusal;
 use crate::sign_in::recheck::recheck;
 
@@ -72,12 +75,13 @@ pub struct VerifiedPassword {
 
 /// What a current password's check found.
 #[derive(Debug)]
-#[must_use = "a wrong password's refusal must be recorded or withdrawn"]
+#[must_use = "a refusal must be recorded or withdrawn"]
 pub enum PasswordCheck {
     /// The password is right: nothing was recorded, and the check's transaction has ended.
     Verified(VerifiedPassword),
-    /// The password is wrong (or the user has none): the caller must record or withdraw it.
-    Wrong(PendingRefusal),
+    /// Refused: the password is wrong (or the user has none), the address is over its sign-in
+    /// rate limit, or the account is locked. The caller must record or withdraw it.
+    Refused(PendingRefusal),
 }
 
 impl VerifiedPassword {
@@ -91,12 +95,12 @@ impl AuthService {
     /// Checks `check`'s password against the user's stored one in a transaction of its own, as
     /// a sign-in checks one (see the module documentation): a right one ends the transaction
     /// and gives a proof; a wrong one (`WrongPassword`, or `NoPassword` for a user with no
-    /// password) gives a [`PendingRefusal`] the caller must record or withdraw.
+    /// password), or a limit reached (the address's rate limit, the account's lockout), gives a
+    /// [`PendingRefusal`] the caller must record or withdraw.
     ///
     /// # Errors
-    /// [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a limit, recorded
-    /// as refused and committed; [`AuthError::NotFound`] if the tenant has no such user;
-    /// [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Task`].
+    /// [`AuthError::NotFound`] if the tenant has no such user; [`AuthError::Database`],
+    /// [`AuthError::Hashing`], [`AuthError::Task`]. Nothing is recorded with these.
     pub async fn check_current_password(
         &self,
         check: CurrentPassword,
@@ -104,6 +108,9 @@ impl AuthService {
         let CurrentPassword { principal, password, client_address } = check;
         let (tenant, user) = (principal.tenant_id, principal.user_id);
         let mut tx = self.pool().begin().await?;
+        // Explicit, whatever the pool's default: the caller's look on a pending refusal's
+        // connection must see what committed after the hash was read.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
         let email: Option<String> = sqlx::query_scalar(USER_EMAIL)
             .bind(tenant.0)
             .bind(user.0)
@@ -114,17 +121,17 @@ impl AuthService {
             Attempt { tenant, email: Some(email.as_str()), client_address, now: self.now() };
         lock(&mut tx, &attempt).await?;
         attempt.now = self.now();
-        if let Some(refusal) = limit_refusal(&mut tx, &attempt).await? {
-            record(&mut tx, &attempt, Outcome::Refused).await?;
-            tx.commit().await?;
-            return Err(refusal);
+        if let Some(limit) = limit_refusal(&mut tx, &attempt).await? {
+            return Ok(PasswordCheck::Refused(PendingRefusal::limit(tx, &attempt, limit)));
         }
         match self.verify_stored(&mut tx, (tenant, user), password).await? {
             Ok(hash) => {
                 tx.commit().await?;
                 Ok(PasswordCheck::Verified(VerifiedPassword { principal, hash }))
             }
-            Err(refusal) => Ok(PasswordCheck::Wrong(PendingRefusal::new(tx, &attempt, refusal))),
+            Err(refusal) => {
+                Ok(PasswordCheck::Refused(PendingRefusal::credentials(tx, &attempt, refusal)))
+            }
         }
     }
 

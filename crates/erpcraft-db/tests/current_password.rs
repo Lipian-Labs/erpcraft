@@ -3,8 +3,9 @@
 //! database: wrong ones recorded as failed sign-ins lock the account (a right one and a password
 //! change clearing none, a locked account refused though the password given is right), a wrong
 //! one recorded only when the caller says so (a pending refusal dropped or withdrawn records
-//! nothing, one told to record leaves one failed attempt), and a proof refused once a reset
-//! replaced the hash. Built only with `--features postgres-tests`.
+//! nothing, one told to record leaves one failed attempt), a lockout's refusal pending the same
+//! way (recorded as refused, as before), and a proof refused once a reset replaced the hash.
+//! Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -88,24 +89,30 @@ impl Fixture {
     async fn verified(&self, password: &str) -> VerifiedPassword {
         match self.check(self.ana, password).await.unwrap() {
             PasswordCheck::Verified(proof) => proof,
-            PasswordCheck::Wrong(pending) => panic!("refused: {pending:?}"),
+            PasswordCheck::Refused(pending) => panic!("refused: {pending:?}"),
         }
     }
 
-    /// Ana's current password checked as `password`, which must be wrong.
+    /// Ana's current password checked as `password`, which must be refused (wrong, or a limit).
     async fn refused(&self, password: &str) -> PendingRefusal {
         match self.check(self.ana, password).await.unwrap() {
-            PasswordCheck::Wrong(pending) => pending,
+            PasswordCheck::Refused(pending) => pending,
             PasswordCheck::Verified(_) => panic!("{password} was verified"),
         }
     }
 
     /// The failed sign-in attempts recorded on Ana's email.
     async fn failures(&self) -> i64 {
+        self.attempts("failed").await
+    }
+
+    /// The sign-in attempts recorded on Ana's email with `outcome`.
+    async fn attempts(&self, outcome: &str) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM sign_in_attempts WHERE email = $1 AND outcome = 'failed'",
+            "SELECT count(*) FROM sign_in_attempts WHERE email = $1 AND outcome = $2",
         )
         .bind(EMAIL)
+        .bind(outcome)
         .fetch_one(&self.db.pool)
         .await
         .unwrap()
@@ -125,7 +132,8 @@ async fn a_wrong_current_password_is_recorded_only_when_the_caller_says_so() {
     f.refused(WRONG_PASSWORD).await.withdraw().await.unwrap();
     assert_eq!(f.failures().await, 0, "withdrawn: rolled back");
     let pending = f.refused(WRONG_PASSWORD).await;
-    assert_eq!(pending.refusal(), CredentialRefusal::WrongPassword);
+    assert_eq!(pending.credential_refusal(), Some(CredentialRefusal::WrongPassword));
+    assert!(!pending.is_limit());
     let error = pending.record().await;
 
     assert!(is_wrong_password(&error), "{error:?}");
@@ -149,11 +157,35 @@ async fn wrong_current_passwords_lock_the_account_and_a_password_change_clears_n
     assert_eq!(f.failures().await, i64::from(ACCOUNT_MAX_FAILURES));
 
     // Locked: refused as a sign-in is, though the password given is right.
-    let right = f.check(f.ana, NEW_PASSWORD).await;
-    assert!(matches!(right, Err(AuthError::AccountLocked { .. })), "{right:?}");
+    let right = f.refused(NEW_PASSWORD).await.record().await;
+    assert!(matches!(right, AuthError::AccountLocked { .. }), "{right:?}");
     let nobody = Principal { tenant_id: SEEDED_TENANT, user_id: UserId(i64::MAX) };
     let missing = f.check(nobody, PASSWORD).await;
     assert!(matches!(missing, Err(AuthError::NotFound)), "{missing:?}");
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_limit_refusal_is_recorded_only_when_the_caller_says_so_and_then_as_before() {
+    let f = Fixture::new().await;
+    for _ in 0..ACCOUNT_MAX_FAILURES {
+        let error = f.refused(WRONG_PASSWORD).await.record().await;
+        assert!(is_wrong_password(&error), "{error:?}");
+    }
+
+    // Locked now: even the right password is refused by the lockout, pending like the others.
+    drop(f.refused(PASSWORD).await);
+    assert_eq!(f.attempts("refused").await, 0, "dropped undecided: rolled back");
+    let withdrawn = f.refused(PASSWORD).await;
+    assert!(withdrawn.is_limit());
+    assert_eq!(withdrawn.credential_refusal(), None);
+    withdrawn.withdraw().await.unwrap();
+    assert_eq!(f.attempts("refused").await, 0, "withdrawn: rolled back");
+    let error = f.refused(PASSWORD).await.record().await;
+
+    assert!(matches!(error, AuthError::AccountLocked { .. }), "{error:?}");
+    assert_eq!(f.attempts("refused").await, 1, "recorded as refused, as before");
+    assert_eq!(f.failures().await, i64::from(ACCOUNT_MAX_FAILURES), "and not as a failure");
     f.finish().await;
 }
 

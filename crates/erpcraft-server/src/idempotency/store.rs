@@ -26,8 +26,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use erpcraft_auth::Principal;
 use serde_json::Value;
-use sqlx::PgConnection;
-use sqlx::postgres::PgPool;
+use sqlx::{PgConnection, PgExecutor};
 
 use super::key::{IdempotencyKey, REQUEST_HASH_BYTES};
 use crate::edge::RequestId;
@@ -146,7 +145,8 @@ pub(crate) async fn claim(
 }
 
 /// Whether `request`'s key has a live row with a stored response to the same request (the same
-/// request hash), read on a pooled connection outside any write: a read-only look that changes
+/// request hash), read through `on` (the pool, or a connection the caller holds, such as a
+/// pending refusal's) outside any write: a read-only look that changes
 /// nothing and decides nothing for the write, whose [`claim`] stays the authority. A route uses
 /// it to skip work a replay needs not do (the current password's check, `crate::users`), knowing
 /// the claim will replay. A key that answered a different request is not answered for this one:
@@ -154,13 +154,16 @@ pub(crate) async fn claim(
 ///
 /// # Errors
 /// [`ServerError::Database`].
-pub(crate) async fn is_answered(pool: &PgPool, request: &Claim<'_>) -> Result<bool, ServerError> {
+pub(crate) async fn is_answered<'conn>(
+    on: impl PgExecutor<'conn>,
+    request: &Claim<'_>,
+) -> Result<bool, ServerError> {
     sqlx::query_scalar(ANSWERED)
         .bind(request.principal.tenant_id.0)
         .bind(request.principal.user_id.0)
         .bind(request.key.as_str())
         .bind(request.hash)
-        .fetch_one(pool)
+        .fetch_one(on)
         .await
         .map_err(ServerError::Database)
 }

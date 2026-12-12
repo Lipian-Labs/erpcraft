@@ -16,10 +16,11 @@
 //!   credentials"). It is checked by erpcraft-auth's `check_current_password` before the write's
 //!   transaction, in a short transaction of its own shaped as a sign-in: the email's advisory
 //!   lock, then the limits (an address over its rate limit or an account locked by failures is
-//!   refused as a sign-in from there would be, and recorded as refused), then argon2. A wrong
-//!   password comes back as a pending refusal, its transaction and lock still open; the route
-//!   decides on it (see replays below) and in the end records it as a failed sign-in attempt
-//!   with the client address the gates know, committed before the answer. So guessing here
+//!   refused as a sign-in from there would be: 429 with `Retry-After`), then argon2. Every
+//!   refusal (a limit, a wrong password) comes back as a pending refusal, its transaction and
+//!   lock still open; the route decides on it (see replays below) and in the end records it, a
+//!   limit as a refused attempt and a wrong password as a failed one, with the client address
+//!   the gates know, committed before the answer. So guessing here
 //!   counts towards the same lockout and address limit as at the sign-in form, under the same
 //!   lock; the write rate limit bounds it too. A right password records nothing, so a change
 //!   never clears the account's failures (only a successful sign-in does), and yields a proof
@@ -39,10 +40,16 @@
 //!     one, the check passes, and the claim waits for the first and replays it (or runs, if it
 //!     rolled back). If the first committed before the hash was read, the check fails; the
 //!     route then looks at the key again, after the hash was read and with the email's lock
-//!     still held, and since the first's change and its stored response commit together, that
-//!     second look sees the response: the refusal is withdrawn (nothing recorded) and the claim
-//!     replays. Only when the second look still finds nothing is the failure recorded and 401
-//!     answered.
+//!     still held, on the pending refusal's own connection (its transaction is `READ
+//!     COMMITTED`; a pool of one connection is enough), and since the first's change and its
+//!     stored response commit together, that second look sees the response: the refusal is
+//!     withdrawn (nothing recorded) and the claim replays. Only when the second look still
+//!     finds nothing is the failure recorded and 401 answered.
+//!   - A refusal by a limit gets the same second look, so a duplicate whose first request
+//!     committed before that look is replayed, not turned away. A limit does not depend on the
+//!     first's commit, so if the first commits only after the look, the duplicate is refused
+//!     (recorded, 429) as any request from there would be at that moment; its retry finds the
+//!     stored response at the first look and is replayed.
 //!   - An expired key is checked, as the claim takes it as new. If the key expires between the
 //!     look and the claim, the claim runs the write with no proof, which is refused as a wrong
 //!     current password without recording a failure (it carries the old password of a change
@@ -179,22 +186,25 @@ async fn check_current(
     let found = state.auth().check_current_password(check).await;
     match found.map_err(|error| from_auth(state, error))? {
         PasswordCheck::Verified(proof) => Ok(Some(proof)),
-        PasswordCheck::Wrong(pending) => settle_refusal(state, request, pending).await,
+        PasswordCheck::Refused(pending) => settle_refusal(state, request, pending).await,
     }
 }
 
-/// Decides on a wrong current password, the email's lock still held: looks at the key again,
-/// now that the hash was read. If a duplicate of this request committed meanwhile (its change
-/// and its stored response become visible together, so a hash it replaced is seen with the
-/// response), the refusal is withdrawn, nothing is recorded, and `None` lets the claim replay.
-/// Otherwise the failed attempt is recorded and the refusal is the answer. If the look fails,
-/// the refusal is dropped (rolled back, nothing recorded) and the database error answered.
+/// Decides on a refusal of the check (a wrong current password, or a limit reached), the
+/// email's lock still held: looks at the key again, on the refusal's own connection (so a pool
+/// of one connection is enough), now that the hash was read. If a duplicate of this request
+/// committed meanwhile (its change and its stored response become visible together, so a hash
+/// it replaced is seen with the response), the refusal is withdrawn, nothing is recorded, and
+/// `None` lets the claim replay. Otherwise the attempt is recorded as the check recorded it
+/// (`failed`, or `refused` for a limit) and the refusal is the answer: 401, or 429 with its
+/// `Retry-After`. If the look fails, the refusal is dropped (rolled back, nothing recorded) and
+/// the database error answered.
 async fn settle_refusal(
     state: &AppState,
     request: &Claim<'_>,
-    pending: PendingRefusal,
+    mut pending: PendingRefusal,
 ) -> Result<Option<VerifiedPassword>, ServerError> {
-    if is_answered(state.pool(), request).await? {
+    if is_answered(pending.connection(), request).await? {
         pending.withdraw().await.map_err(|error| from_auth(state, error))?;
         return Ok(None);
     }

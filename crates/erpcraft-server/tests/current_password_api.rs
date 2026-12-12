@@ -4,17 +4,21 @@
 //! until sign-in is locked, a wrong one from an address at its sign-in rate limit refused as a
 //! sign-in from there is (and recorded as refused), a replayed change answered again with no
 //! failure recorded though its current password is now the old one, and a key that answered a
-//! different write not taken for a replay (the check runs and counts a wrong password). Built
-//! only with `--features postgres-tests`.
+//! different write not taken for a replay (the check runs and counts a wrong password), and a
+//! wrong one answered and counted by a server whose pool has one connection (the second look at
+//! the key runs on the check's own connection). Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
 
 mod common;
 
+use std::num::NonZeroU32;
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use erpcraft_auth::limits::{ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
-use erpcraft_server::REPLAYED_HEADER;
+use erpcraft_server::{Config, PoolSettings, REPLAYED_HEADER};
 use serde_json::json;
 
 use common::{CLIENT, Fixture, PASSWORD, Reply, TENANT, TENANT_NAME, request};
@@ -162,6 +166,27 @@ async fn a_key_that_answered_another_write_is_no_replay_and_the_check_still_coun
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
     assert_eq!(refused.header(REPLAYED_HEADER), None);
     let failed = failed_attempts(&fixture, "admin@example.com").await;
+    assert_eq!(failed, [CLIENT.ip().to_string()]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_is_answered_and_counted_with_a_pool_of_one_connection() {
+    // A second connection would wait out the acquire time-out and fail the request.
+    let settings = PoolSettings {
+        max_connections: NonZeroU32::MIN,
+        acquire_timeout: Duration::from_secs(3),
+        ..PoolSettings::default()
+    };
+    let fixture = Fixture::with_pool(Config::default(), settings).await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD, "current_password": WRONG_PASSWORD });
+    let path = "/api/v1/users/ana@example.com/password";
+
+    let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), "one-connection")).await;
+
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
+    let failed = failed_attempts(&fixture, "ana@example.com").await;
     assert_eq!(failed, [CLIENT.ip().to_string()]);
     fixture.finish().await;
 }
