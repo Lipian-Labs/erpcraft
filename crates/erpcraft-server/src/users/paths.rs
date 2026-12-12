@@ -40,7 +40,7 @@ impl UserPaths {
         let is_collection = |target: &RouteTarget| {
             target.record_type == USER_RECORD_TYPE && target.item_key.is_none()
         };
-        let (collection, target) = table.iter().find(|(_, target)| is_collection(*target))?;
+        let (collection, target) = table.iter().find(|(_, target)| is_collection(target))?;
         Some(Self {
             collection: collection.to_owned(),
             password: format!("{}/{PASSWORD_SEGMENT}", target.item_path),
