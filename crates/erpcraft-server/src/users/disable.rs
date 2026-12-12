@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! `POST /api/v1/users/{name}/disable`: disables a user through erpcraft-auth's
+//! `disable_user_on`: they can no longer sign in, every session they have is revoked at once
+//! (their access and refresh tokens stop working), and their API keys are refused while they
+//! stay disabled. Needs Write on that user's record; a user the caller may not read is answered
+//! as a missing one. Answers `204 No Content`; disabling a disabled user answers the same.
+//!
+//! An action, not a field write: erpcraft-auth offers no general profile update yet, and the
+//! server never writes user rows itself, so `PATCH /api/v1/users/{name}` stays refused until it
+//! does. The body is ignored, and the idempotency hash covers the method and the path. The audit
+//! row records `enabled` going from true to false (none when the user was disabled already).
+
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
+use axum::response::Response;
+use erpcraft_auth::Principal;
+use sqlx::PgConnection;
+
+use super::access::{SelfAllowed, find_for_write};
+use super::context::{UserContext, user_name};
+use super::stored::{audit_change, read_user};
+use super::write::{Change, Plan, from_auth, no_content, respond};
+use crate::app::AppState;
+use crate::idempotency::{IdempotencyKey, Reply, request_hash};
+use crate::respond::ServerError;
+
+/// `POST` on a user's disable action.
+pub(crate) async fn post_disable(
+    State(state): State<AppState>,
+    context: UserContext,
+    name: Result<Path<String>, PathRejection>,
+) -> Response {
+    let plan = prepare(&context, name);
+    respond(&state, &context, plan).await
+}
+
+/// Checks what can be checked before any transaction.
+fn prepare(
+    context: &UserContext,
+    name: Result<Path<String>, PathRejection>,
+) -> Result<Plan, ServerError> {
+    let key = IdempotencyKey::from_headers(&context.headers)?;
+    let name = user_name(name)?;
+    let hash = request_hash(context.method.as_str(), &context.path, &[]);
+    Ok(Plan { key, hash, change: Change::Disable { name } })
+}
+
+/// Disables the user named `name`, as `principal`, on the write's connection.
+pub(crate) async fn disable_user(
+    state: &AppState,
+    conn: &mut PgConnection,
+    (principal, name): (Principal, &str),
+) -> Result<Reply, ServerError> {
+    let target = find_for_write(state, conn, (principal, name, SelfAllowed::No)).await?;
+    let before = target.before.ok_or(ServerError::Internal("a user to disable was not read"))?;
+    let tenant = principal.tenant_id;
+    let disabled = state.auth().disable_user_on(conn, (tenant, target.id)).await;
+    disabled.map_err(|error| from_auth(state, error))?;
+    let after = read_user(state, conn, (principal, target.id)).await?;
+    audit_change(state, conn, (principal, &before, &after)).await?;
+    Ok(no_content())
+}

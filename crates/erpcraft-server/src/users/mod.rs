@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! User administration (#45): creating users, setting their passwords and disabling them,
+//! through erpcraft-auth, which checks the email and the password and signs a disabled user out
+//! everywhere. The record store refuses the generic create, replace and update of users for that
+//! reason; reading, listing and deleting users stay with the record routes.
+//!
+//! - `POST /api/v1/users` creates (`create.rs`), `PUT /api/v1/users/{name}/password` sets a
+//!   password (`password.rs`), `POST /api/v1/users/{name}/disable` disables (`disable.rs`). The
+//!   paths are the ones the route table gives the User record type (`paths.rs`).
+//! - Disabling is an action, not a field write: erpcraft-auth offers no general profile update
+//!   yet, and the server never writes user rows itself, so `PATCH /api/v1/users/{name}` waits
+//!   for one.
+//! - Every route is a write, run as the record writes are (`write.rs`): an idempotency key, one
+//!   `SERIALIZABLE` transaction holding the claim, the permission check (`access.rs`),
+//!   erpcraft-auth's `_on` methods on the same connection, the read-back and the audit row
+//!   (`stored.rs`), retried on a serialization failure, replayed on a retry.
+//! - No password reaches the idempotency table, the audit log or a log line: it is hashed with
+//!   argon2id before the transaction, request hashes leave it out, and the stored responses are
+//!   the user as read and empty `204`s.
+
+mod access;
+mod context;
+mod create;
+mod disable;
+mod password;
+mod paths;
+mod routes;
+mod stored;
+mod write;
+
+pub(crate) use paths::is_replaced;
+pub(crate) use routes::user_routes;

@@ -128,7 +128,9 @@ impl ServerError {
     pub(crate) fn is_serialization_failure(&self) -> bool {
         match self {
             Self::Records(error) => error.is_serialization_failure(),
-            Self::Database(error) => is_serialization_failure(error),
+            Self::Database(error) | Self::Auth(AuthError::Database(error)) => {
+                is_serialization_failure(error)
+            }
             _ => false,
         }
     }

@@ -23,6 +23,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | `src/history.rs` | A record's history route: `HistoryEntry`, `HistoryActor`, `HISTORY_SEGMENT` |
 | `src/list.rs` | `ListQuery`, `DEFAULT_LIMIT`, `MAX_LIMIT` |
 | `src/session.rs` | The sign-in routes' bodies |
+| `src/users.rs` | The user administration routes' bodies: `NewUserRequest`, `PasswordRequest`, `UserType`, and the `PASSWORD_SEGMENT` and `DISABLE_SEGMENT` of their paths; `Debug` shows no password |
 
 ## Decisions
 

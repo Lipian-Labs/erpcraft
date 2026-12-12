@@ -13,5 +13,6 @@ mod refusal;
 mod table;
 mod write;
 
+pub(crate) use location::location;
 pub(crate) use mount::record_routes;
-pub(crate) use table::RouteTable;
+pub(crate) use table::{RouteTable, RouteTarget};

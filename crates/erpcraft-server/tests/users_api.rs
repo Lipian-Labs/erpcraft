@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The user administration routes against a real Postgres: create (201 with `Location` and the
+//! user as the record routes read them, signing in with the password given, a bad email, a
+//! taken email, a caller without Create, a replay by idempotency key), set a password (one's own,
+//! someone else's without the right), disable (sessions revoked, twice is fine), and no password
+//! in a response, the audit log or the idempotency table. Built only with
+//! `--features postgres-tests`.
+
+// Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
+#![cfg(test)]
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use erpcraft_server::REPLAYED_HEADER;
+use serde_json::{Value, json};
+
+use common::{Fixture, PASSWORD, Reply, TENANT, TENANT_NAME, User, request};
+
+const USERS: &str = "/api/v1/users";
+const SIGN_IN: &str = "/api/v1/auth/sign-in";
+const USD: &str = "/api/v1/currencies/USD";
+const SYSTEM_MANAGER: &str = "System Manager";
+/// A new user's first password: 12 characters or more, as the policy asks.
+const FIRST_PASSWORD: &str = "a first password, long enough";
+/// A password set later.
+const NEW_PASSWORD: &str = "a new password, long enough too";
+
+/// The body of a new user named `email` with `password`.
+fn new_user(email: &str, password: Option<&str>) -> Value {
+    json!({ "email": email, "full_name": "Bea Ruiz", "password": password })
+}
+
+/// `user` speaking with `token` instead of their API key.
+fn with_token(user: &User, token: &str) -> User {
+    User { api_key: token.to_owned(), ..user.clone() }
+}
+
+/// Signs in as `email` with `password`.
+async fn sign_in(fixture: &Fixture, (email, password): (&str, &str)) -> Reply {
+    let body = json!({ "tenant": TENANT_NAME, "email": email, "password": password });
+    fixture.send(request(None, (Method::POST, SIGN_IN), (Some(&body), None))).await
+}
+
+/// A user with the System Manager role, who may create, read and write users.
+async fn admin(fixture: &Fixture) -> User {
+    fixture.user("admin@example.com", &[SYSTEM_MANAGER]).await
+}
+
+/// Users of the tenant with `email`.
+async fn users_named(fixture: &Fixture, email: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM \"user\" WHERE tenant_id = $1 AND email = $2")
+        .bind(TENANT)
+        .bind(email)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap()
+}
+
+/// The audit rows of user `email`, by operation, as text.
+async fn audit_rows(fixture: &Fixture, email: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT a.operation, a.changes::text FROM audit_log AS a \
+           JOIN \"user\" AS u ON u.tenant_id = a.tenant_id AND u.id = a.record_id \
+          WHERE a.tenant_id = $1 AND a.record_type = 'user' AND u.email = $2 ORDER BY a.id",
+    )
+    .bind(TENANT)
+    .bind(email)
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_created_user_is_answered_as_read_and_signs_in_with_the_password_given() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let body = new_user(" Bea@Example.COM ", Some(FIRST_PASSWORD));
+
+    let created = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "create-bea")).await;
+
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    assert_eq!(created.header("location"), Some("/api/v1/users/bea%40example.com"));
+    let data = &created.body["data"];
+    assert_eq!(data["name"], "bea@example.com");
+    assert_eq!(data["email"], "bea@example.com");
+    assert_eq!(data["full_name"], "Bea Ruiz");
+    assert_eq!(data["enabled"], true);
+    assert_eq!(data["user_type"], "Staff");
+    assert_eq!((&data["language"], &data["time_zone"]), (&Value::Null, &Value::Null));
+    let read = fixture.call(&admin, (Method::GET, "/api/v1/users/bea%40example.com"), None).await;
+    assert_eq!(read.status, StatusCode::OK, "{read:?}");
+    assert_eq!(&read.body["data"], data);
+    let signed_in = sign_in(&fixture, ("bea@example.com", FIRST_PASSWORD)).await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{signed_in:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_bad_email_is_refused_naming_the_field() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let body = new_user("not an address", None);
+
+    let refused = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "bad-email")).await;
+
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{refused:?}");
+    assert_eq!(refused.code(), Some("VALIDATION_FAILED"));
+    assert_eq!(refused.body["error"]["details"][0]["field"], "email");
+    assert_eq!(users_named(&fixture, "not an address").await, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_email_another_user_has_is_a_conflict() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    fixture.user("bea@example.com", &[]).await;
+    let body = new_user("BEA@example.com", None);
+
+    let refused = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "taken")).await;
+
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
+    assert_eq!(refused.code(), Some("CONFLICT"));
+    assert_eq!(users_named(&fixture, "bea@example.com").await, 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_caller_without_create_is_refused() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let body = new_user("bea@example.com", Some(FIRST_PASSWORD));
+
+    let refused = fixture.write(&ana, (Method::POST, USERS), (Some(&body), "no-right")).await;
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
+    assert_eq!(refused.code(), Some("FORBIDDEN"));
+    assert_eq!(users_named(&fixture, "bea@example.com").await, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_user_sets_their_own_password_and_the_old_one_stops_working() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD });
+    let path = "/api/v1/users/ana@example.com/password";
+
+    let set = fixture.write(&ana, (Method::PUT, path), (Some(&body), "own-password")).await;
+
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{set:?}");
+    assert_eq!(set.body, Value::Null);
+    let old = sign_in(&fixture, ("ana@example.com", PASSWORD)).await;
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED, "{old:?}");
+    let new = sign_in(&fixture, ("ana@example.com", NEW_PASSWORD)).await;
+    assert_eq!(new.status, StatusCode::OK, "{new:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn setting_someone_elses_password_without_write_is_refused_as_if_they_were_missing() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    fixture.user("bea@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD });
+    let path = "/api/v1/users/bea@example.com/password";
+
+    let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), "other-password")).await;
+
+    // Ana may not read users at all, so Bea is answered as missing, as `nobody` is.
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{refused:?}");
+    let nobody = "/api/v1/users/nobody@example.com/password";
+    let missing = fixture.write(&ana, (Method::PUT, nobody), (Some(&body), "nobody")).await;
+    assert_eq!(refused.body["error"], missing.body["error"]);
+    let still = sign_in(&fixture, ("bea@example.com", PASSWORD)).await;
+    assert_eq!(still.status, StatusCode::OK, "{still:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn disabling_revokes_the_users_sessions_and_disabling_again_is_fine() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let bea = fixture.user("bea@example.com", &[]).await;
+    let session = sign_in(&fixture, ("bea@example.com", PASSWORD)).await;
+    let access = session.body["data"]["access_token"].as_str().unwrap().to_owned();
+    let bea_by_token = with_token(&bea, &access);
+    let before = fixture.call(&bea_by_token, (Method::GET, USD), None).await;
+    assert_eq!(before.status, StatusCode::OK, "{before:?}");
+    let path = "/api/v1/users/bea@example.com/disable";
+
+    let disabled = fixture.write(&admin, (Method::POST, path), (None, "disable-1")).await;
+
+    assert_eq!(disabled.status, StatusCode::NO_CONTENT, "{disabled:?}");
+    let after = fixture.call(&bea_by_token, (Method::GET, USD), None).await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED, "{after:?}");
+    let again = fixture.write(&admin, (Method::POST, path), (None, "disable-2")).await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT, "{again:?}");
+    let read = fixture.call(&admin, (Method::GET, "/api/v1/users/bea@example.com"), None).await;
+    assert_eq!(read.body["data"]["enabled"], false);
+    // One change of `enabled`; the second disable changed no field and left no row.
+    let operations: Vec<String> =
+        audit_rows(&fixture, "bea@example.com").await.into_iter().map(|(op, _)| op).collect();
+    assert_eq!(operations, ["change"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn the_same_key_replays_the_create_and_makes_no_second_user() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let body = new_user("bea@example.com", Some(FIRST_PASSWORD));
+
+    let first = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "once")).await;
+    let second = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "once")).await;
+
+    assert_eq!(first.status, StatusCode::CREATED, "{first:?}");
+    assert_eq!(second.status, StatusCode::CREATED, "{second:?}");
+    assert_eq!(second.header(REPLAYED_HEADER), Some("true"));
+    assert_eq!(second.body["data"], first.body["data"]);
+    assert_eq!(second.header("location"), first.header("location"));
+    assert_eq!(users_named(&fixture, "bea@example.com").await, 1);
+    let other = new_user("cai@example.com", None);
+    let reused = fixture.write(&admin, (Method::POST, USERS), (Some(&other), "once")).await;
+    assert_eq!(reused.code(), Some("IDEMPOTENCY_KEY_REUSED"));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn no_password_reaches_a_response_the_audit_log_or_the_idempotency_table() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let body = new_user("bea@example.com", Some(FIRST_PASSWORD));
+    let created = fixture.write(&admin, (Method::POST, USERS), (Some(&body), "secret-1")).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    let path = "/api/v1/users/bea@example.com/password";
+    let password = json!({ "password": NEW_PASSWORD });
+    let set = fixture.write(&admin, (Method::PUT, path), (Some(&password), "secret-2")).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{set:?}");
+
+    let response = created.body.to_string();
+    assert!(!response.contains(FIRST_PASSWORD) && !response.contains("password"), "{response}");
+    let rows = audit_rows(&fixture, "bea@example.com").await;
+    let operations: Vec<&str> = rows.iter().map(|(op, _)| op.as_str()).collect();
+    assert_eq!(operations, ["create"], "setting a password changes no field of the user");
+    for (_, changes) in &rows {
+        assert!(!changes.contains(FIRST_PASSWORD) && !changes.contains(NEW_PASSWORD), "{changes}");
+    }
+    let stored: Vec<(Option<i16>, Option<String>)> = sqlx::query_as(
+        "SELECT response_status, response_body FROM api_idempotency_keys \
+          WHERE idempotency_key IN ('secret-1', 'secret-2') ORDER BY idempotency_key",
+    )
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 2);
+    let (create_status, create_body) = &stored[0];
+    assert_eq!(*create_status, Some(201));
+    assert!(!create_body.as_deref().unwrap().contains(FIRST_PASSWORD));
+    assert_eq!(stored[1], (Some(204), None));
+    fixture.finish().await;
+}
