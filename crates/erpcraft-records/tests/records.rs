@@ -2,7 +2,8 @@
 //! The generic operations against the migrated database, through the application role, on the
 //! platform's own record types: one test per operation on Company and Currency, links resolved
 //! both ways, a list in two pages, a name taken, refusals by the permission rules and by the
-//! policy, and the single Tenant Settings record. Built only with `--features postgres-tests`.
+//! policy, a link the user permissions refuse refused as a link to no record, and the single
+//! Tenant Settings record. Built only with `--features postgres-tests`.
 //! Expected values are written by hand from the seeded rows (`support`'s header).
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -14,6 +15,7 @@ mod support;
 
 use std::error::Error as _;
 
+use erpcraft_api::ErrorDetail;
 use erpcraft_core::permissions::Refusal;
 use erpcraft_records::{Key, PageRequest, RecordError};
 use serde_json::json;
@@ -265,6 +267,47 @@ async fn the_permission_rules_refuse_what_they_do_not_grant() {
     let listed = page.unwrap().records;
     let ids: Vec<i64> = listed.iter().map(|record| record["id"].as_i64().unwrap()).collect();
     assert_eq!(ids, [COMPANY]);
+    drop(conn);
+    db.drop_db().await;
+}
+
+/// The detail of a link `field` to a record of `target` the caller can't have, whether the tenant
+/// has no such record or the user permissions refuse it (#45).
+fn names_no(field: &str, target: &str) -> ErrorDetail {
+    ErrorDetail { field: field.to_owned(), issue: format!("names no `{target}` record") }
+}
+
+#[tokio::test]
+async fn a_link_the_user_may_not_have_is_refused_as_a_link_to_no_record() {
+    let db = TestDb::new().await;
+    let mut conn = db.connect_as_app().await;
+    let records = records(platform());
+    let held = add_user(&mut conn, TENANT, ("held@example.com", &["Accounts Manager"])).await;
+    // The user may use the US dollar only: the euro exists, "Nowhere Dollar" does not.
+    sqlx::query(
+        "INSERT INTO user_permission (tenant_id, name, \"user\", allow, for_value) \
+         SELECT tenant_id, 'held-usd', $2, 'currency', id FROM currency \
+          WHERE tenant_id = $1 AND name = 'USD'",
+    )
+    .bind(TENANT)
+    .bind(held.user_id.0)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let company = scope(held, "company");
+    for currency in ["EUR", "Nowhere Dollar"] {
+        let patch = body(json!({"default_currency": currency}));
+        let changed = records.update(&mut conn, company, (Key::Id(COMPANY), patch)).await;
+        let Err(RecordError::Invalid(details)) = changed else { panic!("{currency}: {changed:?}") };
+        assert_eq!(details, [names_no("default_currency", "currency")], "{currency}");
+    }
+    // A refused link and a missing one at once: both named, in the order of the form.
+    let both = body(json!({"default_currency": "EUR", "parent_company": "Nobody Inc"}));
+    let changed = records.update(&mut conn, company, (Key::Id(COMPANY), both)).await;
+    let Err(RecordError::Invalid(details)) = changed else { panic!("{changed:?}") };
+    let expected =
+        [names_no("default_currency", "currency"), names_no("parent_company", "company")];
+    assert_eq!(details, expected);
     drop(conn);
     db.drop_db().await;
 }

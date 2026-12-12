@@ -37,6 +37,6 @@ pub use date::SeriesDate;
 pub use error::{NameError, PatternError};
 pub use format::{ParsedName, SeriesContext, SeriesName};
 pub use pattern::{
-    DATE_TEXT_LENGTH, DateToken, INT_TEXT_LENGTH, MAX_ABBR_LENGTH, MAX_NAME_LENGTH,
-    MAX_PATTERN_LENGTH, Part, SeriesPattern,
+    ABBR_FIELD_LENGTH, DATE_TEXT_LENGTH, DateToken, INT_TEXT_LENGTH, MAX_ABBR_LENGTH,
+    MAX_NAME_LENGTH, MAX_PATTERN_LENGTH, Part, SeriesPattern,
 };

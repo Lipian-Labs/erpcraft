@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Create: the right to create on the record type asked first, the body defaulted and checked,
 //! its links turned into ids, the permission asked again with the new record's facts (which
-//! applies the user permissions), a numbering series' values filled in and its number taken, the
-//! record and its rows inserted, read back as stored, and audited.
+//! applies the user permissions; a link naming no record and one the user permissions refuse are
+//! both refused as `Invalid` naming the field, `store::link_guard`), a numbering series' values
+//! filled in and its number taken, the record and its rows inserted, read back as stored, and
+//! audited.
 //!
 //! A series number is taken only once everything that can refuse the create before the insert
 //! has passed, on the caller's connection and in its transaction, so a refused create takes no
@@ -12,7 +14,6 @@ use erpcraft_api::Record;
 use erpcraft_core::audit::{Event, Record as AuditRecord};
 use erpcraft_core::permissions::RecordFacts;
 use erpcraft_meta::{PermissionType, Schema};
-use erpcraft_permissions::Subject;
 use sqlx::PgConnection;
 
 use super::support::{invalid_if_any, record_name};
@@ -23,7 +24,8 @@ use crate::policy::{Naming, Operation, check_allowed, naming};
 use crate::scope::{Scope, Stored};
 use crate::shape::Shape;
 use crate::store::{
-    NewName, SeriesPlan, allow, allow_type, audit, insert, load_record, prepare_series, resolve,
+    LinkCheck, NewName, SeriesPlan, allow_links, allow_type, audit, insert, load_record,
+    prepare_series, resolve,
 };
 
 /// A new record's name as far as it is known before the insert: ready, or still to come from a
@@ -56,8 +58,10 @@ pub(crate) async fn create(
     invalid_if_any(check_identity(&body, Identity::New { name: name.as_deref() }))?;
     let source = name_source(naming(&shape)?, name)?;
     let resolved = resolve(conn, &shape, (tenant, &checked)).await?;
-    let facts = resolved.facts(RecordFacts::new_record());
-    allow(conn, schema, (scope, PermissionType::Create, Subject::New(&facts))).await?;
+    let operation = PermissionType::Create;
+    let base = RecordFacts::new_record();
+    let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };
+    allow_links(conn, schema, check).await?;
     let new_name = match source {
         NameSource::Ready(new_name) => new_name,
         // Granted: only now are the series' values read (a caller without the right learns

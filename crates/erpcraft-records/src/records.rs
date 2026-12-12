@@ -45,7 +45,8 @@ impl Records {
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record type,
     /// a record type this crate cannot create), [`RecordError::Invalid`] (a series value missing
-    /// among them), [`RecordError::Refused`], [`RecordError::Conflict`] (a unique value taken, a
+    /// among them, and a link naming no record or one the user permissions refuse, alike),
+    /// [`RecordError::Refused`], [`RecordError::Conflict`] (a unique value taken, a
     /// series with no next number), [`RecordError::Database`], [`RecordError::Audit`].
     pub async fn create(
         &self,
@@ -91,8 +92,8 @@ impl Records {
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`],
     /// [`RecordError::NotFound`], [`RecordError::Refused`], [`RecordError::Invalid`] (a fixed
-    /// field changed too), [`RecordError::Conflict`], [`RecordError::Database`],
-    /// [`RecordError::Audit`].
+    /// field changed too, and a link naming no record or one the user permissions refuse,
+    /// alike), [`RecordError::Conflict`], [`RecordError::Database`], [`RecordError::Audit`].
     pub async fn update(
         &self,
         conn: &mut PgConnection,

@@ -4,7 +4,8 @@
 //! `erpcraft_audit::history`, which asks `erpcraft_permissions::authorize` for read on the record
 //! first, so a user sees the history of exactly the records they may read. A single record's rows
 //! carry its tenant's id as the record id, and come from `erpcraft_audit::single_history`, which
-//! decides read on the record's link values, as reading the record does.
+//! decides read on the record's link values, as reading the record does. Both hide the link values
+//! of a row the user's user permissions refuse today (`null`, the field named in `hidden`).
 //!
 //! Everything runs in one read-only transaction (one snapshot): a name turned into its id
 //! through the record store (whose refusal reads as a missing record, as a read's does), the
@@ -171,6 +172,7 @@ fn wire_entry(entry: erpcraft_audit::HistoryEntry) -> Result<HistoryEntry, Serve
         actor,
         at: iso_8601(entry.recorded_at)?,
         changes: changes_json(&entry.changes)?,
+        hidden: entry.hidden,
     })
 }
 
@@ -218,6 +220,7 @@ mod tests {
             // 2026-01-15T09:30:00Z, as in `auth::time`'s test; the micros go.
             recorded_at: Timestamp::from_unix_micros(1_768_469_400_250_000),
             changes: Changes::default(),
+            hidden: vec!["company".to_owned()],
         };
         let wire = wire_entry(entry).unwrap();
         assert_eq!(wire.id, 7);
@@ -225,5 +228,6 @@ mod tests {
         assert_eq!(wire.actor, HistoryActor::User { user_id: 3 });
         assert_eq!(wire.at, "2026-01-15T09:30:00Z");
         assert_eq!(wire.changes, json!({"fields": [], "rows": []}));
+        assert_eq!(wire.hidden, ["company"]);
     }
 }

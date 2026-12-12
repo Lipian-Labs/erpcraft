@@ -3,8 +3,10 @@
 //! asked about it as stored, and it is locked and read as it was. An update's body is the stored
 //! record with the request's keys laid over it; from there both run alike: the body defaulted and
 //! checked, its links turned into ids, the permission asked again with the values it will have
-//! (so a record cannot be moved where the user may not write), then only the columns and table
-//! fields that changed are written, the record read back as stored and audited.
+//! (so a record cannot be moved where the user may not write; a link naming no record and one the
+//! user permissions refuse are both refused as `Invalid` naming the field, `store::link_guard`),
+//! then only the columns and table fields that changed are written, the record read back as
+//! stored and audited.
 //!
 //! Writing only what changed keeps column privileges working: the application role may update
 //! only some columns of some tables (a currency's names, symbol and flag), and Postgres checks
@@ -29,8 +31,8 @@ use crate::policy::{Operation, check_allowed, check_key, fixed_fields};
 use crate::scope::{Key, Scope, Stored};
 use crate::shape::Shape;
 use crate::store::{
-    Resolved, Update, allow, audit, load_record, load_single, lock, record_id, reload, resolve,
-    single_facts, update, write_rows,
+    LinkCheck, Resolved, Update, allow, allow_links, audit, load_record, load_single, lock,
+    record_id, reload, resolve, single_facts, update, write_rows,
 };
 
 /// Whether the body replaces the record or changes some of its fields.
@@ -73,8 +75,9 @@ pub(crate) async fn change(
     let (checked, name) = plan(&shape, &target, body)?;
     let resolved = resolve(conn, &shape, (tenant, &checked)).await?;
     let base = target.id.map_or_else(RecordFacts::new_record, RecordFacts::stored);
-    let facts = resolved.facts(base);
-    allow(conn, schema, (scope, PermissionType::Write, Subject::New(&facts))).await?;
+    let operation = PermissionType::Write;
+    let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };
+    allow_links(conn, schema, check).await?;
     let pending = Pending { target: &target, checked: &checked, name, resolved };
     write_changes(conn, &shape, (tenant, pending)).await?;
     let after = reload(conn, &shape, (tenant, target.id)).await?;

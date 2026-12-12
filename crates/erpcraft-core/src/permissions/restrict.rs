@@ -14,6 +14,10 @@
 //!   `apply_strict_user_permissions`, which ERPCraft does not have. Frappe's per-field
 //!   `ignore_user_permissions` is left out, so every link field counts.
 //! - Child rows are not checked (see the `record` module).
+//!
+//! Step 2 is also given on its own, as [`link_restrictions`], for a reader that shows stored link
+//! values without a whole record to decide on: a record's history hides an old link value the
+//! user's user permissions would refuse (`erpcraft-audit`), by the same rule.
 
 use erpcraft_meta::{FieldKind, RecordType};
 
@@ -27,6 +31,44 @@ pub(crate) fn link_fields(record_type: &RecordType) -> impl Iterator<Item = (&st
         FieldKind::Link { target } => Some((field.name.as_str(), target.as_str())),
         _ => None,
     })
+}
+
+/// A link field a user's user permissions restrict: the ids it may hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRestriction {
+    /// The link field's name.
+    pub field: String,
+    /// The record type it links to.
+    pub target: String,
+    /// The ids of `target` it may hold, sorted and without repeats; never empty.
+    pub allowed: Vec<i64>,
+}
+
+impl LinkRestriction {
+    /// `true` if the link may hold the record `id`.
+    pub fn allows(&self, id: i64) -> bool {
+        self.allowed.binary_search(&id).is_ok()
+    }
+}
+
+/// The link fields of `record_type` that `permissions` restrict, in form order: step 2 of
+/// [`check_user_permissions`]. A link field not listed may hold any value, and an empty link
+/// always passes.
+pub fn link_restrictions(
+    permissions: &[UserPermission],
+    record_type: &RecordType,
+) -> Vec<LinkRestriction> {
+    link_fields(record_type)
+        .filter_map(|(field, target)| {
+            let allowed = allowed_ids(permissions, target, &record_type.name);
+            let restricted = !allowed.is_empty();
+            restricted.then(|| LinkRestriction {
+                field: field.to_owned(),
+                target: target.to_owned(),
+                allowed,
+            })
+        })
+        .collect()
 }
 
 /// `Ok` if `permissions` let the user reach `record`, a record of `record_type`.
@@ -46,18 +88,14 @@ pub(crate) fn check_user_permissions(
     if !own.is_empty() && !record.id.is_some_and(|id| own.binary_search(&id).is_ok()) {
         return Err(Refusal::RestrictedRecord);
     }
-    for (field, target) in link_fields(record_type) {
-        let allowed = allowed_ids(permissions, target, &record_type.name);
-        if allowed.is_empty() {
-            continue;
-        }
-        let Some(value) = record.links.get(field) else {
-            return Err(Refusal::LinkNotLoaded { field: field.to_owned() });
+    for restriction in link_restrictions(permissions, record_type) {
+        let Some(value) = record.links.get(&restriction.field) else {
+            return Err(Refusal::LinkNotLoaded { field: restriction.field });
         };
         if let Some(id) = value
-            && allowed.binary_search(id).is_err()
+            && !restriction.allows(*id)
         {
-            return Err(Refusal::RestrictedLink { field: field.to_owned() });
+            return Err(Refusal::RestrictedLink { field: restriction.field });
         }
     }
     Ok(())
