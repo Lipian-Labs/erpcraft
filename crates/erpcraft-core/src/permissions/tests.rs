@@ -268,3 +268,107 @@ fn self_restriction(invoice: i64) -> Vec<UserPermission> {
     let applicable = Applicability::AllRecordTypes;
     vec![UserPermission { allow: "invoice".to_owned(), for_value: invoice, applicable }]
 }
+
+// `erpcraft-records` checks a change on the record type before it resolves the record's link
+// names (`store/guard.rs`, `allow_type`), and lets `Refusal::RecordNeeded` through as "granted
+// on the type, now decide on the record". That holds because of the decision's order, pinned
+// here: asked about the record type alone, the decision answers `RecordNeeded` only if some
+// enabled role of the actor has a rule for this record type granting the operation (an
+// `if_owner` rule counts: it grants it to owners, decided on the record), and, for submit,
+// cancel and amend, only on a submittable record type. Without such a rule it answers `NoRule`,
+// whatever the actor's user permissions, which grant nothing and are read only for a record.
+
+/// A named case: the actor and the rules, made for one operation.
+type World = (&'static str, fn(PermissionType) -> (Actor, Vec<PermissionRule>));
+
+/// Every operation but `operation`.
+fn every_other(operation: PermissionType) -> Vec<PermissionType> {
+    PermissionType::ALL.iter().copied().filter(|other| *other != operation).collect()
+}
+
+/// The ways an actor can be granted nothing for an operation.
+const UNGRANTED: [World; 8] = [
+    ("no rule at all", |_| (actor(&["Clerk"], vec![]), vec![])),
+    ("a rule for every other operation", |operation| {
+        (actor(&["Clerk"], vec![]), vec![PermissionRule::new("Clerk", &every_other(operation))])
+    }),
+    ("a rule for another role", |_| {
+        (actor(&["Clerk"], vec![]), vec![PermissionRule::new("Manager", &PermissionType::ALL)])
+    }),
+    ("an if-owner rule for another role", |_| {
+        let rule = PermissionRule::new("Manager", &PermissionType::ALL).if_owner();
+        (actor(&["Clerk"], vec![]), vec![rule])
+    }),
+    ("an if-owner rule for every other operation", |operation| {
+        let rule = PermissionRule::new(ALL_ROLE, &every_other(operation)).if_owner();
+        (actor(&["Clerk"], vec![]), vec![rule])
+    }),
+    ("user permissions and a rule for every other operation", |operation| {
+        let mut restrictions = only_company(COMPANY_A, Applicability::AllRecordTypes);
+        restrictions.extend(self_restriction(INVOICE_A));
+        let rule = PermissionRule::new("Clerk", &every_other(operation));
+        (actor(&["Clerk"], restrictions), vec![rule])
+    }),
+    ("a rule for a disabled role", |_| {
+        let disabled = AssignedRole { name: "Clerk".to_owned(), disabled: true };
+        let user = Actor { roles: UserRoles::new(true, [disabled]), ..actor(&[], vec![]) };
+        (user, vec![PermissionRule::new("Clerk", &PermissionType::ALL)])
+    }),
+    ("a rule for every user, the user disabled", |_| {
+        let enabled = AssignedRole { name: "Clerk".to_owned(), disabled: false };
+        let user = Actor { roles: UserRoles::new(false, [enabled]), ..actor(&[], vec![]) };
+        (user, vec![PermissionRule::new(ALL_ROLE, &PermissionType::ALL)])
+    }),
+];
+
+#[test]
+fn record_needed_never_comes_back_for_an_actor_no_rule_grants_the_operation() {
+    let invoice = invoice();
+    for (case, world) in UNGRANTED {
+        for operation in PermissionType::ALL {
+            let (user, rules) = world(operation);
+            let access = (&user, &invoice, &rules[..]);
+            let on_type = decide(access, operation, Target::RecordType);
+            assert_eq!(on_type, Err(Refusal::NoRule), "{case}: {operation:?} on the type");
+            let facts = facts_for(operation);
+            let on_record = decide(access, operation, Target::Record(&facts));
+            assert_eq!(on_record, Err(Refusal::NoRule), "{case}: {operation:?} on a record");
+        }
+    }
+}
+
+/// Ways an actor can be granted an operation.
+const GRANTED: [World; 3] = [
+    ("a rule of the user's role", |operation| {
+        (actor(&["Clerk"], vec![]), vec![PermissionRule::new("Clerk", &[operation])])
+    }),
+    ("an if-owner rule", |operation| {
+        (actor(&[], vec![]), vec![PermissionRule::new(ALL_ROLE, &[operation]).if_owner()])
+    }),
+    ("a rule, with user permissions", |operation| {
+        let restrictions = only_company(COMPANY_A, Applicability::AllRecordTypes);
+        (actor(&["Clerk"], restrictions), vec![PermissionRule::new("Clerk", &[operation])])
+    }),
+];
+
+#[test]
+fn record_needed_comes_back_for_a_granted_change_on_a_type_that_allows_it() {
+    let invoice = invoice();
+    let company = crate::company();
+    let changes = [Write, Create, Delete, Submit, Cancel, Amend];
+    for (case, world) in GRANTED {
+        for operation in changes {
+            let (user, rules) = world(operation);
+            let on_invoice = decide((&user, &invoice, &rules[..]), operation, Target::RecordType);
+            assert_eq!(on_invoice, Err(Refusal::RecordNeeded), "{case}: {operation:?}");
+            // Company is not submittable: submit, cancel and amend stop before `RecordNeeded`.
+            let on_company = decide((&user, &company, &rules[..]), operation, Target::RecordType);
+            let expected = if operation.needs_submittable() {
+                Err(Refusal::NotSubmittable)
+            } else {
+                Err(Refusal::RecordNeeded)
+            };
+            assert_eq!(on_company, expected, "{case}: {operation:?} on company");
+        }
+    }
+}
