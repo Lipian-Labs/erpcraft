@@ -3,7 +3,10 @@
 //! request goes out on every try, idempotency key included. On native targets each try has the
 //! client's timeout and the wait is tokio's timer; in a browser the wait is a `setTimeout`
 //! future, split so no one timer exceeds its range, and a try ends when `fetch` gives up
-//! (reqwest's `fetch` transport takes no timeout here).
+//! (reqwest's `fetch` transport takes no timeout here). No retry starts after the policy's
+//! deadline for the call (`max_elapsed`), measured from the start of its first try
+//! ([`crate::elapsed`]); a single try that outlasts it is still answered, and then the last
+//! failure is returned with no retry after it.
 //!
 //! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
 //! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
@@ -15,8 +18,9 @@ use std::time::Duration;
 use erpcraft_api::REQUEST_ID_HEADER;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
+use crate::elapsed::{CallStart, Elapsed};
 use crate::error::ClientError;
-use crate::retry::{Outcome, RetryPolicy, next_delay};
+use crate::retry::{Outcome, RetryPolicy, next_retry};
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
@@ -40,12 +44,22 @@ impl Transport {
     /// Sends `prepared`, retrying a connection failure, `503` and `429`, and returns the last
     /// answer, whatever its status. A write without an idempotency key (the sign-in routes) is
     /// tried again only after a failure that certainly sent nothing: the server may have acted
-    /// on a try it answered or saw, and a refresh token presented twice ends the session.
+    /// on a try it answered or saw, and a refresh token presented twice ends the session. No
+    /// retry starts past the policy's `max_elapsed` from the start of the first try.
     ///
     /// # Errors
     /// [`ClientError::Transport`] when no answer came (after the retries a connection failure
     /// allows), [`ClientError::BodyTooLarge`] for a body over the limit.
     pub(crate) async fn send(&self, prepared: &Prepared) -> Result<Answer, ClientError> {
+        self.send_timed(prepared, &CallStart::now()).await
+    }
+
+    /// [`Transport::send`], with the time the call's tries have taken read from `started`.
+    async fn send_timed(
+        &self,
+        prepared: &Prepared,
+        started: &(dyn Elapsed + Sync),
+    ) -> Result<Answer, ClientError> {
         let replayable = is_replayable(prepared);
         let mut retry = 0_u32;
         loop {
@@ -54,14 +68,16 @@ impl Transport {
                     let status = response.status().as_u16();
                     let retry_after = header(response.headers(), RETRY_AFTER.as_str());
                     let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
-                    match next_delay(&self.policy, retry, outcome).filter(|_| replayable) {
+                    let tries = (retry, started.elapsed());
+                    match next_retry(&self.policy, tries, outcome).filter(|_| replayable) {
                         Some(wait) => wait,
                         None => return self.read(response, prepared).await,
                     }
                 }
                 Err(error) => {
                     let wait = if may_retry_failure(&error, replayable) {
-                        next_delay(&self.policy, retry, Outcome::ConnectFailed)
+                        let tries = (retry, started.elapsed());
+                        next_retry(&self.policy, tries, Outcome::ConnectFailed)
                     } else {
                         None
                     };
@@ -274,5 +290,99 @@ mod tests {
         assert!(!fits(&[0; 6], 3, 8));
         assert!(!fits(&[0; 1], usize::MAX, usize::MAX));
         assert_eq!(DEFAULT_MAX_BODY, 8_usize.saturating_mul(1024).saturating_mul(1024));
+    }
+
+    /// The retry deadline through the transport, against a server on this machine that answers
+    /// every try `503`. The time the call has taken comes from a fixed [`Elapsed`], never from a
+    /// clock, and the waits between tries are zero.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod deadline {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::thread;
+
+        use super::*;
+
+        /// The deadline the tests' policy sets.
+        const DEADLINE: Duration = Duration::from_secs(1);
+
+        /// Tries after the first that the tests' policy allows.
+        const RETRIES: u32 = 3;
+
+        /// A call whose tries have taken a fixed time, whatever the clock says.
+        struct Took(Duration);
+
+        impl Elapsed for Took {
+            fn elapsed(&self) -> Duration {
+                self.0
+            }
+        }
+
+        /// A server answering every request `503` with no `Retry-After`, and the count of the
+        /// requests it read (counted before it answers). It runs until the test binary ends.
+        fn always_unavailable() -> (String, Arc<AtomicUsize>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let tries = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&tries);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let answer = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\
+                                  connection: close\r\n\r\n";
+                    reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            (base, tries)
+        }
+
+        fn transport() -> Transport {
+            let policy = RetryPolicy {
+                max_retries: RETRIES,
+                base_delay: Duration::ZERO,
+                max_delay: Duration::ZERO,
+                max_retry_after: Duration::ZERO,
+                max_elapsed: DEADLINE,
+            };
+            let timeout = Duration::from_secs(5);
+            Transport { http: reqwest::Client::new(), policy, timeout, max_body: DEFAULT_MAX_BODY }
+        }
+
+        /// A read of the companies at `base`, which may be sent again whatever came of a try.
+        fn read_companies(base: &str) -> Prepared {
+            let call = crate::wire::Call {
+                method: reqwest::Method::GET,
+                url: format!("{base}/api/v1/companies"),
+                signature: crate::wire::Signature::Anonymous,
+                body: None,
+            };
+            crate::wire::prepare(call, None)
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn no_retry_starts_once_the_deadline_has_passed() {
+            let (base, tries) = always_unavailable();
+            let past = Took(DEADLINE.saturating_add(Duration::from_millis(1)));
+            let answer = transport().send_timed(&read_companies(&base), &past).await.unwrap();
+            assert_eq!(answer.status, 503);
+            assert_eq!(tries.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn every_retry_starting_by_the_deadline_is_sent() {
+            let (base, tries) = always_unavailable();
+            let at = Took(DEADLINE);
+            let answer = transport().send_timed(&read_companies(&base), &at).await.unwrap();
+            assert_eq!(answer.status, 503);
+            let all = usize::try_from(RETRIES).unwrap().saturating_add(1);
+            assert_eq!(tries.load(Ordering::SeqCst), all);
+        }
     }
 }
