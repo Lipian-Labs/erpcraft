@@ -58,6 +58,22 @@ pub enum ClientError {
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
+    /// An answer came, with this status, but its body could not be read: it was held unread
+    /// through the wait before a retry, the call's deadline passed during the wait, and by then
+    /// the body was gone (the try's timeout ran out, or the server closed the connection).
+    /// Whether a write was applied is unknown: send it again with the same key.
+    #[error("the server answered {status}, but its body could not be read")]
+    BodyUnread {
+        /// The HTTP status of the answer.
+        status: u16,
+        /// The request id header, if the answer carried one.
+        request_id: Option<String>,
+        /// Why the body could not be read.
+        #[source]
+        source: reqwest::Error,
+        /// The idempotency key the write was sent with; `None` for a read.
+        idempotency_key: Option<IdempotencyKey>,
+    },
     /// The answer's body is larger than the client accepts ([`crate::Client::with_max_body`]).
     #[error("the answer's body is larger than {limit} bytes")]
     BodyTooLarge {
@@ -197,6 +213,7 @@ impl ClientError {
             Self::Api { status, .. }
             | Self::Http { status, .. }
             | Self::Decode { status, .. }
+            | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => Some(*status),
             _ => None,
         }
@@ -205,7 +222,9 @@ impl ClientError {
     /// The request's id, when the answer carried one.
     pub fn request_id(&self) -> Option<&str> {
         match self {
-            Self::Api { request_id, .. } | Self::Http { request_id, .. } => request_id.as_deref(),
+            Self::Api { request_id, .. }
+            | Self::Http { request_id, .. }
+            | Self::BodyUnread { request_id, .. } => request_id.as_deref(),
             _ => None,
         }
     }
@@ -221,6 +240,7 @@ impl ClientError {
             Self::Api { idempotency_key, .. }
             | Self::Http { idempotency_key, .. }
             | Self::Transport { idempotency_key, .. }
+            | Self::BodyUnread { idempotency_key, .. }
             | Self::BodyTooLarge { idempotency_key, .. }
             | Self::Decode { idempotency_key, .. }
             | Self::Convert { idempotency_key, .. } => idempotency_key.as_ref(),
