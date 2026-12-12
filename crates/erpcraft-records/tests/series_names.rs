@@ -53,8 +53,8 @@ fn schema_with_series() -> Schema {
     );
     let day_note = RecordType::standalone("day_note", "Day Note", series(DAY_SERIES))
         .section(None, vec![Field::text("note", "Note")]);
-    let branch_order = RecordType::standalone("branch_order", "Branch Order", series(BRANCH_SERIES))
-        .section(
+    let branch_order =
+        RecordType::standalone("branch_order", "Branch Order", series(BRANCH_SERIES)).section(
             None,
             vec![
                 Field::link("company", "Company", "company"),
@@ -184,7 +184,7 @@ async fn a_rolled_back_create_gives_its_number_back() {
     let (db, mut conn, records, principal) = setup().await;
     let tickets = scope(principal, "ticket");
     let mut tx = conn.begin().await.unwrap();
-    let undone = records.create(&mut *tx, tickets, ticket("Undone")).await.unwrap();
+    let undone = records.create(&mut tx, tickets, ticket("Undone")).await.unwrap();
     assert_eq!(name_of(&undone), "TKT-00001");
     tx.rollback().await.unwrap();
     let kept = records.create(&mut conn, tickets, ticket("Kept")).await.unwrap();
@@ -226,8 +226,8 @@ async fn a_date_token_counts_under_today_in_the_tenant_time_zone() {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-    let first = records.create(&mut *tx, notes, body(json!({}))).await.unwrap();
-    let second = records.create(&mut *tx, notes, body(json!({"note": "x"}))).await.unwrap();
+    let first = records.create(&mut tx, notes, body(json!({}))).await.unwrap();
+    let second = records.create(&mut tx, notes, body(json!({"note": "x"}))).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(name_of(&first), format!("DAY-{today}-001"));
     assert_eq!(name_of(&second), format!("DAY-{today}-002"));

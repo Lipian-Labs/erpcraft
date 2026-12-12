@@ -273,7 +273,9 @@ mod tests {
     #[test]
     fn naming_follows_the_rule_or_refuses() {
         let platform = platform_schema().unwrap();
-        let naming_of = |schema: &Schema, name: &str| naming(&Shape::of(schema, name).unwrap());
+        fn naming_of<'s>(schema: &'s Schema, name: &str) -> Result<Naming<'s>, RecordError> {
+            naming(&Shape::of(schema, name).unwrap())
+        }
         assert_eq!(naming_of(&platform, "company").unwrap(), Naming::Field);
         assert_eq!(naming_of(&platform, "permission_rule").unwrap(), Naming::Random);
         assert_eq!(naming_of(&platform, "tenant_settings").unwrap(), Naming::None);
