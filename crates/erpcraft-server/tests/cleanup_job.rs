@@ -60,7 +60,7 @@ async fn write_window(fixture: &Fixture, (bucket, ago): (&str, &str)) {
     .unwrap();
 }
 
-async fn count(fixture: &Fixture, sql: &str) -> i64 {
+async fn count(fixture: &Fixture, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(&fixture.db.pool).await.unwrap()
 }
 

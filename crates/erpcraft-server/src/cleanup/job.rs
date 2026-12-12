@@ -65,11 +65,7 @@ async fn run(pool: PgPool, config: CleanupConfig, mut stopped: watch::Receiver<b
 
 /// Waits one interval; `false` instead when the task must end first (stopped, its handle
 /// dropped, or the pool closed).
-async fn pause(
-    pool: &PgPool,
-    stopped: &mut watch::Receiver<bool>,
-    config: &CleanupConfig,
-) -> bool {
+async fn pause(pool: &PgPool, stopped: &mut watch::Receiver<bool>, config: &CleanupConfig) -> bool {
     if *stopped.borrow() || pool.is_closed() {
         return false;
     }

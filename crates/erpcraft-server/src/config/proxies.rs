@@ -76,7 +76,9 @@ impl FromStr for IpRange {
         };
         let prefix = match prefix {
             None => bits,
-            Some(digits) => prefix_of(digits).filter(|prefix| *prefix <= bits).ok_or_else(invalid)?,
+            Some(digits) => {
+                prefix_of(digits).filter(|prefix| *prefix <= bits).ok_or_else(invalid)?
+            }
         };
         Ok(Self { network, prefix })
     }

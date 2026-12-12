@@ -155,8 +155,7 @@ async fn assert_history_reads_as_missing(fixture: &Fixture, user: &User, path: &
 async fn a_user_who_may_not_read_the_record_is_told_it_is_missing() {
     let fixture = Fixture::new().await;
     let nobody = fixture.user("nobody@example.com", &[]).await;
-    assert_history_reads_as_missing(&fixture, &nobody, "/api/v1/companies/Test%20Co/history")
-        .await;
+    assert_history_reads_as_missing(&fixture, &nobody, "/api/v1/companies/Test%20Co/history").await;
     let by_id = format!("/api/v1/companies/by-id/{COMPANY}/history");
     assert_history_reads_as_missing(&fixture, &nobody, &by_id).await;
     fixture.finish().await;
@@ -172,7 +171,6 @@ async fn a_user_held_to_one_company_reads_only_its_history() {
     assert_eq!(own.status, StatusCode::OK, "{own:?}");
     let other = format!("/api/v1/companies/by-id/{OTHER_COMPANY}/history");
     assert_history_reads_as_missing(&fixture, &user, &other).await;
-    assert_history_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co/history")
-        .await;
+    assert_history_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co/history").await;
     fixture.finish().await;
 }

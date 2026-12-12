@@ -280,19 +280,12 @@ async fn the_all_role_reads_currencies_but_may_not_change_them() {
 
 /// Checks each write (replace, update, delete) to `path` by `user` answers exactly as the same
 /// write to a record that does not exist, and that the record was not changed.
-async fn assert_writes_read_as_missing(
-    fixture: &Fixture,
-    user: &User,
-    (path, name): (&str, &str),
-) {
+async fn assert_writes_read_as_missing(fixture: &Fixture, user: &User, (path, name): (&str, &str)) {
     let nowhere = "/api/v1/companies/No%20Such%20Co";
     let body = company(name, "XX");
     let patch = json!({ "tax_id": "HIDDEN" });
-    let writes = [
-        (Method::PUT, Some(&body)),
-        (Method::PATCH, Some(&patch)),
-        (Method::DELETE, None),
-    ];
+    let writes =
+        [(Method::PUT, Some(&body)), (Method::PATCH, Some(&patch)), (Method::DELETE, None)];
     let shown = |reply: &common::Reply| {
         (reply.status, reply.body["error"]["code"].clone(), reply.body["error"]["message"].clone())
     };
