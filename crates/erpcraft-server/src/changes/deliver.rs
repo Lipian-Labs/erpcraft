@@ -57,7 +57,11 @@ impl Session {
         match received {
             Ok(row) => self.on_row(&row).await,
             Err(RecvError::Lagged(missed)) => {
-                tracing::debug!(request_id = self.request_id.as_str(), missed, "change feed lagged");
+                tracing::debug!(
+                    request_id = self.request_id.as_str(),
+                    missed,
+                    "change feed lagged"
+                );
                 self.on_lag().await
             }
             Err(RecvError::Closed) => Err(Ending::Shutdown),

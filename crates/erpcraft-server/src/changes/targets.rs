@@ -91,7 +91,6 @@ impl FeedRoutes {
             record_id,
         })
     }
-
 }
 
 impl Watch {
@@ -156,9 +155,8 @@ mod tests {
     fn a_watch_matches_its_tenant_type_and_record_only() {
         let routes = feed_routes();
         let all = routes.resolve(&Target::RecordType { path: "companies".to_owned() }).unwrap();
-        let one = routes
-            .resolve(&Target::Record { path: "companies".to_owned(), record_id: 3 })
-            .unwrap();
+        let one =
+            routes.resolve(&Target::Record { path: "companies".to_owned(), record_id: 3 }).unwrap();
         assert!(all.matches(1, &row(1, "company", 3)) && all.matches(1, &row(1, "company", 4)));
         assert!(one.matches(1, &row(1, "company", 3)));
         assert!(!one.matches(1, &row(1, "company", 4)));

@@ -94,10 +94,13 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
         shutdown_signal().await;
         feed.stop_change_feed();
     };
-    let served = axum::serve(listener, app(state.clone()).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(ServeError::Serve);
+    let served = axum::serve(
+        listener,
+        app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+    .map_err(ServeError::Serve);
     state.stop_change_feed();
     if tokio::time::timeout(FEED_CLOSE_WAIT, state.change_feed_closed()).await.is_err() {
         tracing::warn!("change-feed connections were still open when the server stopped");

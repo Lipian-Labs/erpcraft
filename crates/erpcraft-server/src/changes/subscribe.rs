@@ -159,10 +159,16 @@ mod tests {
 
     #[test]
     fn a_duplicate_id_and_one_too_many_are_bad_requests() {
-        assert_eq!(code(check((1, &companies(), None), &held(2), &routes())), ErrorCode::BadRequest);
+        assert_eq!(
+            code(check((1, &companies(), None), &held(2), &routes())),
+            ErrorCode::BadRequest
+        );
         let full = held(u32::try_from(MAX_SUBSCRIPTIONS).unwrap());
         let next = u32::try_from(MAX_SUBSCRIPTIONS).unwrap();
-        assert_eq!(code(check((next, &companies(), None), &full, &routes())), ErrorCode::BadRequest);
+        assert_eq!(
+            code(check((next, &companies(), None), &full, &routes())),
+            ErrorCode::BadRequest
+        );
     }
 
     #[test]

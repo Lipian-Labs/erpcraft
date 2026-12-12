@@ -261,7 +261,10 @@ mod tests {
     #[test]
     fn a_frame_over_the_limit_is_too_large_before_it_is_parsed() {
         let text = format!(r#"{{"type": "unsubscribe", "id": 1}}{}"#, " ".repeat(40));
-        assert!(matches!(read_frame(Message::text(text.clone()), text.len()), Incoming::Message(_)));
+        assert!(matches!(
+            read_frame(Message::text(text.clone()), text.len()),
+            Incoming::Message(_)
+        ));
         let limit = text.len().checked_sub(1).unwrap();
         assert!(matches!(read_frame(Message::text(text), limit), Incoming::TooLarge));
     }

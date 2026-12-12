@@ -93,7 +93,8 @@ impl Feed {
     /// Waits until the server closes the connection.
     async fn expect_closed(&mut self) {
         loop {
-            let frame = tokio::time::timeout(WAIT, self.socket.next()).await.expect("closed in time");
+            let frame =
+                tokio::time::timeout(WAIT, self.socket.next()).await.expect("closed in time");
             match frame {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -104,13 +105,19 @@ impl Feed {
 
     /// Signs in as `user` and expects `ready`.
     async fn sign_in(&mut self, user: &User) {
-        let auth = ClientMessage::Auth { tenant: TENANT_NAME.to_owned(), token: user.api_key.clone() };
+        let auth =
+            ClientMessage::Auth { tenant: TENANT_NAME.to_owned(), token: user.api_key.clone() };
         self.send(&auth).await;
         assert_eq!(self.next().await, ServerMessage::Ready);
     }
 
     /// Subscribes `id` to `target` from `after`, and returns the cursor `subscribed` gave.
-    async fn subscribe(&mut self, id: u32, target: Target, after: Option<FeedCursor>) -> FeedCursor {
+    async fn subscribe(
+        &mut self,
+        id: u32,
+        target: Target,
+        after: Option<FeedCursor>,
+    ) -> FeedCursor {
         self.send(&ClientMessage::Subscribe { id, target, after }).await;
         match self.next().await {
             ServerMessage::Subscribed { id: answered, cursor } if answered == id => cursor,
@@ -129,7 +136,9 @@ impl Feed {
     /// The next message, which must be an error: its subscription and code.
     async fn error(&mut self) -> (Option<u32>, ErrorCode, String) {
         match self.next().await {
-            ServerMessage::Error { subscription, error } => (subscription, error.code, error.message),
+            ServerMessage::Error { subscription, error } => {
+                (subscription, error.code, error.message)
+            }
             other => panic!("expected an error, got {other:?}"),
         }
     }
@@ -147,11 +156,7 @@ async fn patch_company(fixture: &Fixture, user: &User, (id, patch): (i64, Value)
 }
 
 /// Writes one `change` audit row of company `record_id` naming `field` on `conn`, as `user`.
-async fn audit_change(
-    conn: &mut sqlx::PgConnection,
-    (record_id, field): (i64, &str),
-    user: &User,
-) {
+async fn audit_change(conn: &mut sqlx::PgConnection, (record_id, field): (i64, &str), user: &User) {
     let changes = json!({"fields": [{"kind": "value", "field": field, "old": "a", "new": "b"}]});
     sqlx::query(
         "INSERT INTO audit_log (tenant_id, record_type, record_id, operation, user_id, changes) \
@@ -220,7 +225,8 @@ async fn a_user_who_may_not_read_is_refused_and_one_who_loses_the_right_gets_not
     assert_eq!((subscription, code), (Some(1), ErrorCode::Forbidden));
     let one = Target::Record { path: "companies".to_owned(), record_id: COMPANY };
     refused.send(&ClientMessage::Subscribe { id: 2, target: one, after: None }).await;
-    let missing = fixture.call(&nobody, (Method::GET, "/api/v1/companies/No%20Such%20Co"), None).await;
+    let missing =
+        fixture.call(&nobody, (Method::GET, "/api/v1/companies/No%20Such%20Co"), None).await;
     let (subscription, code, message) = refused.error().await;
     assert_eq!((subscription, code), (Some(2), ErrorCode::NotFound));
     assert_eq!(Some(message.as_str()), missing.body["error"]["message"].as_str());
@@ -309,9 +315,9 @@ async fn a_row_of_an_older_transaction_that_commits_later_is_still_delivered_fir
     sqlx::query("SELECT pg_current_xact_id()").execute(&mut *older).await.expect("take an id");
     // A newer one writes its row and commits: its row has the smaller id.
     let mut newer = fixture.db.pool.acquire().await.expect("a second connection");
-    audit_change(&mut *newer, (COMPANY, "tax_id"), &manager).await;
+    audit_change(&mut newer, (COMPANY, "tax_id"), &manager).await;
     // The older one writes its row (the larger id) and commits last.
-    audit_change(&mut *older, (OTHER_COMPANY, "abbr"), &manager).await;
+    audit_change(&mut older, (OTHER_COMPANY, "abbr"), &manager).await;
     older.commit().await.expect("commit the older transaction");
 
     let (_, first, change) = feed.event().await;

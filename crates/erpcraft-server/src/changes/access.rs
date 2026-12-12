@@ -53,7 +53,7 @@ pub(crate) async fn may_subscribe(
         subject,
     };
     let mut conn = state.pool().acquire().await.map_err(FeedError::Database)?;
-    let answer = authorize(&mut *conn, state.records().schema(), &request).await;
+    let answer = authorize(&mut conn, state.records().schema(), &request).await;
     match (answer, watch.record_id) {
         (Ok(()) | Err(PermissionError::Refused(Refusal::RecordNeeded)), None) => {
             Ok(SubscribeAnswer::Allowed)
@@ -82,14 +82,14 @@ pub(crate) async fn may_see(
     let schema = state.records().schema();
     if single {
         let scope = Scope { principal, record_type: &row.record_type };
-        return match state.records().read(&mut *conn, scope, Key::Single).await {
+        return match state.records().read(&mut conn, scope, Key::Single).await {
             Ok(_) => Ok(true),
             Err(RecordError::Refused(_) | RecordError::NotFound) => Ok(false),
             Err(error) => Err(FeedError::Records(error)),
         };
     }
     if row.operation == erpcraft_api::Operation::Delete {
-        let listed = list_filter(&mut *conn, schema, (principal, &row.record_type, 1)).await;
+        let listed = list_filter(&mut conn, schema, (principal, &row.record_type, 1)).await;
         return match listed {
             Ok(filter) => Ok(filter.is_whole_tenant()),
             Err(PermissionError::Refused(_)) => Ok(false),
@@ -102,7 +102,7 @@ pub(crate) async fn may_see(
         operation: PermissionType::Read,
         subject: Subject::Stored(RecordKey::Id(row.record_id)),
     };
-    match authorize(&mut *conn, schema, &request).await {
+    match authorize(&mut conn, schema, &request).await {
         Ok(()) => Ok(true),
         Err(PermissionError::Refused(_) | PermissionError::NotFound) => Ok(false),
         Err(error) => Err(FeedError::Permission(error)),
