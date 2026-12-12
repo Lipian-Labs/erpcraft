@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`AppState`]: what every handler shares. Nothing in it changes after start: the pool, the
-//! sign-in service, the record store, the route table, the configuration and the change feed
-//! (whose reader it starts). Everything a request changes lives in Postgres.
+//! sign-in service, the record store, the route table, the configuration, the change feed
+//! (whose reader it starts) and the clean-up job (which it starts). Everything a request
+//! changes lives in Postgres.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
 use crate::changes::ChangeFeed;
+use crate::cleanup::CleanupJob;
 use crate::config::Config;
 use crate::records::RouteTable;
 
@@ -30,8 +32,9 @@ pub enum StartError {
     /// its path or status is not one Axum can serve. The text names the route.
     #[error("the route {0} can't be mounted")]
     BadRoute(String),
-    /// The state was built outside a Tokio runtime, so the change feed's reader can't start.
-    #[error("the change feed needs a Tokio runtime to start in")]
+    /// The state was built outside a Tokio runtime, so the change feed's reader and the
+    /// clean-up job can't start.
+    #[error("the change feed and the clean-up job need a Tokio runtime to start in")]
     NoRuntime(#[source] TryCurrentError),
 }
 
@@ -49,6 +52,7 @@ struct Inner {
     routes: RouteTable,
     config: Config,
     feed: ChangeFeed,
+    cleanup: CleanupJob,
 }
 
 impl AppState {
@@ -80,9 +84,17 @@ impl AppState {
         let schema = Arc::new(erpcraft_core::platform_schema().map_err(StartError::Schema)?);
         let routes = RouteTable::build(&schema)?;
         let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
+        let cleanup = CleanupJob::start(pool.clone(), &config.cleanup)?;
         let records = Records::new(schema);
-        let inner = Inner { pool, auth, clock, records, routes, config, feed };
+        let inner = Inner { pool, auth, clock, records, routes, config, feed, cleanup };
         Ok(Self { inner: Arc::new(inner) })
+    }
+
+    /// Stops the clean-up job (expired idempotency keys, old rate-limit windows): a run in
+    /// progress finishes its current statement and none follows. Call it when the server
+    /// starts shutting down; the job also ends when the state is dropped or the pool closed.
+    pub fn stop_cleanup(&self) {
+        self.inner.cleanup.stop();
     }
 
     /// Begins the change feed's shutdown: its reader stops, every connection is sent a close

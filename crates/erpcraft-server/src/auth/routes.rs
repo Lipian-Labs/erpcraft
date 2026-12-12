@@ -2,8 +2,9 @@
 //! The sign-in routes, each a thin call into erpcraft-auth:
 //!
 //! - `POST /api/v1/auth/sign-in`: `SignInRequest` (the tenant by name, email, password) gives a
-//!   `SessionResponse`. The client address for erpcraft-auth's per-address limit is the
-//!   connection's peer (`ConnectInfo`); no forwarded header is trusted.
+//!   `SessionResponse`. The client address for erpcraft-auth's per-address limit is
+//!   `ClientAddress`'s: the connection's peer, or behind a trusted proxy the address
+//!   `X-Forwarded-For` names (the same address the rate-limit gate counts).
 //! - `POST /api/v1/auth/refresh`: `RefreshRequest`, with the tenant header, gives a new pair.
 //! - `POST /api/v1/auth/sign-out`: the bearer token (access or refresh) and the tenant header;
 //!   revokes the session and answers `204`.
@@ -11,12 +12,12 @@
 //! None of the three needs an idempotency key: sign-in and refresh each issue new tokens (a
 //! replay would hand out spent ones), and signing out twice changes nothing.
 
-use std::net::SocketAddr;
+use std::net::IpAddr;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
@@ -29,7 +30,7 @@ use super::bearer::bearer_token;
 use super::tenant::{find_tenant, tenant_from_headers};
 use super::time::iso_8601;
 use crate::app::AppState;
-use crate::edge::RequestId;
+use crate::edge::{ClientAddress, RequestId};
 use crate::respond::{ServerError, empty_response, error_response, ok_response};
 
 /// The sign-in route.
@@ -50,10 +51,10 @@ pub(crate) fn auth_routes() -> Router<AppState> {
 async fn sign_in(
     State(state): State<AppState>,
     request_id: RequestId,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ClientAddress(client): ClientAddress,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    respond(signed_in(&state, peer, body).await, &request_id)
+    respond(signed_in(&state, client, body).await, &request_id)
 }
 
 async fn refresh(
@@ -85,7 +86,7 @@ fn respond(outcome: Result<SessionResponse, ServerError>, request_id: &RequestId
 
 async fn signed_in(
     state: &AppState,
-    peer: SocketAddr,
+    client: IpAddr,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<SessionResponse, ServerError> {
     let SignInRequest { tenant, email, password } = read_body(body)?;
@@ -94,7 +95,7 @@ async fn signed_in(
     // for a tenant that does not exist.
     let unknown = AuthError::InvalidCredentials(CredentialRefusal::UnknownEmail);
     let tenant = find_tenant(state.pool(), &tenant).await?.ok_or(ServerError::Auth(unknown))?;
-    let request = SignIn { email: &email, password, client_address: peer.ip() };
+    let request = SignIn { email: &email, password, client_address: client };
     let tokens =
         state.auth().sign_in(tenant, request).await.map_err(|error| from_auth(state, error))?;
     session_response(&tokens)

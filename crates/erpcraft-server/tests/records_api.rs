@@ -2,7 +2,9 @@
 //! Every record operation end to end, against a real Postgres, on platform record types:
 //! Company (list, create, read, replace, update, delete, by name and by id), Currency, and the
 //! single Tenant Settings (read and replace); and a refused request for each kind of rule the
-//! platform's default rules have. Built only with `--features postgres-tests`.
+//! platform's default rules have: a read or write of a record the user may not read answers as
+//! for a missing record, a refused write of one they may read and a refused list or create stay
+//! 403. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -273,6 +275,71 @@ async fn the_all_role_reads_currencies_but_may_not_change_them() {
     let patch = json!({ "symbol": "$$" });
     let path = "/api/v1/currencies/USD";
     assert_forbidden(&fixture.write(&user, (Method::PATCH, path), (Some(&patch), "c")).await);
+    fixture.finish().await;
+}
+
+/// Checks each write (replace, update, delete) to `path` by `user` answers exactly as the same
+/// write to a record that does not exist, and that the record was not changed.
+async fn assert_writes_read_as_missing(fixture: &Fixture, user: &User, (path, name): (&str, &str)) {
+    let nowhere = "/api/v1/companies/No%20Such%20Co";
+    let body = company(name, "XX");
+    let patch = json!({ "tax_id": "HIDDEN" });
+    let writes =
+        [(Method::PUT, Some(&body)), (Method::PATCH, Some(&patch)), (Method::DELETE, None)];
+    let shown = |reply: &common::Reply| {
+        (reply.status, reply.body["error"]["code"].clone(), reply.body["error"]["message"].clone())
+    };
+    for (step, (method, body)) in writes.into_iter().enumerate() {
+        let key = format!("hidden-{step}");
+        let hidden = fixture.write(user, (method.clone(), path), (body, &key)).await;
+        let key = format!("missing-{step}");
+        let missing = fixture.write(user, (method.clone(), nowhere), (body, &key)).await;
+        assert_eq!((missing.status, missing.code()), (StatusCode::NOT_FOUND, Some("NOT_FOUND")));
+        assert_eq!(shown(&hidden), shown(&missing), "{method} {hidden:?}");
+        hidden.assert_request_id_matches();
+    }
+    let still = fixture.company_id(name).await;
+    assert!(still.is_some(), "{name} was deleted");
+}
+
+#[tokio::test]
+async fn a_write_to_a_record_the_user_may_not_read_reads_like_a_missing_one() {
+    // Rule kind: deny by default. The user may neither read nor write any company.
+    let fixture = Fixture::new().await;
+    let nobody = fixture.user("nobody@example.com", &[]).await;
+    assert_writes_read_as_missing(&fixture, &nobody, ("/api/v1/companies/Test%20Co", "Test Co"))
+        .await;
+    let by_id = format!("/api/v1/companies/by-id/{COMPANY}");
+    assert_writes_read_as_missing(&fixture, &nobody, (&by_id, "Test Co")).await;
+    // A create names no record: it stays a refusal.
+    let body = company("Sneaky", "SN");
+    let created = fixture.write(&nobody, (Method::POST, COMPANIES), (Some(&body), "c")).await;
+    assert_forbidden(&created);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_write_refused_to_a_user_who_may_read_the_record_stays_forbidden() {
+    // Rule kind: the All role's rule on Tenant Settings: every user reads it, only System
+    // Managers write it. The single record exists and the user may see it, so 403.
+    let fixture = Fixture::new().await;
+    let user = fixture.user("plain@example.com", &[]).await;
+    let path = "/api/v1/tenant-settings";
+    assert_eq!(fixture.call(&user, (Method::GET, path), None).await.status, StatusCode::OK);
+    let body = json!({ "time_zone": "Europe/Madrid" });
+    assert_forbidden(&fixture.write(&user, (Method::PUT, path), (Some(&body), "s")).await);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_user_held_to_one_company_may_not_learn_that_another_exists_by_writing_it() {
+    // Rule kind: a user permission. The user may write companies, but not Other Co, which
+    // they may not read either.
+    let fixture = Fixture::new().await;
+    let user = fixture.user("held@example.com", &["Accounts Manager"]).await;
+    fixture.restrict_to_company(&user, COMPANY).await;
+    let path = "/api/v1/companies/Other%20Co";
+    assert_writes_read_as_missing(&fixture, &user, (path, "Other Co")).await;
     fixture.finish().await;
 }
 

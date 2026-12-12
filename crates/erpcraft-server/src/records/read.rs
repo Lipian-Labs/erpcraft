@@ -83,7 +83,7 @@ async fn read_one(state: &AppState, context: &RecordContext) -> Result<Response,
 }
 
 /// A read's error; a refusal is [`ServerError::Hidden`], answered as if the record were missing.
-fn hide_refusal(error: RecordError) -> ServerError {
+pub(crate) fn hide_refusal(error: RecordError) -> ServerError {
     match error {
         RecordError::Refused(_) => ServerError::Hidden(error),
         other => ServerError::Records(other),
@@ -91,7 +91,7 @@ fn hide_refusal(error: RecordError) -> ServerError {
 }
 
 /// The page size asked for: [`DEFAULT_LIMIT`] when none, refused outside 1 to [`MAX_LIMIT`].
-fn page_limit(asked: Option<u32>) -> Result<u32, ServerError> {
+pub(crate) fn page_limit(asked: Option<u32>) -> Result<u32, ServerError> {
     match asked {
         None => Ok(DEFAULT_LIMIT),
         Some(limit) if (1..=MAX_LIMIT).contains(&limit) => Ok(limit),

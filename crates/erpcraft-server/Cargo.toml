@@ -20,6 +20,8 @@ postgres-tests = []
 axum = { version = "0.8.4", features = ["ws"] }
 # The wire shapes shared with erpcraft-client: the envelope, error codes, sign-in bodies.
 erpcraft-api = { path = "../erpcraft-api" }
+# A record's history route reads the audit log through its permission-checked `history`.
+erpcraft-audit = { path = "../erpcraft-audit" }
 # Sign-in, sessions, access tokens and API keys, and the principal a request speaks for.
 erpcraft-auth = { path = "../erpcraft-auth" }
 # The platform schema whose record types the routes are built from.
@@ -81,8 +83,9 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 [dev-dependencies]
 # Drives the router in-process (`ServiceExt::oneshot`), without sockets.
 tower = { version = "0.5.3", features = ["util"] }
-# The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+# The shared migrated-database helper from erpcraft-db's tests needs tokio's lock; the clean-up
+# schedule's tests run on its paused clock (`test-util`).
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "test-util"] }
 # The typed client, run against this server in `tests/client_feed.rs`.
 erpcraft-client = { path = "../erpcraft-client" }
 # A WebSocket client for the change feed's tests, over a real socket.
@@ -110,6 +113,14 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "client_feed"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "history_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "cleanup_job"
 required-features = ["postgres-tests"]
 
 [lints]

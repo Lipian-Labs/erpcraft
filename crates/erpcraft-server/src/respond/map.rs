@@ -5,7 +5,9 @@
 //! `ErrorCode::status`.
 
 use erpcraft_api::{ApiError, ErrorCode};
+use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
+use erpcraft_permissions::PermissionError;
 use erpcraft_records::RecordError;
 
 use super::error::ServerError;
@@ -27,6 +29,7 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
     match error {
         ServerError::Records(error) => record_error(error),
         ServerError::Hidden(_) => record_error(&RecordError::NotFound),
+        ServerError::History(error) => history_error(error),
         ServerError::Auth(error) => auth_error(error),
         ServerError::Database(error) => database_error(error),
         ServerError::Unauthenticated => {
@@ -120,6 +123,23 @@ fn record_error(error: &RecordError) -> ApiError {
     }
 }
 
+/// What the client sees for a history read's error: a refusal and a missing record alike, as
+/// a missing record (erpcraft-audit's advice), so a refusal never tells the client the record
+/// is there.
+fn history_error(error: &AuditLogError) -> ApiError {
+    match error {
+        AuditLogError::Permission(PermissionError::Refused(_) | PermissionError::NotFound) => {
+            record_error(&RecordError::NotFound)
+        }
+        AuditLogError::InvalidLimit => {
+            ApiError::new(ErrorCode::BadRequest, "The limit must be from 1 to 100.")
+        }
+        AuditLogError::Permission(PermissionError::Database(error))
+        | AuditLogError::Database(error) => database_error(error),
+        _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
+    }
+}
+
 /// What the client sees for the sign-in service's error.
 fn auth_error(error: &AuthError) -> ApiError {
     match error {
@@ -209,6 +229,20 @@ mod tests {
             (hidden.code, hidden.message, hidden.details),
             (missing.code, missing.message, missing.details)
         );
+    }
+
+    #[test]
+    fn a_refused_or_missing_history_reads_exactly_like_a_missing_record() {
+        let missing = api_error(&ServerError::Records(RecordError::NotFound));
+        let refused = PermissionError::Refused(Refusal::NoRule);
+        for error in [refused, PermissionError::NotFound] {
+            let shown = api_error(&ServerError::History(AuditLogError::Permission(error)));
+            assert_eq!(shown, missing);
+        }
+        let limit = api_error(&ServerError::History(AuditLogError::InvalidLimit));
+        assert_eq!(limit.code, ErrorCode::BadRequest);
+        let gone = AuditLogError::Database(sqlx::Error::PoolTimedOut);
+        assert_eq!(api_error(&ServerError::History(gone)).code, ErrorCode::Unavailable);
     }
 
     #[test]

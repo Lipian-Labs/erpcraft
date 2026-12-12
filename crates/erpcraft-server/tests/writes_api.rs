@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Idempotent writes against a real Postgres: a write without a key is refused; a retry with
 //! the same key and request creates once and replays the same response; the same key with
-//! another request is refused; two concurrent requests with one key run once; a failed write
-//! leaves its key free; keys are per user. Built only with `--features postgres-tests`.
+//! another request is refused; two concurrent requests with one key run once, also when the
+//! second is made to wait on the first's uncommitted key; a failed write leaves its key free;
+//! keys are per user. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
 
 mod common;
 
-use axum::http::{Method, StatusCode, header};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use erpcraft_server::REPLAYED_HEADER;
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 
-use common::{Fixture, TENANT, US, User, request};
+use common::{Fixture, TENANT, US, User, request, send_to};
 
 const COMPANIES: &str = "/api/v1/companies";
 
@@ -113,6 +119,7 @@ async fn two_concurrent_requests_with_one_key_run_once() {
     assert_eq!(replays, 1, "{one:?} {two:?}");
     assert_eq!(one.body["data"], two.body["data"]);
     assert_eq!(companies_named(&fixture, "Race Ltd").await, 1);
+    assert_eq!(company_creations(&fixture).await, 1);
     fixture.finish().await;
 }
 
@@ -159,5 +166,69 @@ async fn keys_belong_to_one_user() {
     let two = fixture.write(&bea, (Method::POST, COMPANIES), (Some(&theirs), "shared")).await;
     assert_eq!((one.status, two.status), (StatusCode::CREATED, StatusCode::CREATED));
     assert_eq!(two.header(REPLAYED_HEADER), None);
+    fixture.finish().await;
+}
+
+/// How often the test looks for requests waiting on a lock, and how long between looks.
+const LOOKS: u32 = 200;
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// How many of the app's connections are waiting on a lock right now.
+async fn app_connections_waiting(fixture: &Fixture) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+          WHERE datname = current_database() \
+            AND application_name = 'erpcraft-server' \
+            AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(&fixture.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until `count` of the app's connections wait on a lock.
+async fn until_waiting(fixture: &Fixture, count: i64) {
+    for _ in 0..LOOKS {
+        if app_connections_waiting(fixture).await >= count {
+            return;
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+    panic!("{count} requests never came to wait on a lock");
+}
+
+/// Sends `request` through `router` on a task of its own.
+fn spawn_send(router: Router, request: Request<Body>) -> JoinHandle<common::Reply> {
+    tokio::spawn(async move { send_to(&router, request).await })
+}
+
+#[tokio::test]
+async fn a_request_waiting_on_another_with_its_key_replays_its_response() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture, "a@example.com").await;
+    let body = company("Held Ltd", "HD");
+    let make = || request(Some(&user), (Method::POST, COMPANIES), (Some(&body), Some("held")));
+    // Holds every insert into `company` back, so the first request stops after it claimed
+    // the key, inside its transaction, with the key's row not yet committed.
+    let mut gate = fixture.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE company IN SHARE MODE").execute(&mut *gate).await.unwrap();
+    let first = spawn_send(fixture.router.clone(), make());
+    until_waiting(&fixture, 1).await;
+    // The second request's claim now waits on the first's uncommitted row.
+    let second = spawn_send(fixture.router.clone(), make());
+    until_waiting(&fixture, 2).await;
+    gate.commit().await.unwrap();
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+
+    // The README's promise: the second fails its serializable insert once the first commits,
+    // and its retry replays the first's response. One write, two equal answers.
+    assert_eq!((first.status, second.status), (StatusCode::CREATED, StatusCode::CREATED));
+    assert_eq!(first.header(REPLAYED_HEADER), None, "{first:?}");
+    assert_eq!(second.header(REPLAYED_HEADER), Some("true"), "{second:?}");
+    assert_eq!(first.body["data"], second.body["data"]);
+    let location = header::LOCATION.as_str();
+    assert_eq!(first.header(location), second.header(location));
+    assert_eq!(companies_named(&fixture, "Held Ltd").await, 1);
+    assert_eq!(company_creations(&fixture).await, 1);
     fixture.finish().await;
 }

@@ -20,6 +20,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | `src/changes.rs` | The change feed's WebSocket messages: `ClientMessage`, `ServerMessage`, `Target`, `Change`, `Operation`, `FeedCursor` |
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` and its HTTP status |
+| `src/history.rs` | A record's history route: `HistoryEntry`, `HistoryActor`, `HISTORY_SEGMENT` |
 | `src/list.rs` | `ListQuery`, `DEFAULT_LIMIT`, `MAX_LIMIT` |
 | `src/session.rs` | The sign-in routes' bodies |
 

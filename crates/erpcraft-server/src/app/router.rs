@@ -23,7 +23,7 @@ use crate::records::record_routes;
 
 /// The router of the whole API over `state`. Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the gates read the client address
-/// from the connection.
+/// from the connection (and, when the peer is a trusted proxy, from `X-Forwarded-For`).
 pub fn app(state: AppState) -> Router {
     let records =
         record_routes(state.routes()).route_layer(from_fn_with_state(state.clone(), record_gate));

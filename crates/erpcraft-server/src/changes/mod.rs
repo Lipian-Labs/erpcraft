@@ -19,4 +19,5 @@ mod subscribe;
 mod targets;
 
 pub(crate) use hub::ChangeFeed;
+pub(crate) use row::api_operation;
 pub(crate) use socket::change_routes;

@@ -3,6 +3,7 @@
 //! client sees is decided in one place, `super::map::api_error`.
 
 use axum::extract::rejection::BytesRejection;
+use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_auth::clock::Timestamp;
 use erpcraft_records::RecordError;
@@ -31,9 +32,13 @@ pub(crate) enum ServerError {
     /// The request could not be read; the text says which part, safely.
     #[error("bad request: {0}")]
     BadRequest(&'static str),
-    /// A read of one record that the user may not see. The client is answered exactly as for
-    /// a missing record, so a refusal never tells it the record exists; the refusal (the
-    /// source) goes to the log only.
+    /// A record's history could not be read: refused or missing (answered as a missing record
+    /// either way), a bad page, or a failure underneath.
+    #[error("the record's history could not be read")]
+    History(#[source] AuditLogError),
+    /// A read of one record that the user may not see, or a refused write to one they may not
+    /// read either. The client is answered exactly as for a missing record, so a refusal never
+    /// tells it the record exists; the refusal (the source) goes to the log only.
     #[error("the record is hidden from this user")]
     Hidden(#[source] RecordError),
     /// The body is over the limit.

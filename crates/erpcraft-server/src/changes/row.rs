@@ -63,8 +63,8 @@ pub(crate) fn parse_row(raw: RawRow) -> Result<FeedRow, FeedError> {
     Ok(FeedRow { position, tenant_id, record_type, record_id, operation, fields, at })
 }
 
-/// The audit log's operation as the feed's.
-fn api_operation(operation: audit::Operation) -> Operation {
+/// The audit log's operation as the wire's (the feed's events and a record's history).
+pub(crate) fn api_operation(operation: audit::Operation) -> Operation {
     match operation {
         audit::Operation::Create => Operation::Create,
         audit::Operation::Change => Operation::Change,

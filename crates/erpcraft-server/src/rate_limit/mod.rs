@@ -6,4 +6,5 @@
 mod counter;
 mod gate;
 
+pub(crate) use counter::WINDOW_SECS;
 pub(crate) use gate::{address_gate, record_gate};
