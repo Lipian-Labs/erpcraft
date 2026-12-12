@@ -19,11 +19,13 @@ const DEADLINE: Duration = Duration::from_secs(1);
 /// Tries after the first that the tests' policy allows.
 const RETRIES: u32 = 3;
 
-/// How long one try may take in the tests: far longer than [`QUICK`].
-const TRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one try may take in the tests: so long that a call which waited on a stalled body
+/// would never come back within a test run.
+const TRY_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Time enough for a call whose tries never wait on a body, and well under [`TRY_TIMEOUT`].
-const QUICK: Duration = Duration::from_secs(2);
+/// When a test gives up on a call that hangs. Not a measurement: a call that waits on no body
+/// needs no time to speak of, and one that does would wait for [`TRY_TIMEOUT`].
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// A call whose tries have taken a fixed time, whatever the clock says.
 struct Took(Duration);
@@ -192,12 +194,12 @@ fn stalls_but_the_last(try_number: usize) -> Body {
 #[tokio::test(flavor = "current_thread")]
 async fn a_retry_never_waits_on_the_answers_body() {
     // Only the last answer's body is read; a stalled one read first would hold the call for
-    // the try's timeout, well past QUICK.
+    // the try's timeout, an hour, which the guard reports as a hang.
     let last = usize::try_from(RETRIES).unwrap();
     let (base, tries) = unavailable(stalls_but_the_last);
     let prepared = read_companies(&base, None);
     let call = transport().send_timed(&prepared, &Took(Duration::ZERO));
-    let answer = tokio::time::timeout(QUICK, call).await.expect("no try waited on a body");
+    let answer = tokio::time::timeout(HANG_GUARD, call).await.expect("no try waited on a body");
     assert_eq!(answer.unwrap().status, 503);
     assert_eq!(tries.load(Ordering::SeqCst), last.saturating_add(1));
 }
