@@ -192,19 +192,21 @@ pub async fn drop_database(conn: &mut PgConnection, name: &str) {
     }
 }
 
+/// One session of `pg_stat_activity`: process id, kind, state, what it waits for, its query.
+type SessionRow = (i32, String, String, String, String);
+
 /// The sessions in database `name` (process id, kind, state, what it waits for, its query), for
 /// the message of a drop that failed.
 async fn sessions_in(conn: &mut PgConnection, name: &str) -> String {
-    let sessions: Result<Vec<(i32, String, String, String, String)>, sqlx::Error> =
-        sqlx::query_as(
-            "SELECT pid, coalesce(backend_type, ''), coalesce(state, ''), \
+    let sessions: Result<Vec<SessionRow>, sqlx::Error> = sqlx::query_as(
+        "SELECT pid, coalesce(backend_type, ''), coalesce(state, ''), \
                     coalesce(wait_event_type || ':' || wait_event, ''), \
                     coalesce(left(query, 80), '') \
                FROM pg_stat_activity WHERE datname = $1",
-        )
-        .bind(name)
-        .fetch_all(&mut *conn)
-        .await;
+    )
+    .bind(name)
+    .fetch_all(&mut *conn)
+    .await;
     format!("{sessions:?}")
 }
 
