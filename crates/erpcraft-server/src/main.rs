@@ -66,6 +66,9 @@ async fn main() -> ExitCode {
 /// `settings` with the change feed's `ERPCRAFT_FEED_*` variables read from the environment.
 fn with_feed_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
     settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
+
+    settings.config.cleanup.read_env(|name| std::env::var(name).ok())?;
+    settings.config.trusted_proxies.read_env(|name| std::env::var(name).ok())?;
     Ok(settings)
 }
 
@@ -93,6 +96,7 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
     let shutdown = async move {
         shutdown_signal().await;
         feed.stop_change_feed();
+        feed.stop_cleanup();
     };
     let served = axum::serve(
         listener,
@@ -102,6 +106,7 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
     .await
     .map_err(ServeError::Serve);
     state.stop_change_feed();
+    state.stop_cleanup();
     if tokio::time::timeout(FEED_CLOSE_WAIT, state.change_feed_closed()).await.is_err() {
         tracing::warn!("change-feed connections were still open when the server stopped");
     }
