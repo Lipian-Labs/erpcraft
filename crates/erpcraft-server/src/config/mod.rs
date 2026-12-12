@@ -7,10 +7,12 @@ mod cleanup;
 mod env;
 mod feed;
 mod limits;
+mod proxies;
 mod settings;
 
 pub use cleanup::CleanupConfig;
 pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
 pub use feed::FeedConfig;
 pub use limits::{RateLimits, RetryPolicy};
+pub use proxies::{InvalidRange, IpRange, TrustedProxies};
 pub use settings::{Config, PoolSettings};

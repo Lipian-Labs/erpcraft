@@ -8,10 +8,12 @@
 //! - [`address_gate`], on the sign-in routes: counts the request against the client address.
 //!
 //! Every response through a gate carries the `X-RateLimit-*` headers of its tightest bucket.
+//! The client address is [`ClientAddress`]: the peer, or behind a trusted proxy the address
+//! `X-Forwarded-For` names.
 
-use std::net::SocketAddr;
+use std::net::IpAddr;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -20,13 +22,13 @@ use erpcraft_auth::Principal;
 use super::counter::{Bucket, RateStatus, hit};
 use crate::app::AppState;
 use crate::auth::{authenticate, is_refused_credential};
-use crate::edge::RequestId;
+use crate::edge::{ClientAddress, RequestId};
 use crate::respond::{ServerError, error_response};
 
 /// The gate of the record routes: authentication, then the principal's limits.
 pub(crate) async fn record_gate(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ClientAddress(client): ClientAddress,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -34,7 +36,7 @@ pub(crate) async fn record_gate(
     let principal = match authenticate(&state, request.headers()).await {
         Ok(principal) => principal,
         Err(error) if is_refused_credential(&error) => {
-            return refuse_by_address(&state, (peer, &request_id), &error).await;
+            return refuse_by_address(&state, (client, &request_id), &error).await;
         }
         Err(error) => return error_response(&error, &request_id),
     };
@@ -54,13 +56,13 @@ pub(crate) async fn record_gate(
 /// The gate of the sign-in routes: the client address's limit.
 pub(crate) async fn address_gate(
     State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ClientAddress(client): ClientAddress,
     request: Request,
     next: Next,
 ) -> Response {
     let request_id = RequestId::of(request.extensions());
     let limits = &state.config().rate_limits;
-    let status = match hit(state.pool(), Bucket::Address(peer.ip()), limits).await {
+    let status = match hit(state.pool(), Bucket::Address(client), limits).await {
         Ok(status) => status,
         Err(error) => return error_response(&ServerError::Database(error), &request_id),
     };
@@ -75,11 +77,11 @@ pub(crate) async fn address_gate(
 /// Counts a request with refused credentials against its address, and refuses it.
 async fn refuse_by_address(
     state: &AppState,
-    (peer, request_id): (SocketAddr, &RequestId),
+    (client, request_id): (IpAddr, &RequestId),
     refusal: &ServerError,
 ) -> Response {
     let limits = &state.config().rate_limits;
-    match hit(state.pool(), Bucket::Address(peer.ip()), limits).await {
+    match hit(state.pool(), Bucket::Address(client), limits).await {
         Ok(status) if !status.allowed() => limited(status, request_id),
         Ok(status) => {
             let mut response = error_response(refusal, request_id);

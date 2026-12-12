@@ -14,9 +14,11 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use erpcraft_api::REQUEST_ID_HEADER;
-use erpcraft_server::{AppState, Config, PoolSettings, RateLimits, app, connect_lazy};
+use erpcraft_server::{
+    AppState, Config, PoolSettings, RateLimits, TrustedProxies, app, connect_lazy,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -256,5 +258,42 @@ async fn an_address_over_its_limit_is_refused_on_the_sign_in_routes() {
         assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
     }
     assert_limited(&replies[2]);
+    fixture.finish().await;
+}
+
+/// The address buckets the rate limits have counted, in order.
+async fn address_buckets(fixture: &Fixture) -> Vec<String> {
+    let sql = "SELECT bucket FROM api_rate_limits WHERE bucket LIKE 'address:%' ORDER BY bucket";
+    sqlx::query_scalar(sql).fetch_all(&fixture.db.pool).await.unwrap()
+}
+
+/// A sign-in by `user` carrying `X-Forwarded-For: forwarded`.
+fn sign_in_forwarded(user: &common::User, forwarded: &str) -> Request<Body> {
+    let body = json!({ "tenant": TENANT_NAME, "email": user.email, "password": PASSWORD });
+    let mut sign_in = request(None, (Method::POST, "/api/v1/auth/sign-in"), (Some(&body), None));
+    let value = HeaderValue::from_str(forwarded).unwrap();
+    sign_in.headers_mut().insert("x-forwarded-for", value);
+    sign_in
+}
+
+#[tokio::test]
+async fn behind_a_trusted_proxy_the_forwarded_client_is_counted_and_a_forged_entry_is_not() {
+    let trusted_proxies: TrustedProxies = CLIENT.ip().to_string().parse().unwrap();
+    let fixture = Fixture::with_config(Config { trusted_proxies, ..Config::default() }).await;
+    let user = fixture.user("ana@example.com", &[]).await;
+    // The client wrote the left-most entry; the trusted proxy appended the right-most.
+    let reply = fixture.send(sign_in_forwarded(&user, "203.0.113.9, 198.51.100.7")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
+    assert_eq!(address_buckets(&fixture).await, ["address:198.51.100.7"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn with_no_trusted_proxy_the_forwarded_header_is_ignored() {
+    let fixture = Fixture::new().await;
+    let user = fixture.user("ana@example.com", &[]).await;
+    let reply = fixture.send(sign_in_forwarded(&user, "198.51.100.7")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
+    assert_eq!(address_buckets(&fixture).await, [format!("address:{}", CLIENT.ip())]);
     fixture.finish().await;
 }

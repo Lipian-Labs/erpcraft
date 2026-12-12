@@ -35,8 +35,8 @@ mod respond;
 pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
 pub use config::{
-    CleanupConfig, Config, DEFAULT_LISTEN, FeedConfig, PoolSettings, RateLimits, RetryPolicy,
-    Settings, SettingsError,
+    CleanupConfig, Config, DEFAULT_LISTEN, FeedConfig, InvalidRange, IpRange, PoolSettings,
+    RateLimits, RetryPolicy, Settings, SettingsError, TrustedProxies,
 };
 pub use db::connect_lazy;
 pub use idempotency::REPLAYED_HEADER;
