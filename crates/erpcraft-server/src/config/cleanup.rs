@@ -23,11 +23,18 @@ pub const DEFAULT_CLEANUP_MAX_BATCHES: u32 = 100;
 /// minute; the hour is a margin.
 pub const DEFAULT_RATE_LIMIT_RETENTION: Duration = Duration::from_hours(1);
 
-/// The shortest rate-limit retention the clean-up uses: one window's length, so a window still
-/// counting requests is never deleted. A shorter [`CleanupConfig::rate_limit_retention`] is
-/// raised to it, and erpcraft-db's `api_delete_old_rate_limit_windows` raises what it is passed
-/// to the same 60 seconds.
-pub const MIN_RATE_LIMIT_RETENTION: Duration = Duration::from_secs(WINDOW_SECS.unsigned_abs());
+/// How long after a window ends its counter is still kept at the least. A request's counting
+/// statement picks its window from the time it starts, and may reach the row up to a
+/// `statement_timeout` (20 s by default) later; were the window deleted by then, it would
+/// recreate it with a count of one. Ten minutes leaves a wide margin.
+pub const RATE_LIMIT_GRACE: Duration = Duration::from_mins(10);
+
+/// The shortest rate-limit retention the clean-up uses: one window's length plus
+/// [`RATE_LIMIT_GRACE`], 660 seconds, so no window a request may still be counting in is
+/// deleted. A shorter [`CleanupConfig::rate_limit_retention`] is raised to it, and erpcraft-db's
+/// `api_delete_old_rate_limit_windows` raises what it is passed to the same 660 seconds.
+pub const MIN_RATE_LIMIT_RETENTION: Duration =
+    Duration::from_secs(WINDOW_SECS.unsigned_abs().saturating_add(RATE_LIMIT_GRACE.as_secs()));
 
 /// The interval, in whole seconds.
 const INTERVAL_SECS: &str = "ERPCRAFT_CLEANUP_INTERVAL_SECS";
@@ -126,28 +133,30 @@ mod tests {
     }
 
     #[test]
-    fn a_retention_shorter_than_a_window_is_raised_to_one() {
+    fn a_retention_shorter_than_a_window_and_the_grace_is_raised_to_them() {
         let with = |rate_limit_retention| CleanupConfig {
             rate_limit_retention,
             ..CleanupConfig::default()
         };
-        let minute = Duration::from_secs(60);
-        assert_eq!(MIN_RATE_LIMIT_RETENTION, minute);
-        for short in [Duration::ZERO, Duration::from_secs(59), Duration::from_millis(59_999)] {
-            assert_eq!(with(short).effective_rate_limit_retention(), minute);
+        let floor = Duration::from_secs(660);
+        assert_eq!(MIN_RATE_LIMIT_RETENTION, floor);
+        let short = [Duration::ZERO, Duration::from_secs(60), Duration::from_millis(659_999)];
+        for retention in short {
+            assert_eq!(with(retention).effective_rate_limit_retention(), floor);
         }
         let hour = Duration::from_secs(3600);
-        assert_eq!(with(minute).effective_rate_limit_retention(), minute);
+        assert_eq!(with(floor).effective_rate_limit_retention(), floor);
         assert_eq!(with(hour).effective_rate_limit_retention(), hour);
     }
 
     #[test]
-    fn the_database_function_raises_a_short_retention_to_the_same_window() {
+    fn the_database_function_raises_a_short_retention_to_the_same_floor() {
         let migration = include_str!(
             "../../../erpcraft-db/migrations/20261218090000_api_cleanup_functions.sql"
         );
-        let floor = format!("greatest(retention_secs, {WINDOW_SECS})");
-        assert!(migration.contains(&floor), "the migration's floor is not {WINDOW_SECS} s");
+        let secs = MIN_RATE_LIMIT_RETENTION.as_secs();
+        let floor = format!("greatest(retention_secs, {secs})");
+        assert!(migration.contains(&floor), "the migration's floor is not {secs} s");
     }
 
     #[test]

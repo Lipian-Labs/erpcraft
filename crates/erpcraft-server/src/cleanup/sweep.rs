@@ -11,8 +11,9 @@
 //!
 //! Each statement calls one of the two functions of erpcraft-db's
 //! `20261218090000_api_cleanup_functions.sql`, the application role's only way to delete from
-//! these tables: they delete only expired keys and only windows older than the retention (and
-//! never younger than a window), at most a batch per call, and return how many rows went.
+//! these tables: they delete only keys expired for longer than a grace period and only windows
+//! older than the retention (never younger than a window plus a grace period), at most a batch
+//! per call, and return how many rows went.
 
 use sqlx::postgres::PgPool;
 use thiserror::Error;
@@ -24,7 +25,7 @@ use crate::config::CleanupConfig;
 const DELETE_EXPIRED_KEYS: &str = "SELECT api_delete_expired_idempotency_keys($1)";
 
 /// Deletes up to `$1` rate-limit windows that started more than `$2` seconds ago (the function
-/// uses at least a window's length), oldest first; returns how many.
+/// uses at least a window plus a grace period, 660 seconds), oldest first; returns how many.
 const DELETE_OLD_WINDOWS: &str = "SELECT api_delete_old_rate_limit_windows($1, $2)";
 
 /// Which table a statement cleans, in the order a run cleans them.
@@ -199,7 +200,7 @@ fn batch_limit(config: &CleanupConfig) -> i32 {
 }
 
 /// The rate-limit retention in whole seconds, as the statement binds it: never less than a
-/// window ([`CleanupConfig::effective_rate_limit_retention`]).
+/// window plus the grace period ([`CleanupConfig::effective_rate_limit_retention`]).
 fn retention_secs(config: &CleanupConfig) -> i64 {
     i64::try_from(config.effective_rate_limit_retention().as_secs()).unwrap_or(i64::MAX)
 }
@@ -276,7 +277,7 @@ mod tests {
         let config = CleanupConfig::default();
         assert_eq!(retention_secs(&config), 3600);
         let none = CleanupConfig { rate_limit_retention: Duration::ZERO, ..config.clone() };
-        assert_eq!(retention_secs(&none), 60);
+        assert_eq!(retention_secs(&none), 660);
         let forever = CleanupConfig { rate_limit_retention: Duration::MAX, ..config };
         assert_eq!(retention_secs(&forever), i64::MAX);
     }

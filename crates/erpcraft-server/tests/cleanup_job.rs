@@ -97,8 +97,8 @@ const INSUFFICIENT_PRIVILEGE: &str = "42501";
 async fn the_application_role_deletes_only_through_the_bounded_functions() {
     let fixture = Fixture::new().await;
     fixture.state.stop_cleanup();
-    // Windows that started 30 seconds and 2 minutes ago, not rounded to the minute.
-    let windows = [("address:192.0.2.80", "30 seconds"), ("address:192.0.2.81", "2 minutes")];
+    // Windows that started 5 and 20 minutes ago, either side of the 11-minute floor.
+    let windows = [("address:192.0.2.80", "5 minutes"), ("address:192.0.2.81", "20 minutes")];
     for (bucket, ago) in windows {
         sqlx::query(
             "INSERT INTO api_rate_limits (bucket, window_start, hits) \
@@ -117,8 +117,8 @@ async fn the_application_role_deletes_only_through_the_bounded_functions() {
         assert_eq!(code.as_deref(), Some(INSUFFICIENT_PRIVILEGE), "{table}");
     }
 
-    // A retention of none is raised to a window's length (60 seconds) by the function itself:
-    // the window still counting stays.
+    // A retention of none is raised by the function itself to a window's length plus the grace
+    // period (660 seconds): the window ended less than that ago stays.
     let deleted: i64 = sqlx::query_scalar("SELECT api_delete_old_rate_limit_windows(100, 0)")
         .fetch_one(&fixture.pool)
         .await

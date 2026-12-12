@@ -19,9 +19,12 @@
 --   own takeover of an expired key (`expires_at <= now()`) is unchanged: a key that expired is
 --   claimed again as new whether or not the clean-up has deleted it yet.
 -- - `api_delete_old_rate_limit_windows(batch_size, retention_secs)` deletes windows whose
---   `window_start` is more than `retention_secs` old, and never less than 60 seconds, the
---   length of a window (erpcraft-server's `rate_limit::counter::WINDOW_SECS`): a window still
---   counting requests is never deleted, whatever the caller passes. The server raises its own
+--   `window_start` is more than `retention_secs` old, and never less than 660 seconds: the
+--   length of a window, 60 seconds (erpcraft-server's `rate_limit::counter::WINDOW_SECS`), plus
+--   a grace period of 10 minutes. A request's counting statement picks its window from the time
+--   it starts and may reach the row up to a `statement_timeout` (20 s) later; were the window
+--   deleted in between, it would recreate it with a count of one. So no window a request may
+--   still be counting in is deleted, whatever the caller passes. The server raises its own
 --   setting to the same floor (`MIN_RATE_LIMIT_RETENTION`), and a unit test there checks this
 --   file names it. At most 100 years
 --   (3,155,760,000 seconds) are used, so the interval stays in Postgres' range.
@@ -72,7 +75,7 @@ CREATE FUNCTION api_delete_expired_idempotency_keys(batch_size integer)
     $$;
 
 -- Deletes up to `batch_size` rate-limit windows that started more than `retention_secs` ago
--- (at least 60, at most 100 years), oldest first; returns how many.
+-- (at least 660, at most 100 years), oldest first; returns how many.
 CREATE FUNCTION api_delete_old_rate_limit_windows(batch_size integer, retention_secs bigint)
     RETURNS bigint
     LANGUAGE sql
@@ -84,7 +87,7 @@ CREATE FUNCTION api_delete_old_rate_limit_windows(batch_size integer, retention_
              USING (SELECT bucket, window_start
                       FROM api_rate_limits
                      WHERE window_start < now()
-                           - least(greatest(retention_secs, 60), 3155760000) * interval '1 second'
+                           - least(greatest(retention_secs, 660), 3155760000) * interval '1 second'
                      ORDER BY window_start
                      LIMIT greatest(batch_size, 1)) AS old
              WHERE r.bucket = old.bucket
