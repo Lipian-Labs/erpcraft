@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Names at the edge, ids inside: every link in a checked body, the record's own and its child
 //! rows', carries the target's name and is stored as its id. Each name is looked up once per
-//! request, within the caller's tenant; a name the tenant has no record of is refused, naming
-//! the field (`table[index].field` in a row).
+//! request, within the caller's tenant; a name the tenant has no record of is noted, naming the
+//! field (`table[index].field` in a row), and refused by `link_guard` together with the links
+//! the caller's user permissions refuse, in the same words ([`missing_link`]), so a caller can't
+//! tell a record they may not see from one that does not exist.
 
 use std::collections::HashMap;
 
@@ -23,8 +25,12 @@ pub(crate) struct Resolved {
     pub(crate) columns: Vec<SqlValue>,
     /// Per table field of the shape, its rows, one value per child column.
     pub(crate) children: Vec<Vec<Vec<SqlValue>>>,
-    /// The record's own link fields and their target ids, for the permission check.
+    /// The record's own link fields and their target ids, for the permission check (a name not
+    /// found is empty here).
     links: Vec<(String, Option<i64>)>,
+    /// A detail for each link whose name the tenant has no record of, the record's own in the
+    /// order of its columns, then its rows'; refused by `link_guard`, never written.
+    pub(crate) missing: Vec<ErrorDetail>,
 }
 
 impl Resolved {
@@ -38,12 +44,24 @@ impl Resolved {
     pub(crate) fn link_id(&self, field: &str) -> Option<i64> {
         self.links.iter().find(|(name, _)| name == field).and_then(|(_, id)| *id)
     }
+
+    /// How many link fields the record itself has.
+    pub(crate) fn link_count(&self) -> usize {
+        self.links.len()
+    }
 }
 
-/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`.
+/// The detail of a link at `path` to a record of `target` that the caller can't have: one the
+/// tenant has no record of, or one their user permissions refuse, in the same words.
+pub(crate) fn missing_link(path: &str, target: &SqlIdent) -> ErrorDetail {
+    detail(path, &format!("names no `{}` record", target.as_str()))
+}
+
+/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name the tenant
+/// has no record of is left empty and noted in [`Resolved::missing`], for the caller to refuse
+/// through `link_guard` before anything is written.
 ///
 /// # Errors
-/// [`RecordError::Invalid`] naming every link whose name the tenant has no record of;
 /// [`RecordError::Database`].
 pub(crate) async fn resolve(
     conn: &mut PgConnection,
@@ -56,11 +74,7 @@ pub(crate) async fn resolve(
     for (child, rows) in shape.children.iter().zip(&checked.children) {
         children.push(resolver.rows(child, rows).await?);
     }
-    if resolver.details.is_empty() {
-        Ok(Resolved { columns, children, links })
-    } else {
-        Err(RecordError::Invalid(resolver.details))
-    }
+    Ok(Resolved { columns, children, links, missing: resolver.details })
 }
 
 /// Looks names up on one connection, each target and name once.
@@ -127,8 +141,7 @@ impl Resolver<'_> {
         };
         let id = self.lookup(target, name).await?;
         if id.is_none() {
-            let issue = format!("names no `{}` record", target.as_str());
-            self.details.push(detail(path, &issue));
+            self.details.push(missing_link(path, target));
         }
         Ok(SqlValue::Int(id))
     }

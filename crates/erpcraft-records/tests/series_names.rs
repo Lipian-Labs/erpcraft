@@ -19,8 +19,8 @@
 mod common;
 mod support;
 
+use erpcraft_api::ErrorDetail;
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::Refusal;
 use erpcraft_meta::{AlterOptions, Field, FieldKind, NamingRule, RecordType, Schema, alter_tables};
 use erpcraft_records::{Record, RecordError, Records, Stored};
 use serde_json::json;
@@ -105,6 +105,19 @@ fn refused_fields(result: Result<Stored, RecordError>) -> Vec<String> {
     }
 }
 
+/// How a create is refused whose `company` names a company the caller can't have: one the tenant
+/// does not have, or one their user permissions refuse, alike (#45).
+fn no_such_company() -> Vec<ErrorDetail> {
+    vec![ErrorDetail { field: "company".to_owned(), issue: "names no `company` record".to_owned() }]
+}
+
+fn refused_details(result: Result<Stored, RecordError>) -> Vec<ErrorDetail> {
+    match result {
+        Err(RecordError::Invalid(details)) => details,
+        other => panic!("expected the body to be refused, got {other:?}"),
+    }
+}
+
 fn ticket(subject: &str) -> Record {
     body(json!({"subject": subject}))
 }
@@ -157,7 +170,7 @@ async fn a_create_refused_after_the_body_check_takes_no_number() {
     // A link to a company the tenant does not have.
     let bad_link = body(json!({"subject": "Bad link", "company": "Nobody Inc"}));
     let refused = records.create(&mut conn, tickets, bad_link).await;
-    assert_eq!(refused_fields(refused), ["company"]);
+    assert_eq!(refused_details(refused), no_such_company());
     // A user who may create tickets, but whose user permission allows Test Co only.
     let limited = add_user(&mut conn, TENANT, ("limited@example.com", &["System Manager"])).await;
     sqlx::query(
@@ -172,10 +185,8 @@ async fn a_create_refused_after_the_body_check_takes_no_number() {
     .unwrap();
     let elsewhere = body(json!({"subject": "Elsewhere", "company": "Other Co"}));
     let refused = records.create(&mut conn, scope(limited, "ticket"), elsewhere).await;
-    assert!(
-        matches!(refused, Err(RecordError::Refused(Refusal::RestrictedLink { .. }))),
-        "{refused:?}"
-    );
+    // Refused as the missing company above, so the caller can't tell Other Co exists.
+    assert_eq!(refused_details(refused), no_such_company());
     let next = records.create(&mut conn, tickets, ticket("Next")).await.unwrap();
     assert_eq!(name_of(&next), "TKT-00002");
     assert_eq!(counters(&mut conn, TICKET_SERIES).await, [(String::from("TKT-"), 2)]);

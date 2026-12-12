@@ -8,7 +8,9 @@
 //! - **Guarded.** Every operation asks `erpcraft_permissions` before data is reached (`authorize`
 //!   for one record, `list_filter` for a list), and every query names the tenant.
 //! - **Names at the edge, ids inside.** A name in a key is turned into the id once; a link in a
-//!   body carries the target's name and is stored as its id, and goes out as the name again.
+//!   body carries the target's name and is stored as its id, and goes out as the name again. A
+//!   link naming no record and one the caller's user permissions refuse are refused alike, as
+//!   [`RecordError::Invalid`] naming the field, so neither tells whether the record exists.
 //! - **Checked before the database.** Unknown, read-only and mistyped fields, required fields,
 //!   select options and data lengths are refused with [`RecordError::Invalid`] naming each field;
 //!   the database's own refusals are mapped too (a unique key to [`RecordError::Conflict`]).
