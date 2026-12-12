@@ -21,7 +21,7 @@ use crate::error::ClientError;
 use crate::key::IdempotencyKey;
 use crate::retry::RetryPolicy;
 use crate::session::SessionState;
-use crate::transport::{DEFAULT_MAX_BODY, Transport};
+use crate::transport::{DEFAULT_MAX_BODY, HELD_BODY_WAIT, Transport};
 use crate::wire::{Answer, Call, Signature, is_write, prepare};
 
 /// How long one try of a call may take by default (native targets).
@@ -68,8 +68,13 @@ impl Client {
         let http = http_client()
             .map_err(|source| ClientError::Transport { source, idempotency_key: None })?;
         let policy = RetryPolicy::default();
-        let transport =
-            Transport { http, policy, timeout: DEFAULT_TIMEOUT, max_body: DEFAULT_MAX_BODY };
+        let transport = Transport {
+            http,
+            policy,
+            timeout: DEFAULT_TIMEOUT,
+            max_body: DEFAULT_MAX_BODY,
+            held_body_wait: HELD_BODY_WAIT,
+        };
         Ok(Self {
             base: Arc::from(base),
             transport,

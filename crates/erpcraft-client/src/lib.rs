@@ -58,7 +58,7 @@ mod wire;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{Change, FeedCursor, Operation, Record, Target};
-pub use error::ClientError;
+pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;
 pub use path::RecordRef;
 pub use records::{Page, Written};

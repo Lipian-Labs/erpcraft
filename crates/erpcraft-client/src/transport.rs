@@ -10,8 +10,10 @@
 //! wait must end by it) and again after (a timer may fire late, a machine may sleep): past it
 //! then, the outcome before the wait is returned. An answer that will be retried is held
 //! through the wait with its body unread, and the body is read only if that answer is the one
-//! returned, so a retry never waits on a body; a body that can no longer be read then is
-//! [`ClientError::BodyUnread`], with the answer's status. Where the time cannot be measured (a
+//! returned, so a retry never waits on a body; that late read waits at most
+//! [`HELD_BODY_WAIT`] (in a browser nothing else bounds it), and a body that can no longer be
+//! read then, or does not arrive in time, is [`ClientError::BodyUnread`], with the answer's
+//! status. Where the time cannot be measured (a
 //! browser without `performance.now()`), the first try's outcome is returned and nothing is
 //! retried.
 //!
@@ -20,18 +22,26 @@
 //! announces a larger `Content-Length` is refused before it is read, and one without is checked
 //! once read.
 
+use std::future::Future;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use erpcraft_api::REQUEST_ID_HEADER;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::elapsed::{CallStart, Elapsed};
-use crate::error::ClientError;
+use crate::error::{ClientError, UnreadCause};
 use crate::retry::{Outcome, RetryPolicy, may_send_after_wait, next_retry};
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
 pub const DEFAULT_MAX_BODY: usize = 8_388_608;
+
+/// The longest the body of an answer held through a wait is waited for, once the deadline has
+/// made that answer the call's outcome: a few seconds, as the answer has been in for the whole
+/// wait and its status, request id and key must not be withheld by a body that never comes.
+pub(crate) const HELD_BODY_WAIT: Duration = Duration::from_secs(5);
 
 /// What came of one try: the call's result, or a wait before the next try with the try's
 /// outcome held, to return if the deadline passes during the wait.
@@ -62,6 +72,8 @@ pub(crate) struct Transport {
     pub(crate) timeout: Duration,
     /// The largest answer body read, in bytes.
     pub(crate) max_body: usize,
+    /// The longest a held answer's body is waited for ([`HELD_BODY_WAIT`]; the tests set less).
+    pub(crate) held_body_wait: Duration,
 }
 
 impl Transport {
@@ -155,9 +167,10 @@ impl Transport {
         with_timeout(request, self.timeout)
     }
 
-    /// [`Transport::read`] of an answer held through a wait: a body that can no longer be read
-    /// (natively the try's timeout runs on through the wait; the server may have closed the
-    /// connection) is [`ClientError::BodyUnread`], with the answer's status and request id.
+    /// [`Transport::read`] of an answer held through a wait, waiting at most `held_body_wait`
+    /// for it: a body that can no longer be read (natively the try's timeout runs on through the
+    /// wait; the server may have closed the connection) or does not arrive in time is
+    /// [`ClientError::BodyUnread`], with the answer's status and request id.
     async fn read_held(
         &self,
         response: reqwest::Response,
@@ -165,12 +178,19 @@ impl Transport {
     ) -> Result<Answer, ClientError> {
         let status = response.status().as_u16();
         let request_id = header(response.headers(), REQUEST_ID_HEADER);
-        self.read(response, prepared).await.map_err(|error| match error {
-            ClientError::Transport { source, idempotency_key } => {
-                ClientError::BodyUnread { status, request_id, source, idempotency_key }
+        let unread = |source| ClientError::BodyUnread {
+            status,
+            request_id,
+            source,
+            idempotency_key: prepared.key.clone(),
+        };
+        match within(self.held_body_wait, self.read(response, prepared)).await {
+            Some(Err(ClientError::Transport { source, .. })) => {
+                Err(unread(UnreadCause::Failed(source)))
             }
-            other => other,
-        })
+            Some(read) => read,
+            None => Err(unread(UnreadCause::TimedOut(self.held_body_wait))),
+        }
     }
 
     /// The answer's status, the headers that matter, and its body, up to the limit.
@@ -198,6 +218,21 @@ impl Transport {
             .ok_or_else(too_large)?;
         Ok(Answer { status, request_id, replayed, body, key: prepared.key.clone() })
     }
+}
+
+/// `future`'s output if it is ready within `limit`, else `None` (and `future` is dropped). The
+/// timer is the crate's [`sleep`] (tokio's natively, browser timers in wasm), so the same race
+/// runs on both targets and the native tests exercise the browser's too.
+async fn within<F: Future>(limit: Duration, future: F) -> Option<F::Output> {
+    let mut future = pin!(future);
+    let mut timer = pin!(sleep(limit));
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(output) = future.as_mut().poll(context) {
+            return Poll::Ready(Some(output));
+        }
+        timer.as_mut().poll(context).map(|()| None)
+    })
+    .await
 }
 
 /// `error` with the key of the request it failed.

@@ -2,7 +2,8 @@
 //! The retry deadline through the transport, against a server on this machine that answers
 //! every try `503`. The time the call has taken comes from a set [`Elapsed`], never from a
 //! clock, and the waits between tries are zero. Some answers' bodies stall or are cut short, to
-//! show that a retry never waits on a body and what a held answer whose body is lost gives.
+//! show that a retry never waits on a body and what a held answer whose body is lost or never
+//! comes gives (the wait for it set to zero, so no test depends on how long anything takes).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -122,6 +123,11 @@ fn always_unavailable() -> (String, Arc<AtomicUsize>) {
 }
 
 fn transport() -> Transport {
+    waiting_for_held_bodies(HELD_BODY_WAIT)
+}
+
+/// [`transport`], waiting at most `wait` for a held answer's body.
+fn waiting_for_held_bodies(wait: Duration) -> Transport {
     let policy = RetryPolicy {
         max_retries: RETRIES,
         base_delay: Duration::ZERO,
@@ -134,6 +140,7 @@ fn transport() -> Transport {
         policy,
         timeout: TRY_TIMEOUT,
         max_body: DEFAULT_MAX_BODY,
+        held_body_wait: wait,
     }
 }
 
@@ -212,8 +219,34 @@ async fn a_held_answer_whose_body_is_lost_gives_its_status_and_key() {
     let prepared = read_companies(&base, Some(key.clone()));
     let late = Advancing::past_after_the_wait();
     let error = transport().send_timed(&prepared, &late).await.unwrap_err();
-    assert!(matches!(error, ClientError::BodyUnread { status: 503, .. }), "{error:?}");
+    let failed = matches!(
+        error,
+        ClientError::BodyUnread { status: 503, source: UnreadCause::Failed(_), .. }
+    );
+    assert!(failed, "{error:?}");
     assert_eq!(error.status(), Some(503));
+    assert_eq!(error.idempotency_key(), Some(&key));
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_answer_whose_body_stalls_gives_its_status_and_key_once_the_wait_is_over() {
+    // The held body is waited for not at all: a body that never comes is given up on the first
+    // time the read is found pending and the timer up, never after the try's timeout (an hour,
+    // which the guard reports as a hang).
+    let (base, tries) = unavailable(|_| Body::Stalled);
+    let key = IdempotencyKey::parse("k-stalled").unwrap();
+    let prepared = read_companies(&base, Some(key.clone()));
+    let transport = waiting_for_held_bodies(Duration::ZERO);
+    let late = Advancing::past_after_the_wait();
+    let call = transport.send_timed(&prepared, &late);
+    let result = tokio::time::timeout(HANG_GUARD, call).await.expect("no wait for the held body");
+    let error = result.unwrap_err();
+    let timed_out = matches!(
+        error,
+        ClientError::BodyUnread { status: 503, source: UnreadCause::TimedOut(Duration::ZERO), .. }
+    );
+    assert!(timed_out, "{error:?}");
     assert_eq!(error.idempotency_key(), Some(&key));
     assert_eq!(tries.load(Ordering::SeqCst), 1);
 }
