@@ -82,10 +82,8 @@ fn create(user: &User) -> axum::http::Request<axum::body::Body> {
 /// The pid of the server's session once it waits at the gate.
 async fn session_at_the_gate(fixture: &Fixture) -> i32 {
     for _ in 0..LOOKS {
-        let waiting: Option<i32> = sqlx::query_scalar(WAITING_AT_THE_GATE)
-            .fetch_optional(&fixture.db.pool)
-            .await
-            .unwrap();
+        let waiting: Option<i32> =
+            sqlx::query_scalar(WAITING_AT_THE_GATE).fetch_optional(&fixture.db.pool).await.unwrap();
         if let Some(pid) = waiting {
             return pid;
         }
