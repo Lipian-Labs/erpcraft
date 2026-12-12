@@ -4,7 +4,9 @@
 //! the language and the time zone, and refuses an email another user of the tenant has. With a
 //! `password`, sets it in the same transaction (`set_password_on`). Needs Create on the User
 //! record type. Answers `201 Created` with a `Location` header and the user as
-//! `GET /api/v1/users/{name}` reads them, never with the password or its hash.
+//! `GET /api/v1/users/{name}` reads them, never with the password or its hash. The user is read
+//! back with no second permission check once Create has passed, so a caller with Create but not
+//! Read still gets the user they made (as with the generic create, whose answer needs no Read).
 //!
 //! The idempotency hash covers the method, the path and the body's fields with the password
 //! replaced by whether one was given: the hash is a fast, unsalted SHA-256 that the application
@@ -29,7 +31,7 @@ use sqlx::PgConnection;
 
 use super::access::may_create;
 use super::context::UserContext;
-use super::stored::{audit_create, read_user};
+use super::stored::{audit_create, load_user};
 use super::write::{Change, Plan, from_auth, respond};
 use crate::app::AppState;
 use crate::idempotency::{IdempotencyKey, REQUEST_HASH_BYTES, Reply, request_hash};
@@ -147,7 +149,7 @@ pub(crate) async fn create_user(
         let set = auth.set_password_on(conn, (tenant, id), password).await;
         set.map_err(|error| from_auth(state, error))?;
     }
-    let created = read_user(state, conn, (principal, id)).await?;
+    let created = load_user(state, conn, (principal, id)).await?;
     audit_create(state, conn, (principal, &created)).await?;
     let location = location(&plan.target, &created);
     Ok(Reply { status: StatusCode::CREATED, data: Some(Value::Object(created.record)), location })

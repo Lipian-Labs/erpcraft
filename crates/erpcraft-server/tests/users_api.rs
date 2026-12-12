@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The user administration routes against a real Postgres: create (201 with `Location` and the
 //! user as the record routes read them, signing in with the password given, a bad email, a
-//! taken email, a caller without Create, a replay by idempotency key), set a password (one's own
+//! taken email, a caller without Create, a caller with Create but not Read, a replay by
+//! idempotency key), set a password (one's own
 //! with the current one, a wrong or missing current one, an administrator's reset without one,
 //! someone else's without the right), disable (sessions revoked, twice is fine), and no password
 //! in a response, the audit log or the idempotency table. Built only with
@@ -46,6 +47,28 @@ async fn sign_in(fixture: &Fixture, (email, password): (&str, &str)) -> Reply {
 /// A user with the System Manager role, who may create, read and write users.
 async fn admin(fixture: &Fixture) -> User {
     fixture.user("admin@example.com", &[SYSTEM_MANAGER]).await
+}
+
+/// Makes role `role_name` whose one right on users is Create (no Read, no Write), through the
+/// owner's connection: the application role may not write roles or rules.
+async fn create_only_role(fixture: &Fixture, role_name: &str) {
+    sqlx::query("INSERT INTO \"role\" (tenant_id, name, role_name) VALUES ($1, $2, $2)")
+        .bind(TENANT)
+        .bind(role_name)
+        .execute(&fixture.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO permission_rule \
+           (tenant_id, name, \"role\", record_type, \"read\", \"write\", \"create\", \"export\") \
+         SELECT $1, 'create-only-users', id, 'user', false, false, true, false \
+           FROM \"role\" WHERE tenant_id = $1 AND role_name = $2",
+    )
+    .bind(TENANT)
+    .bind(role_name)
+    .execute(&fixture.db.pool)
+    .await
+    .unwrap();
 }
 
 /// Users of the tenant with `email`.
@@ -138,6 +161,26 @@ async fn a_caller_without_create_is_refused() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{refused:?}");
     assert_eq!(refused.code(), Some("FORBIDDEN"));
     assert_eq!(users_named(&fixture, "bea@example.com").await, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_caller_with_create_but_not_read_gets_the_created_user() {
+    let fixture = Fixture::new().await;
+    create_only_role(&fixture, "User Creator").await;
+    let clerk = fixture.user("clerk@example.com", &["User Creator"]).await;
+    let body = new_user("bea@example.com", None);
+
+    let created = fixture.write(&clerk, (Method::POST, USERS), (Some(&body), "no-read")).await;
+
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    assert_eq!(created.body["data"]["name"], "bea@example.com");
+    assert_eq!(created.body["data"]["full_name"], "Bea Ruiz");
+    let read = fixture.call(&clerk, (Method::GET, "/api/v1/users/bea%40example.com"), None).await;
+    assert_eq!(read.status, StatusCode::FORBIDDEN, "the clerk may not read users: {read:?}");
+    let operations: Vec<String> =
+        audit_rows(&fixture, "bea@example.com").await.into_iter().map(|(op, _)| op).collect();
+    assert_eq!(operations, ["create"]);
     fixture.finish().await;
 }
 

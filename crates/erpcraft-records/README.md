@@ -35,7 +35,7 @@ Some platform record types are written by their own crates, or the database does
 | File | What it holds |
 |---|---|
 | `src/lib.rs` | Crate root: documentation and re-exports |
-| `src/records.rs` | `Records`: the public operations, each delegating to `ops` |
+| `src/records.rs` | `Records`: the public operations, each delegating to `ops`, and `load_without_permission_check` (a stored record by id with no permission check, for a caller that has authorized the operation itself, never for a request's own read) |
 | `src/scope.rs` | `Scope`, `Key`, `Stored`, `PageRequest`, `Page` |
 | `src/error.rs` | `RecordError`, its conversions, `for_client` and `is_serialization_failure` |
 | `src/shape.rs` | `Shape`: a record type's table, columns and child tables, from the schema |

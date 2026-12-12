@@ -13,8 +13,9 @@
 //!   for one.
 //! - Every route is a write, run as the record writes are (`write.rs`): an idempotency key, one
 //!   `SERIALIZABLE` transaction holding the claim, the permission check (`access.rs`),
-//!   erpcraft-auth's `_on` methods on the same connection, the read-back and the audit row
-//!   (`stored.rs`), retried on a serialization failure, replayed on a retry.
+//!   erpcraft-auth's `_on` methods on the same connection, the read-back (no second permission
+//!   check: the route's own has passed) and the audit row (`stored.rs`), retried on a
+//!   serialization failure, replayed on a retry.
 //! - No password reaches the idempotency table, the audit log or a log line: it is hashed with
 //!   argon2id before the transaction, request hashes leave it out, and the stored responses are
 //!   the user as read and empty `204`s.

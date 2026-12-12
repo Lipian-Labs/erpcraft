@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A user as the record routes show them, and the audit rows of the user routes' changes.
 //!
-//! - A user is read back through the record store, as the caller, so a route answers with
+//! - A user is read back through the record store once the route's permission check has passed,
+//!   without a second check (`Records::load_without_permission_check`), so a route answers with
 //!   exactly what `GET /api/v1/users/{name}` gives (no password and no hash: neither is a field
-//!   of the User record, and the hash lives in a table the application role cannot read).
+//!   of the User record, and the hash lives in a table the application role cannot read), even
+//!   to a caller with Create but not Read, or one who has just disabled themself.
 //! - erpcraft-auth writes no audit rows, so the routes write them, through `erpcraft_audit`, on
 //!   the write's connection, as the record store does: a create's row holds the new user, a
 //!   disable's the change of `enabled`. A password is not a field of the User record, so setting
@@ -27,6 +29,26 @@ const NAME_FIELD: &str = "name";
 /// The scope of a request about users: `principal`, on the User record type.
 pub(crate) fn user_scope(principal: Principal) -> Scope<'static> {
     Scope { principal, record_type: USER_RECORD_TYPE }
+}
+
+/// User `id` of `principal`'s tenant, as the record routes show them, read with no permission
+/// check: only once the route has authorized its change (Create, Write, or a user acting on
+/// themself). Reading back as the caller would refuse a caller with Create but not Read, and a
+/// user who has just disabled themself (a disabled user has no roles).
+///
+/// # Errors
+/// [`ServerError::Records`]: a missing user or the failure underneath.
+pub(crate) async fn load_user(
+    state: &AppState,
+    conn: &mut PgConnection,
+    (principal, id): (Principal, UserId),
+) -> Result<Stored, ServerError> {
+    let key = (USER_RECORD_TYPE, principal.tenant_id, id.0);
+    state
+        .records()
+        .load_without_permission_check(conn, key)
+        .await
+        .map_err(ServerError::Records)
 }
 
 /// User `id` of `principal`'s tenant, read through the record store as `principal`.
