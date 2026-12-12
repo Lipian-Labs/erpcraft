@@ -21,20 +21,18 @@ const BATCH: u32 = 2;
 /// Expired keys written, so a run needs several batches.
 const EXPIRED_KEYS: i64 = 5;
 
-/// Writes an idempotency key for `user_id`: expired a day ago when `expired`, else live for a
-/// day.
-async fn write_key(fixture: &Fixture, (user_id, key, expired): (i64, &str, bool)) {
-    let (created, expires) = if expired { ("-2 days", "-1 day") } else { ("0 days", "1 day") };
+/// Writes an idempotency key for `user_id` that expires `expires` from now (a Postgres
+/// interval, negative for a key that has expired), created a day before that.
+async fn write_key(fixture: &Fixture, (user_id, key, expires): (i64, &str, &str)) {
     sqlx::query(
         "INSERT INTO api_idempotency_keys \
              (tenant_id, user_id, idempotency_key, request_hash, created_at, expires_at) \
-         VALUES ($1, $2, $3, $4, now() + $5::interval, now() + $6::interval)",
+         VALUES ($1, $2, $3, $4, now() + $5::interval - interval '1 day', now() + $5::interval)",
     )
     .bind(TENANT)
     .bind(user_id)
     .bind(key)
     .bind(vec![0_u8; 32])
-    .bind(created)
     .bind(expires)
     .execute(&fixture.db.pool)
     .await
@@ -62,9 +60,12 @@ async fn expired_keys_and_old_windows_go_and_live_ones_stay() {
     let user = fixture.user("ana@example.com", &[]).await;
     let user_id = user.principal.user_id.0;
     for index in 0..EXPIRED_KEYS {
-        write_key(&fixture, (user_id, &format!("expired-{index}"), true)).await;
+        write_key(&fixture, (user_id, &format!("expired-{index}"), "-1 day")).await;
     }
-    write_key(&fixture, (user_id, "live", false)).await;
+    write_key(&fixture, (user_id, "live", "1 day")).await;
+    // Expired, but within the 10-minute grace period a write that began before expiry may still
+    // be inside: kept.
+    write_key(&fixture, (user_id, "recent", "-5 minutes")).await;
     write_window(&fixture, ("address:192.0.2.77", "2 hours")).await;
     write_window(&fixture, ("address:192.0.2.78", "1 minute")).await;
 
@@ -82,7 +83,7 @@ async fn expired_keys_and_old_windows_go_and_live_ones_stay() {
     let pool = &fixture.db.pool;
     let live = "SELECT idempotency_key FROM api_idempotency_keys ORDER BY idempotency_key";
     let keys: Vec<String> = sqlx::query_scalar(live).fetch_all(pool).await.unwrap();
-    assert_eq!(keys, ["live"]);
+    assert_eq!(keys, ["live", "recent"]);
     let kept = "SELECT bucket FROM api_rate_limits WHERE bucket LIKE 'address:192.0.2.7%'";
     let buckets: Vec<String> = sqlx::query_scalar(kept).fetch_all(pool).await.unwrap();
     assert_eq!(buckets, ["address:192.0.2.78"]);

@@ -19,7 +19,8 @@ use thiserror::Error;
 
 use crate::config::CleanupConfig;
 
-/// Deletes up to `$1` expired idempotency keys, oldest expiry first; returns how many.
+/// Deletes up to `$1` idempotency keys expired for more than the function's grace period
+/// (10 minutes), oldest expiry first; returns how many.
 const DELETE_EXPIRED_KEYS: &str = "SELECT api_delete_expired_idempotency_keys($1)";
 
 /// Deletes up to `$1` rate-limit windows that started more than `$2` seconds ago (the function

@@ -5,9 +5,19 @@
 -- none. It adds two functions that delete only what has expired, owned by `erpcraft_owner`, and
 -- lets the application role execute them and nothing more. Written new.
 --
--- - `api_delete_expired_idempotency_keys(batch_size)` deletes keys with `expires_at <= now()`.
---   A key that a new request takes over between the pick and the delete is kept: the delete
---   checks `expires_at` again on the row it locks.
+-- - `api_delete_expired_idempotency_keys(batch_size)` deletes keys that expired more than the
+--   grace period ago (`expires_at <= now() - interval '10 minutes'`), in the pick and again on
+--   the row it locks, so a key that a new request takes over between the two is kept.
+--
+--   The grace period, 10 minutes: a write's transaction fixes `now()` when it begins, but its
+--   snapshot is taken by its first statement, the claim. A retry that began just before its
+--   key expired would, without the grace, find the row deleted by a sweep that ran in between,
+--   claim the key as new and do the write a second time instead of replaying it. The gap from a
+--   transaction's start to its claim is a few round trips, and each is bounded by the server's
+--   timeouts (`statement_timeout` 20 s, `idle_in_transaction_session_timeout` 60 s, both
+--   erpcraft-server's `PoolSettings` defaults), so 10 minutes leaves a wide margin. The server's
+--   own takeover of an expired key (`expires_at <= now()`) is unchanged: a key that expired is
+--   claimed again as new whether or not the clean-up has deleted it yet.
 -- - `api_delete_old_rate_limit_windows(batch_size, retention_secs)` deletes windows whose
 --   `window_start` is more than `retention_secs` old, and never less than 60 seconds, the
 --   length of a window (erpcraft-server's `rate_limit::counter::WINDOW_SECS`): a window still
@@ -37,7 +47,8 @@ SELECT set_config('search_path', format('%I, pg_catalog', current_schema()), tru
 
 SET LOCAL ROLE erpcraft_owner;
 
--- Deletes up to `batch_size` expired idempotency keys, oldest expiry first; returns how many.
+-- Deletes up to `batch_size` keys expired for more than the grace period (see the header),
+-- oldest expiry first; returns how many.
 CREATE FUNCTION api_delete_expired_idempotency_keys(batch_size integer)
     RETURNS bigint
     LANGUAGE sql
@@ -48,13 +59,13 @@ CREATE FUNCTION api_delete_expired_idempotency_keys(batch_size integer)
             DELETE FROM api_idempotency_keys AS k
              USING (SELECT tenant_id, user_id, idempotency_key
                       FROM api_idempotency_keys
-                     WHERE expires_at <= now()
+                     WHERE expires_at <= now() - interval '10 minutes'
                      ORDER BY expires_at
                      LIMIT greatest(batch_size, 1)) AS old
              WHERE k.tenant_id = old.tenant_id
                AND k.user_id = old.user_id
                AND k.idempotency_key = old.idempotency_key
-               AND k.expires_at <= now()
+               AND k.expires_at <= now() - interval '10 minutes'
             RETURNING 1
         )
         SELECT count(*) FROM gone
