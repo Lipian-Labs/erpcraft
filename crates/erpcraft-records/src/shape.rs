@@ -185,6 +185,38 @@ pub(crate) mod tests {
         Schema::new(vec![line, note, job]).unwrap()
     }
 
+    /// A company named by its abbreviation, and a voucher named by a numbering series that takes
+    /// the company's abbreviation and a data, an int and a date field; `notes` is a text field,
+    /// which no series may take.
+    pub(crate) fn series_schema() -> Schema {
+        let company = RecordType::standalone(
+            "company",
+            "Company",
+            NamingRule::Field { field: "abbr".to_owned() },
+        )
+        .plural("companies")
+        .section(
+            None,
+            vec![
+                Field::new("abbr", "Abbr", FieldKind::Data { max_length: 10 }).required().unique(),
+            ],
+        );
+        let pattern = "ABBR.-.{code}.-.{line}.-.{due}.-.####".to_owned();
+        let voucher =
+            RecordType::standalone("voucher", "Voucher", NamingRule::Series { prefix: pattern })
+                .section(
+                    None,
+                    vec![
+                        Field::link("company", "Company", "company"),
+                        Field::new("code", "Code", FieldKind::Data { max_length: 5 }),
+                        Field::int("line", "Line"),
+                        Field::date("due", "Due"),
+                        Field::text("notes", "Notes"),
+                    ],
+                );
+        Schema::new(vec![company, voucher]).unwrap()
+    }
+
     #[test]
     fn every_field_but_a_table_has_a_column_and_tables_have_their_own() {
         let schema = sample_schema();
