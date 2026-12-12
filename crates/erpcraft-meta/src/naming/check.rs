@@ -10,25 +10,63 @@ use crate::definition::{FieldKind, RecordType};
 
 /// The series pattern parses, every field token names a field of `record_type` whose value can
 /// go into a name (not a personal or sensitive one: a name is shown and audited in full), and no
-/// name it writes can pass the name column; and nothing of variable width stands next to the
-/// number.
+/// name it writes can pass the name column; and a growing number cannot make two names one.
+///
+/// The number is written with at least its `#` digits and more once it outgrows them, so where a
+/// value of variable width is on one side of it, digits must not run from that side into the
+/// number: `{kind}.1.#` writes `A111` for `A1` at 1 and for `A` at 11. So a side with a value of
+/// variable width must put a character that is not a digit against the number. A side whose
+/// parts all have a fixed width needs nothing: its names differ in length exactly as their
+/// numbers do. (A field's value that itself holds the text between two tokens can still make two
+/// names one; the record table's unique name refuses the second.)
 pub(crate) fn check_series(record_type: &RecordType, pattern: &str) -> Result<(), PatternError> {
     let pattern = SeriesPattern::parse(pattern)?;
     pattern.check_name_length(|field| series_field_length(record_type, field))?;
-    let beside = [pattern.prefix_parts().last(), pattern.suffix_parts().first()];
-    match beside.into_iter().flatten().find_map(variable_token) {
-        Some(token) => Err(PatternError::VariableNextToCounter { token }),
-        None => Ok(()),
+    let before = pattern.prefix_parts();
+    let after = pattern.suffix_parts();
+    let ends_apart = matches!(before.last(), Some(Part::Literal(text)) if !ends_in_digit(text));
+    let starts_apart =
+        matches!(after.first(), Some(Part::Literal(text)) if !starts_with_digit(text));
+    let sides = [(before, ends_apart), (after, starts_apart)];
+    for (parts, apart) in sides {
+        let variable = parts.iter().find_map(|part| variable_token(record_type, part));
+        if let (Some(token), false) = (variable, apart) {
+            return Err(PatternError::VariableNextToCounter { token });
+        }
     }
+    Ok(())
 }
 
-/// `part` as the pattern writes it, if its value has no fixed width: a field's, or the company
-/// abbreviation. Text and date tokens always write the same number of characters.
-fn variable_token(part: &Part) -> Option<String> {
+fn ends_in_digit(text: &str) -> bool {
+    text.chars().next_back().is_some_and(|last| last.is_ascii_digit())
+}
+
+fn starts_with_digit(text: &str) -> bool {
+    text.chars().next().is_some_and(|first| first.is_ascii_digit())
+}
+
+/// `part` as the pattern writes it, if its value has no fixed width: the company abbreviation,
+/// or a field other than a date or a select whose options all have one length. Text and date
+/// tokens always write the same number of characters.
+fn variable_token(record_type: &RecordType, part: &Part) -> Option<String> {
     match part {
+        Part::Field(field) if has_fixed_width(record_type, field) => None,
         Part::Field(field) => Some(format!("{{{field}}}")),
         Part::CompanyAbbr => Some(ABBR_TOKEN.to_owned()),
         Part::Literal(_) | Part::Date(_) => None,
+    }
+}
+
+/// `true` if field `name`'s value always has the same number of characters in a name: a date,
+/// or a select whose options all do.
+fn has_fixed_width(record_type: &RecordType, name: &str) -> bool {
+    match record_type.field(name).map(|field| &field.kind) {
+        Some(FieldKind::Date) => true,
+        Some(FieldKind::Select { options }) => {
+            let mut lengths = options.iter().map(|option| option.chars().count());
+            lengths.next().is_some_and(|first| lengths.all(|length| length == first))
+        }
+        _ => false,
     }
 }
 
@@ -128,6 +166,13 @@ mod tests {
             ("T-.###.{kind}", "{kind}"),
             ("ABBR.###", "ABBR"),
             ("T-.###.ABBR", "ABBR"),
+            // Digits between them do not keep them apart: `A1` at 1 and `A` at 11 both write
+            // `A111` with `{kind}.1.#`.
+            ("{kind}.1.###", "{kind}"),
+            ("{kind}.YYYY.###", "{kind}"),
+            ("{kind}.-1.###", "{kind}"),
+            ("T-.###.1-.{kind}", "{kind}"),
+            ("T-.###.YY.-.ABBR", "ABBR"),
         ] {
             assert_eq!(
                 check_series(&record_type, pattern),
@@ -135,8 +180,21 @@ mod tests {
                 "{pattern}"
             );
         }
-        // Text or a date between them is enough: both always write the same width.
-        for pattern in ["{kind}.-.###", "{kind}.YYYY.###", "T-.###.-.ABBR"] {
+        // A character that is not a digit against the number is enough.
+        for pattern in ["{kind}.-.###", "{kind}.YYYY.-.###", "{kind}.1-.###", "T-.###.-.ABBR"] {
+            check_series(&record_type, pattern).unwrap();
+        }
+    }
+
+    #[test]
+    fn takes_fixed_width_values_next_to_the_number() {
+        let record_type = thing(vec![
+            Field::select("size", "Size", &["AA", "BB"]),
+            Field::date("posted", "Posted"),
+        ]);
+        // Every name of a side has one length, so names differ as their numbers do.
+        for pattern in ["{size}.###", "{size}.YY.###", "T-.###.{size}", "{posted}.###", "2026.###"]
+        {
             check_series(&record_type, pattern).unwrap();
         }
     }

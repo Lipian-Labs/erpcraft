@@ -8,6 +8,9 @@
 //!   tenant's time zone (Tenant Settings' `time_zone`), read from the database in the create's
 //!   own transaction, never from the server's clock. Only what the pattern's tokens use is read.
 //!   Every value missing is reported at once as [`RecordError::Invalid`], naming its field.
+//! - The company's abbreviation becomes part of the record's name, as the pattern says, for a
+//!   caller allowed to create the record with that company linked; Read on Company is not asked,
+//!   as it is not for the link itself, whose name the record shows too.
 //! - **Taken immediately before the insert** ([`SeriesPlan::take_name`]), once the permission
 //!   for the new record is granted, so a refused create takes no number. `numbering_series_next`
 //!   (`erpcraft-db`) gives the next number of the tenant's counter for the pattern and prefix and
