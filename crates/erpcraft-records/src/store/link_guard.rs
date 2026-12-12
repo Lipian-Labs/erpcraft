@@ -134,11 +134,7 @@ mod tests {
         let restricted = ["party".to_owned()];
         assert_eq!(
             refused_links(&shape, &missing, &restricted),
-            [
-                no_party("party"),
-                no_party("currency"),
-                no_party("lines[1].party")
-            ]
+            [no_party("party"), no_party("currency"), no_party("lines[1].party")]
         );
     }
 
