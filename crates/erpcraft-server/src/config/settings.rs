@@ -23,6 +23,16 @@ pub const DEFAULT_BODY_LIMIT: usize = 1_048_576;
 /// treated as making a new request.
 pub const DEFAULT_IDEMPOTENCY_LIFETIME: Duration = Duration::from_hours(24);
 
+/// The shortest idempotency key lifetime used, an hour: longer than any retry of a write (a
+/// request times out after [`DEFAULT_REQUEST_TIMEOUT`]). erpcraft-db's
+/// `api_claim_idempotency_key` raises a shorter lifetime to the same hour, so a shorter
+/// [`Config::idempotency_lifetime`] is raised here rather than silently there.
+pub const MIN_IDEMPOTENCY_LIFETIME: Duration = Duration::from_hours(1);
+
+/// The longest idempotency key lifetime used, seven days, so no key is held for ever.
+/// erpcraft-db's `api_claim_idempotency_key` lowers a longer lifetime to the same seven days.
+pub const MAX_IDEMPOTENCY_LIFETIME: Duration = Duration::from_hours(168);
+
 /// How long the readiness check waits for the database.
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -55,7 +65,8 @@ pub struct Config {
     pub request_timeout: Duration,
     /// See [`DEFAULT_BODY_LIMIT`].
     pub body_limit: usize,
-    /// See [`DEFAULT_IDEMPOTENCY_LIFETIME`].
+    /// See [`DEFAULT_IDEMPOTENCY_LIFETIME`]; at least [`MIN_IDEMPOTENCY_LIFETIME`] and at most
+    /// [`MAX_IDEMPOTENCY_LIFETIME`] are used ([`Config::effective_idempotency_lifetime`]).
     pub idempotency_lifetime: Duration,
     /// See [`DEFAULT_READINESS_TIMEOUT`].
     pub readiness_timeout: Duration,
@@ -84,6 +95,16 @@ impl Default for Config {
             cleanup: CleanupConfig::default(),
             trusted_proxies: TrustedProxies::default(),
         }
+    }
+}
+
+impl Config {
+    /// The idempotency key lifetime the server uses: [`Config::idempotency_lifetime`], raised
+    /// to [`MIN_IDEMPOTENCY_LIFETIME`] or lowered to [`MAX_IDEMPOTENCY_LIFETIME`], as the
+    /// database's claim function would.
+    #[must_use]
+    pub fn effective_idempotency_lifetime(&self) -> Duration {
+        self.idempotency_lifetime.clamp(MIN_IDEMPOTENCY_LIFETIME, MAX_IDEMPOTENCY_LIFETIME)
     }
 }
 
@@ -129,5 +150,30 @@ mod tests {
     #[test]
     fn the_default_pool_has_ten_connections() {
         assert_eq!(PoolSettings::default().max_connections.get(), 10);
+    }
+
+    #[test]
+    fn an_idempotency_lifetime_is_kept_between_an_hour_and_seven_days() {
+        let with = |idempotency_lifetime| Config { idempotency_lifetime, ..Config::default() };
+        let hour = Duration::from_secs(3600);
+        let week = Duration::from_secs(604_800);
+        assert_eq!((MIN_IDEMPOTENCY_LIFETIME, MAX_IDEMPOTENCY_LIFETIME), (hour, week));
+        assert_eq!(with(Duration::ZERO).effective_idempotency_lifetime(), hour);
+        assert_eq!(with(Duration::from_secs(3599)).effective_idempotency_lifetime(), hour);
+        let day = Duration::from_secs(86_400);
+        assert_eq!(Config::default().effective_idempotency_lifetime(), day);
+        assert_eq!(with(week).effective_idempotency_lifetime(), week);
+        assert_eq!(with(Duration::from_secs(604_801)).effective_idempotency_lifetime(), week);
+    }
+
+    #[test]
+    fn the_database_claim_keeps_a_lifetime_between_the_same_bounds() {
+        let migration = include_str!(
+            "../../../erpcraft-db/migrations/20261219090000_api_idempotency_key_functions.sql"
+        );
+        let min = MIN_IDEMPOTENCY_LIFETIME.as_secs();
+        let max = MAX_IDEMPOTENCY_LIFETIME.as_secs();
+        let clamp = format!("least(greatest(lifetime_secs, {min}), {max})");
+        assert!(migration.contains(&clamp), "the migration does not clamp to {min}..={max} s");
     }
 }

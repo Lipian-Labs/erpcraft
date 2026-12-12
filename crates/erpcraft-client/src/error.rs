@@ -212,7 +212,10 @@ impl ClientError {
 
     /// The idempotency key a failed write was sent with: give it to
     /// [`crate::Client::with_idempotency_key`] to send the same change again, which the server
-    /// applies at most once.
+    /// applies at most once while it keeps the key: the server's key lifetime, 24 hours by
+    /// default and between one hour and seven days. After that the same key runs the change
+    /// again, so the caller checks what the server holds before a retry later than the server's
+    /// lifetime (later than an hour, when the lifetime is not known).
     pub fn idempotency_key(&self) -> Option<&IdempotencyKey> {
         match self {
             Self::Api { idempotency_key, .. }
