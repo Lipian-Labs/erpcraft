@@ -6,7 +6,9 @@
 mod attempts;
 mod flow;
 mod password_check;
+mod pending;
 mod recheck;
 
 pub use flow::SignIn;
-pub use password_check::{CurrentPassword, VerifiedPassword};
+pub use password_check::{CurrentPassword, PasswordCheck, VerifiedPassword};
+pub use pending::PendingRefusal;

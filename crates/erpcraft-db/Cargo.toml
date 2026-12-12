@@ -72,6 +72,10 @@ name = "users_sign_in"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "current_password"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "roles_permissions"
 required-features = ["postgres-tests"]
 

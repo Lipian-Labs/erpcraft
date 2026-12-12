@@ -16,28 +16,37 @@
 //!   credentials"). It is checked by erpcraft-auth's `check_current_password` before the write's
 //!   transaction, in a short transaction of its own shaped as a sign-in: the email's advisory
 //!   lock, then the limits (an address over its rate limit or an account locked by failures is
-//!   refused as a sign-in from there would be, and recorded as refused), then argon2, then a
-//!   wrong password recorded as a failed sign-in attempt with the client address the gates know,
-//!   committed before the answer. So guessing here counts towards the same lockout and address
-//!   limit as at the sign-in form, under the same lock; the write rate limit bounds it too. A
-//!   right password records nothing, so a change never clears the account's failures (only a
-//!   successful sign-in does), and yields a proof (the hash it was verified against). The write's
-//!   transaction then calls `ensure_password_unchanged_on`, which locks the user's row and
-//!   refuses unless the stored hash is still that one, without hashing again: a reset that
-//!   committed in between is caught, and one that comes later waits for the write.
-//! - **Replays are not checked again.** A retry of a change that committed carries the old
-//!   current password, now wrong; checking it would refuse the retry and count a failure. So
-//!   before the check, a read-only look at the key (`idempotency::is_answered`) skips the check
-//!   when the key has a live row with a stored response, and the write's claim, still the
-//!   authority, replays it. A key with no stored response yet (the first request still running,
-//!   or rolled back) is checked: if the first is still running, the hash is still the old one,
-//!   the check passes, and the claim waits for the first and replays it or (if it rolled back)
-//!   runs; nothing is skipped that the claim would run. An expired key is checked, as the claim
-//!   takes it as new. If the key expires between the look and the claim, the claim runs the
-//!   write with no proof, which is refused as a wrong current password without recording a
-//!   failure (it carries the old password of a change that committed). One case still counts a
-//!   failure: a duplicate sent while the first is still running, whose check reads the hash
-//!   after the first committed, gets 401 and is recorded as a failed attempt.
+//!   refused as a sign-in from there would be, and recorded as refused), then argon2. A wrong
+//!   password comes back as a pending refusal, its transaction and lock still open; the route
+//!   decides on it (see replays below) and in the end records it as a failed sign-in attempt
+//!   with the client address the gates know, committed before the answer. So guessing here
+//!   counts towards the same lockout and address limit as at the sign-in form, under the same
+//!   lock; the write rate limit bounds it too. A right password records nothing, so a change
+//!   never clears the account's failures (only a successful sign-in does), and yields a proof
+//!   (the hash it was verified against). The write's transaction then calls
+//!   `ensure_password_unchanged_on`, which locks the user's row and refuses unless the stored
+//!   hash is still that one, without hashing again: a reset that committed in between is
+//!   caught, and one that comes later waits for the write.
+//! - **Replays are not checked again, and a duplicate is not counted as a guess.** A retry of a
+//!   change that committed carries the old current password, now wrong; checking it would
+//!   refuse the retry and count a failure. So before the check, a read-only look at the key
+//!   (`idempotency::is_answered`) skips the check when the key has a live stored response to
+//!   this same request (the same request hash), and the write's claim, still the authority,
+//!   replays it. A key that answered a different request does not skip it: the check runs
+//!   (and counts a wrong password), and the claim then refuses the key as reused.
+//!   - A duplicate sent while the first request is still running finds no stored response and
+//!     is checked. If the first has not committed when the hash is read, the hash is the old
+//!     one, the check passes, and the claim waits for the first and replays it (or runs, if it
+//!     rolled back). If the first committed before the hash was read, the check fails; the
+//!     route then looks at the key again, after the hash was read and with the email's lock
+//!     still held, and since the first's change and its stored response commit together, that
+//!     second look sees the response: the refusal is withdrawn (nothing recorded) and the claim
+//!     replays. Only when the second look still finds nothing is the failure recorded and 401
+//!     answered.
+//!   - An expired key is checked, as the claim takes it as new. If the key expires between the
+//!     look and the claim, the claim runs the write with no proof, which is refused as a wrong
+//!     current password without recording a failure (it carries the old password of a change
+//!     that committed).
 //! - **Someone else's password** needs Write on that user's record (an administrator's reset);
 //!   `current_password` is not needed there, and is ignored if sent (never verified, never
 //!   stored). A user the caller may not read is answered as a missing one.
@@ -74,7 +83,8 @@ use erpcraft_audit::{SecurityEvent, record_security_event};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::PreparedPassword;
 use erpcraft_auth::{
-    AuthError, CredentialRefusal, CurrentPassword, Principal, TenantId, VerifiedPassword,
+    AuthError, CredentialRefusal, CurrentPassword, PasswordCheck, PendingRefusal, Principal,
+    TenantId, VerifiedPassword,
 };
 use erpcraft_records::RecordError;
 use sqlx::{Postgres, Transaction};
@@ -84,7 +94,7 @@ use super::context::{UserContext, user_name};
 use super::write::{Change, Plan, from_auth, no_content, respond};
 use crate::app::AppState;
 use crate::edge::ClientAddress;
-use crate::idempotency::{IdempotencyKey, Reply, is_answered, request_hash};
+use crate::idempotency::{Claim, IdempotencyKey, Reply, is_answered, request_hash};
 use crate::respond::ServerError;
 
 /// The text of a body that is not the JSON this route takes.
@@ -140,34 +150,55 @@ async fn prepare(
     let new = Password::new(password);
     new.check_policy().map_err(|violation| from_auth(state, AuthError::WeakPassword(violation)))?;
     let current_given = current_password.is_some();
+    let hash = request_hash(context.method.as_str(), &context.path, &[]);
     let proof = if names_the_caller(state, context, &name).await? {
         let typed = current_password.ok_or_else(current_password_required)?;
-        check_current(state, context, (&key, Password::new(typed), client)).await?
+        let request = Claim { principal: context.principal, key: &key, hash };
+        check_current(state, &request, (Password::new(typed), client)).await?
     } else {
         None
     };
     let password =
         state.auth().prepare_password(new).await.map_err(|error| from_auth(state, error))?;
-    let hash = request_hash(context.method.as_str(), &context.path, &[]);
     let change = Change::Password(PasswordPlan { name, password, proof, current_given });
     Ok(Plan { key, hash, change })
 }
 
-/// The caller's current password checked by erpcraft-auth (its own transaction, which records
-/// a wrong one), unless the key already has a stored response: then `None`, and the write's
-/// claim replays it.
+/// The caller's current password checked by erpcraft-auth (its own transaction), unless the
+/// key already has a stored response to this request: then `None`, and the write's claim
+/// replays it.
 async fn check_current(
     state: &AppState,
-    context: &UserContext,
-    (key, password, client_address): (&IdempotencyKey, Password, IpAddr),
+    request: &Claim<'_>,
+    (password, client_address): (Password, IpAddr),
 ) -> Result<Option<VerifiedPassword>, ServerError> {
-    let principal = context.principal;
-    if is_answered(state.pool(), (principal, key)).await? {
+    if is_answered(state.pool(), request).await? {
         return Ok(None);
     }
-    let check = CurrentPassword { principal, password, client_address };
-    let proof = state.auth().check_current_password(check).await;
-    proof.map(Some).map_err(|error| from_auth(state, error))
+    let check = CurrentPassword { principal: request.principal, password, client_address };
+    let found = state.auth().check_current_password(check).await;
+    match found.map_err(|error| from_auth(state, error))? {
+        PasswordCheck::Verified(proof) => Ok(Some(proof)),
+        PasswordCheck::Wrong(pending) => settle_refusal(state, request, pending).await,
+    }
+}
+
+/// Decides on a wrong current password, the email's lock still held: looks at the key again,
+/// now that the hash was read. If a duplicate of this request committed meanwhile (its change
+/// and its stored response become visible together, so a hash it replaced is seen with the
+/// response), the refusal is withdrawn, nothing is recorded, and `None` lets the claim replay.
+/// Otherwise the failed attempt is recorded and the refusal is the answer. If the look fails,
+/// the refusal is dropped (rolled back, nothing recorded) and the database error answered.
+async fn settle_refusal(
+    state: &AppState,
+    request: &Claim<'_>,
+    pending: PendingRefusal,
+) -> Result<Option<VerifiedPassword>, ServerError> {
+    if is_answered(state.pool(), request).await? {
+        pending.withdraw().await.map_err(|error| from_auth(state, error))?;
+        return Ok(None);
+    }
+    Err(from_auth(state, pending.record().await))
 }
 
 /// `true` when `name` is the caller's own user, asked on a pooled connection of its own, before

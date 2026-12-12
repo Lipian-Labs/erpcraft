@@ -6,9 +6,8 @@
 //! one, an administrator's reset without one, someone else's without the right), disable
 //! (sessions revoked, twice is fine, a manager disabling themself), no password in a response,
 //! the audit log, the idempotency table or the security events, one security event per password
-//! set (a change, a reset), wrong current passwords counted as failed sign-ins until sign-in
-//! is locked, a rate-limited address refused as at sign-in, and a replayed change recording no
-//! failure. Built only with `--features postgres-tests`.
+//! set (a change, a reset). How wrong current passwords are counted is in
+//! `current_password_api.rs`. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -16,11 +15,10 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use erpcraft_auth::limits::{ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
 use erpcraft_server::REPLAYED_HEADER;
 use serde_json::{Value, json};
 
-use common::{CLIENT, Fixture, PASSWORD, Reply, TENANT, TENANT_NAME, User, request};
+use common::{Fixture, PASSWORD, Reply, TENANT, TENANT_NAME, User, request};
 
 const USERS: &str = "/api/v1/users";
 const SIGN_IN: &str = "/api/v1/auth/sign-in";
@@ -118,48 +116,6 @@ async fn security_events_text(fixture: &Fixture) -> String {
             .await
             .unwrap();
     rows.join("\n")
-}
-
-/// The outcomes of the sign-in attempts recorded for `email`, in order.
-async fn outcomes(fixture: &Fixture, email: &str) -> Vec<String> {
-    sqlx::query_scalar(
-        "SELECT outcome::text FROM sign_in_attempts \
-          WHERE tenant_id = $1 AND email = $2 ORDER BY id",
-    )
-    .bind(TENANT)
-    .bind(email)
-    .fetch_all(&fixture.db.pool)
-    .await
-    .unwrap()
-}
-
-/// Puts the client's address at its sign-in rate limit: as many failed attempts from it, on
-/// emails nobody has, as the limit allows, recorded now through the owner's connection.
-async fn rate_limit_the_client(fixture: &Fixture) {
-    sqlx::query(
-        "INSERT INTO sign_in_attempts (tenant_id, attempted_at, email, client_address, outcome) \
-         SELECT $1, now(), 'guess-' || n || '@example.com', $2::inet, 'failed' \
-           FROM generate_series(1, $3) AS n",
-    )
-    .bind(TENANT)
-    .bind(CLIENT.ip().to_string())
-    .bind(i32::try_from(ADDRESS_MAX_FAILURES).unwrap())
-    .execute(&fixture.db.pool)
-    .await
-    .unwrap();
-}
-
-/// The failed sign-in attempts recorded for `email`, with the address each came from.
-async fn failed_attempts(fixture: &Fixture, email: &str) -> Vec<String> {
-    sqlx::query_scalar(
-        "SELECT host(client_address) FROM sign_in_attempts \
-          WHERE tenant_id = $1 AND email = $2 AND outcome = 'failed' ORDER BY id",
-    )
-    .bind(TENANT)
-    .bind(email)
-    .fetch_all(&fixture.db.pool)
-    .await
-    .unwrap()
 }
 
 #[tokio::test]
@@ -330,70 +286,6 @@ async fn an_administrators_reset_is_recorded_as_a_reset_by_them() {
     assert_eq!(security_events(&fixture).await, [expected]);
     let stored = security_events_text(&fixture).await;
     assert!(!stored.contains(NEW_PASSWORD) && !stored.contains("$argon2"), "{stored}");
-    fixture.finish().await;
-}
-
-#[tokio::test]
-async fn wrong_current_passwords_count_as_failed_sign_ins_and_lock_the_account() {
-    let fixture = Fixture::new().await;
-    let ana = fixture.user("ana@example.com", &[]).await;
-    let body = json!({ "password": NEW_PASSWORD, "current_password": "not the password at all" });
-    let path = "/api/v1/users/ana@example.com/password";
-
-    for attempt in 0..ACCOUNT_MAX_FAILURES {
-        let key = format!("guess-{attempt}");
-        let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), &key)).await;
-        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
-    }
-
-    let client = CLIENT.ip().to_string();
-    let expected = vec![client; usize::try_from(ACCOUNT_MAX_FAILURES).unwrap()];
-    assert_eq!(failed_attempts(&fixture, "ana@example.com").await, expected);
-    let locked = sign_in(&fixture, ("ana@example.com", PASSWORD)).await;
-    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS, "{locked:?}");
-    assert_eq!(locked.code(), Some("RATE_LIMITED"));
-    assert!(security_events(&fixture).await.is_empty());
-    fixture.finish().await;
-}
-
-#[tokio::test]
-async fn a_wrong_current_password_from_a_rate_limited_address_is_refused_as_a_sign_in_from_it() {
-    let fixture = Fixture::new().await;
-    let ana = fixture.user("ana@example.com", &[]).await;
-    rate_limit_the_client(&fixture).await;
-    let body = json!({ "password": NEW_PASSWORD, "current_password": "not the password at all" });
-    let path = "/api/v1/users/ana@example.com/password";
-
-    let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), "limited")).await;
-
-    let at_sign_in = sign_in(&fixture, ("ana@example.com", "not the password at all")).await;
-    assert_eq!(at_sign_in.status, StatusCode::TOO_MANY_REQUESTS, "{at_sign_in:?}");
-    assert_eq!(refused.status, at_sign_in.status, "{refused:?}");
-    assert_eq!(refused.body["error"]["code"], at_sign_in.body["error"]["code"]);
-    // Recorded as refused, as the sign-in is, and not as a failure.
-    assert_eq!(outcomes(&fixture, "ana@example.com").await, ["refused", "refused"]);
-    assert!(security_events(&fixture).await.is_empty());
-    fixture.finish().await;
-}
-
-#[tokio::test]
-async fn a_replayed_password_change_answers_again_and_records_no_failure() {
-    let fixture = Fixture::new().await;
-    let ana = fixture.user("ana@example.com", &[]).await;
-    let body = json!({ "password": NEW_PASSWORD, "current_password": PASSWORD });
-    let path = "/api/v1/users/ana@example.com/password";
-    let changed = fixture.write(&ana, (Method::PUT, path), (Some(&body), "change")).await;
-    assert_eq!(changed.status, StatusCode::NO_CONTENT, "{changed:?}");
-
-    // Its current password is the old one now, which a check would refuse (Ana's API key, which
-    // the requests send, outlives the change).
-    let replayed = fixture.write(&ana, (Method::PUT, path), (Some(&body), "change")).await;
-
-    assert_eq!(replayed.status, StatusCode::NO_CONTENT, "{replayed:?}");
-    assert_eq!(replayed.header(REPLAYED_HEADER), Some("true"), "{replayed:?}");
-    assert!(failed_attempts(&fixture, "ana@example.com").await.is_empty());
-    let new = sign_in(&fixture, ("ana@example.com", NEW_PASSWORD)).await;
-    assert_eq!(new.status, StatusCode::OK, "{new:?}");
     fixture.finish().await;
 }
 

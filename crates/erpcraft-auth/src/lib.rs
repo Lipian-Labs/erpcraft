@@ -36,4 +36,6 @@ pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{ApiKeyId, Principal, TenantId, UserId};
 pub use service::AuthService;
 pub use session::SessionTokens;
-pub use sign_in::{CurrentPassword, SignIn, VerifiedPassword};
+pub use sign_in::{
+    CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword,
+};

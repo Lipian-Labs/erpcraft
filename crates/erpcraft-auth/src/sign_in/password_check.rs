@@ -13,9 +13,16 @@
 //! 3. the user's stored hash and argon2's verdict on the password (on tokio's blocking threads;
 //!    against the dummy hash when the user has none, so the answer takes as long; nothing when
 //!    it is longer than sign-in will hash);
-//! 4. a wrong password recorded as a `failed` attempt with that time, as a wrong password at the
-//!    sign-in form is, so guessing here counts towards the same lockout and address limit;
-//! 5. the commit, before the answer.
+//! 4. a right password: the commit, and a [`VerifiedPassword`];
+//! 5. a wrong password: a [`PendingRefusal`] (`pending.rs`), the transaction and its lock still
+//!    open, which the caller must decide on: record it as a `failed` attempt with that time (as
+//!    a wrong password at the sign-in form is, so guessing here counts towards the same lockout
+//!    and address limit) and commit, or withdraw it (roll back, nothing recorded) when it has a
+//!    reason the refusal was no guess, such as a duplicate of a change that committed meanwhile.
+//!    Dropped undecided, it rolls back and records nothing.
+//!
+//! A refusal by the limits is recorded and committed inside the check, before it returns, as at
+//! sign-in.
 //!
 //! A right password records nothing, so a password change never clears the account's failures
 //! (only a successful sign-in does), and returns a [`VerifiedPassword`]: the hash the password
@@ -34,6 +41,7 @@ use crate::ids::{Principal, TenantId, UserId};
 use crate::password::{Password, StoredHash, verify_password};
 use crate::service::{AuthService, run_blocking};
 use crate::sign_in::attempts::{Attempt, Outcome, limit_refusal, lock, record};
+use crate::sign_in::pending::PendingRefusal;
 use crate::sign_in::recheck::recheck;
 
 /// The email of user `$2` of tenant `$1`: the account's sign-in name, stored normalised.
@@ -62,6 +70,16 @@ pub struct VerifiedPassword {
     hash: StoredHash,
 }
 
+/// What a current password's check found.
+#[derive(Debug)]
+#[must_use = "a wrong password's refusal must be recorded or withdrawn"]
+pub enum PasswordCheck {
+    /// The password is right: nothing was recorded, and the check's transaction has ended.
+    Verified(VerifiedPassword),
+    /// The password is wrong (or the user has none): the caller must record or withdraw it.
+    Wrong(PendingRefusal),
+}
+
 impl VerifiedPassword {
     /// The user whose password was verified.
     pub fn principal(&self) -> Principal {
@@ -70,19 +88,19 @@ impl VerifiedPassword {
 }
 
 impl AuthService {
-    /// Checks `check`'s password against the user's stored one in a transaction of its own,
-    /// committed before it returns, as a sign-in checks one (see the module documentation).
+    /// Checks `check`'s password against the user's stored one in a transaction of its own, as
+    /// a sign-in checks one (see the module documentation): a right one ends the transaction
+    /// and gives a proof; a wrong one (`WrongPassword`, or `NoPassword` for a user with no
+    /// password) gives a [`PendingRefusal`] the caller must record or withdraw.
     ///
     /// # Errors
-    /// [`AuthError::InvalidCredentials`] (`WrongPassword`, or `NoPassword` for a user with no
-    /// password), recorded as a failed attempt; [`AuthError::RateLimited`] or
-    /// [`AuthError::AccountLocked`] when over a limit, recorded as refused;
-    /// [`AuthError::NotFound`] if the tenant has no such user; [`AuthError::Database`],
-    /// [`AuthError::Hashing`], [`AuthError::Task`].
+    /// [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a limit, recorded
+    /// as refused and committed; [`AuthError::NotFound`] if the tenant has no such user;
+    /// [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Task`].
     pub async fn check_current_password(
         &self,
         check: CurrentPassword,
-    ) -> Result<VerifiedPassword, AuthError> {
+    ) -> Result<PasswordCheck, AuthError> {
         let CurrentPassword { principal, password, client_address } = check;
         let (tenant, user) = (principal.tenant_id, principal.user_id);
         let mut tx = self.pool().begin().await?;
@@ -104,13 +122,9 @@ impl AuthService {
         match self.verify_stored(&mut tx, (tenant, user), password).await? {
             Ok(hash) => {
                 tx.commit().await?;
-                Ok(VerifiedPassword { principal, hash })
+                Ok(PasswordCheck::Verified(VerifiedPassword { principal, hash }))
             }
-            Err(refusal) => {
-                record(&mut tx, &attempt, Outcome::Failed).await?;
-                tx.commit().await?;
-                Err(AuthError::InvalidCredentials(refusal))
-            }
+            Err(refusal) => Ok(PasswordCheck::Wrong(PendingRefusal::new(tx, &attempt, refusal))),
         }
     }
 

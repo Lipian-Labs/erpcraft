@@ -46,10 +46,10 @@ const FIND: &str = "SELECT request_hash, response_status, response_body, respons
        FROM api_idempotency_keys \
       WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
 
-/// Whether a key has a live row with a stored response: what a claim would replay (or refuse
-/// as reused).
+/// Whether a key has a live row with a stored response to the same request: what a claim would
+/// replay.
 const ANSWERED: &str = "SELECT EXISTS (SELECT FROM api_idempotency_keys \
-      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3 \
+      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3 AND request_hash = $4 \
         AND expires_at > now() AND response_status IS NOT NULL)";
 
 /// Puts the response on the claimed row, only while it has none; true when it did.
@@ -145,21 +145,21 @@ pub(crate) async fn claim(
     Ok(Claimed::Replay(stored_reply(status, body, location)?))
 }
 
-/// Whether `principal`'s `key` has a live row with a stored response, read on a pooled
-/// connection outside any write: a read-only look that changes nothing and decides nothing for
-/// the write, whose [`claim`] stays the authority. A route uses it to skip work a replay needs
-/// not do (the current password's check, `crate::users`), knowing the claim will replay.
+/// Whether `request`'s key has a live row with a stored response to the same request (the same
+/// request hash), read on a pooled connection outside any write: a read-only look that changes
+/// nothing and decides nothing for the write, whose [`claim`] stays the authority. A route uses
+/// it to skip work a replay needs not do (the current password's check, `crate::users`), knowing
+/// the claim will replay. A key that answered a different request is not answered for this one:
+/// the claim refuses it as reused.
 ///
 /// # Errors
 /// [`ServerError::Database`].
-pub(crate) async fn is_answered(
-    pool: &PgPool,
-    (principal, key): (Principal, &IdempotencyKey),
-) -> Result<bool, ServerError> {
+pub(crate) async fn is_answered(pool: &PgPool, request: &Claim<'_>) -> Result<bool, ServerError> {
     sqlx::query_scalar(ANSWERED)
-        .bind(principal.tenant_id.0)
-        .bind(principal.user_id.0)
-        .bind(key.as_str())
+        .bind(request.principal.tenant_id.0)
+        .bind(request.principal.user_id.0)
+        .bind(request.key.as_str())
+        .bind(request.hash)
         .fetch_one(pool)
         .await
         .map_err(ServerError::Database)
