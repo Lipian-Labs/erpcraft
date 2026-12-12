@@ -30,7 +30,5 @@ mod load;
 
 pub use error::PermissionError;
 pub use filter::ListFilter;
-pub use guard::{
-    Policy, Request, Subject, authorize, link_restrictions, list_filter, load_policy,
-};
+pub use guard::{Policy, Request, Subject, authorize, link_restrictions, list_filter, load_policy};
 pub use load::RecordKey;
