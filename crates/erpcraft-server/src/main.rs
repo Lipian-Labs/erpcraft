@@ -7,12 +7,16 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::Duration;
 
 use erpcraft_server::{AppState, Settings, StartError, app, connect_lazy};
 use sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+
+/// How long the binary waits, after serving stopped, for change-feed connections to close.
+const FEED_CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 /// Why the server could not start, or stopped serving.
 #[derive(Debug, Error)]
@@ -40,7 +44,7 @@ enum ServeError {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let settings = match Settings::from_env() {
+    let settings = match Settings::from_env().and_then(with_feed_env) {
         Ok(settings) => settings,
         Err(error) => {
             start_logging("info");
@@ -57,6 +61,12 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `settings` with the change feed's `ERPCRAFT_FEED_*` variables read from the environment.
+fn with_feed_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
+    settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
+    Ok(settings)
 }
 
 /// Logs to standard output through `tracing`, filtered by `filter` (or `info` if it can't be
@@ -79,10 +89,20 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
         .await
         .map_err(|source| ServeError::Listen { address, source })?;
     tracing::info!(listen = %address, "serving");
-    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
+    let feed = state.clone();
+    let shutdown = async move {
+        shutdown_signal().await;
+        feed.stop_change_feed();
+    };
+    let served = axum::serve(listener, app(state.clone()).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown)
         .await
-        .map_err(ServeError::Serve)
+        .map_err(ServeError::Serve);
+    state.stop_change_feed();
+    if tokio::time::timeout(FEED_CLOSE_WAIT, state.change_feed_closed()).await.is_err() {
+        tracing::warn!("change-feed connections were still open when the server stopped");
+    }
+    served
 }
 
 /// The connection options in `url`; its parse error is dropped, never logged (it could repeat

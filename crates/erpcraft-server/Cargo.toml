@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-server"
-description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness."
+description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, and the change feed (WebSocket)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,8 +15,9 @@ publish.workspace = true
 postgres-tests = []
 
 [dependencies]
-# The HTTP server and router: routes, extractors, middleware, graceful shutdown.
-axum = "0.8.4"
+# The HTTP server and router: routes, extractors, middleware, graceful shutdown; `ws` for the
+# change feed's WebSocket.
+axum = { version = "0.8.4", features = ["ws"] }
 # The wire shapes shared with erpcraft-client: the envelope, error codes, sign-in bodies.
 erpcraft-api = { path = "../erpcraft-api" }
 # Sign-in, sessions, access tokens and API keys, and the principal a request speaks for.
@@ -27,8 +28,12 @@ erpcraft-core = { path = "../erpcraft-core" }
 erpcraft-db = { path = "../erpcraft-db" }
 # The route descriptions mounted here.
 erpcraft-meta = { path = "../erpcraft-meta" }
+# The change feed checks each event with the same permission calls the record store makes.
+erpcraft-permissions = { path = "../erpcraft-permissions" }
 # Create, read, change, list and delete for any record type, on the connection the server owns.
 erpcraft-records = { path = "../erpcraft-records" }
+# Splits a change-feed WebSocket into its reading and writing halves.
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 # The operating system's random source, for request ids and retry jitter.
 getrandom = "0.4.4"
 # Request ids are written as lower-case hexadecimal.
@@ -52,8 +57,16 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "tls-native-tls",
 ] }
 thiserror = "2"
-# The runtime, timeouts, the retry backoff, the listener and the shutdown signals.
-tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+# The runtime, timeouts, the retry backoff, the listener and the shutdown signals; channels
+# between the change feed's reader and its connections.
+tokio = { version = "1.54.1", features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 # A panic in a handler becomes a 500 envelope instead of a dropped connection.
 tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic"] }
 # Logging: causes of failures with the request id, never printed by hand.
@@ -70,6 +83,8 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 tower = { version = "0.5.3", features = ["util"] }
 # The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+# A WebSocket client for the change feed's tests, over a real socket.
+tokio-tungstenite = "0.30.0"
 
 [[test]]
 name = "records_api"
@@ -85,6 +100,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "edge_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "changes_api"
 required-features = ["postgres-tests"]
 
 [lints]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`AppState`]: what every handler shares. Nothing in it changes after start: the pool, the
-//! sign-in service, the record store, the route table and the configuration. Everything a
-//! request changes lives in Postgres.
+//! sign-in service, the record store, the route table, the configuration and the change feed
+//! (whose reader it starts). Everything a request changes lives in Postgres.
 
 use std::sync::Arc;
 
@@ -11,7 +11,9 @@ use erpcraft_meta::MetaError;
 use erpcraft_records::Records;
 use sqlx::postgres::PgPool;
 use thiserror::Error;
+use tokio::runtime::TryCurrentError;
 
+use crate::changes::ChangeFeed;
 use crate::config::Config;
 use crate::records::RouteTable;
 
@@ -28,6 +30,9 @@ pub enum StartError {
     /// its path or status is not one Axum can serve. The text names the route.
     #[error("the route {0} can't be mounted")]
     BadRoute(String),
+    /// The state was built outside a Tokio runtime, so the change feed's reader can't start.
+    #[error("the change feed needs a Tokio runtime to start in")]
+    NoRuntime(#[source] TryCurrentError),
 }
 
 /// What every handler shares; cheap to clone.
@@ -43,23 +48,29 @@ struct Inner {
     records: Records,
     routes: RouteTable,
     config: Config,
+    feed: ChangeFeed,
 }
 
 impl AppState {
     /// The state for `pool`, with the system clock, the platform schema and `config`.
     ///
+    /// Starts the change feed's reader on the current Tokio runtime.
+    ///
     /// # Errors
-    /// [`StartError`] if the sign-in service can't start or the schema's routes are refused.
+    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, or
+    /// there is no Tokio runtime.
     pub fn new(pool: PgPool, config: Config) -> Result<Self, StartError> {
         Self::with_clock(pool, Arc::new(SystemClock), config)
     }
 
     /// The state for `pool` reading the time from `clock` (a test's fake one), the platform
     /// schema and `config`. The sign-in service gets the same clock, and the server measures a
-    /// sign-in lock's `Retry-After` against it, so the two never disagree.
+    /// sign-in lock's `Retry-After` against it, so the two never disagree. Starts the change
+    /// feed's reader on the current Tokio runtime.
     ///
     /// # Errors
-    /// [`StartError`] if the sign-in service can't start or the schema's routes are refused.
+    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, or
+    /// there is no Tokio runtime.
     pub fn with_clock(
         pool: PgPool,
         clock: Arc<dyn Clock>,
@@ -68,8 +79,27 @@ impl AppState {
         let auth = AuthService::new(pool.clone(), Arc::clone(&clock)).map_err(StartError::Auth)?;
         let schema = Arc::new(erpcraft_core::platform_schema().map_err(StartError::Schema)?);
         let routes = RouteTable::build(&schema)?;
+        let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
         let records = Records::new(schema);
-        Ok(Self { inner: Arc::new(Inner { pool, auth, clock, records, routes, config }) })
+        let inner = Inner { pool, auth, clock, records, routes, config, feed };
+        Ok(Self { inner: Arc::new(inner) })
+    }
+
+    /// Begins the change feed's shutdown: its reader stops, every connection is sent a close
+    /// frame ("going away"), and new connections are refused. Call it when the server starts
+    /// shutting down; `axum::serve`'s graceful shutdown does not reach upgraded connections.
+    pub fn stop_change_feed(&self) {
+        self.inner.feed.stop();
+    }
+
+    /// Resolves once [`AppState::stop_change_feed`] was called and every change-feed connection
+    /// has closed; the binary waits on it, with a time limit, before it exits.
+    pub async fn change_feed_closed(&self) {
+        self.inner.feed.closed().await;
+    }
+
+    pub(crate) fn feed(&self) -> &ChangeFeed {
+        &self.inner.feed
     }
 
     /// The current time, from the clock the sign-in service reads too.

@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, header};
 use erpcraft_auth::token::TokenKind;
 use erpcraft_auth::{AuthError, Principal};
 
-use super::tenant::tenant_from_headers;
+use super::tenant::{find_tenant, tenant_name};
 use crate::app::AppState;
 use crate::respond::ServerError;
 
@@ -34,11 +34,35 @@ pub(crate) async fn authenticate(
     headers: &HeaderMap,
 ) -> Result<Principal, ServerError> {
     let token = bearer_token(headers).ok_or(ServerError::Unauthenticated)?;
+    let tenant = tenant_name(headers).ok_or(ServerError::Unauthenticated)?;
+    authenticate_token(state, Credentials { tenant, token }).await
+}
+
+/// A tenant's name and a token, as a request's headers or the change feed's first message
+/// carry them.
+#[derive(Clone, Copy)]
+pub(crate) struct Credentials<'a> {
+    /// The tenant's name.
+    pub(crate) tenant: &'a str,
+    /// The access token or API key. Secret: never logged.
+    pub(crate) token: &'a str,
+}
+
+/// The principal `credentials` authenticate: the one check behind every bearer request and
+/// every change-feed connection.
+///
+/// # Errors
+/// [`ServerError::Unauthenticated`] or [`ServerError::Auth`] for refused credentials, or a
+/// database error.
+pub(crate) async fn authenticate_token(
+    state: &AppState,
+    Credentials { tenant, token }: Credentials<'_>,
+) -> Result<Principal, ServerError> {
     let kind = TokenKind::of(token);
     if !matches!(kind, Some(TokenKind::Access | TokenKind::ApiKey)) {
         return Err(ServerError::Unauthenticated);
     }
-    let tenant = tenant_from_headers(state.pool(), headers).await?;
+    let tenant = find_tenant(state.pool(), tenant).await?.ok_or(ServerError::Unauthenticated)?;
     let verified = match kind {
         Some(TokenKind::ApiKey) => state.auth().authenticate_api_key(tenant, token).await,
         _ => state.auth().authenticate(tenant, token).await,

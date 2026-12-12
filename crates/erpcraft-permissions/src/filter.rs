@@ -58,6 +58,7 @@ pub(crate) struct FilterScope<'a> {
 pub struct ListFilter {
     sql: String,
     binds: Vec<FilterBind>,
+    whole_tenant: bool,
 }
 
 impl ListFilter {
@@ -71,6 +72,7 @@ impl ListFilter {
         scope: FilterScope<'_>,
         first_param: usize,
     ) -> Result<Self, PermissionError> {
+        let whole_tenant = matches!(filter, RowFilter::Rows(conditions) if conditions.is_empty());
         let mut pieces = vec![Piece::Tenant(scope.tenant.0)];
         match filter {
             RowFilter::Nothing => pieces.push(Piece::Nothing),
@@ -88,7 +90,15 @@ impl ListFilter {
             parts.push(part);
             binds.extend(bind);
         }
-        Ok(Self { sql: format!("({})", parts.join(" AND ")), binds })
+        Ok(Self { sql: format!("({})", parts.join(" AND ")), binds, whole_tenant })
+    }
+
+    /// `true` when the condition limits the list to the tenant and nothing more: the user may
+    /// read every record of the record type, with no user permission or owner rule narrowing
+    /// it. The change feed sends a deleted record's event only then, since a record that is
+    /// gone can't be checked against the user's permissions.
+    pub fn is_whole_tenant(&self) -> bool {
+        self.whole_tenant
     }
 
     /// The condition, to put after `WHERE` (or `AND`) in the query.
@@ -181,6 +191,7 @@ mod tests {
         let filter = write(&RowFilter::Rows(vec![]), 1).unwrap();
         assert_eq!(filter.sql(), "(\"tenant_id\" = $1)");
         assert_eq!(filter.binds, [FilterBind::Id(7)]);
+        assert!(filter.is_whole_tenant());
     }
 
     #[test]
@@ -188,6 +199,13 @@ mod tests {
         let filter = write(&RowFilter::Nothing, 1).unwrap();
         assert_eq!(filter.sql(), "(\"tenant_id\" = $1 AND FALSE)");
         assert_eq!(filter.param_count(), 1);
+        assert!(!filter.is_whole_tenant());
+    }
+
+    #[test]
+    fn a_restricted_list_is_not_the_whole_tenant() {
+        let filter = RowFilter::Rows(vec![RowCondition::IdIn(vec![1])]);
+        assert!(!write(&filter, 1).unwrap().is_whole_tenant());
     }
 
     #[test]
