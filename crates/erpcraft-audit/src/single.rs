@@ -69,11 +69,8 @@ async fn single_facts(
     let mut columns = vec!["\"tenant_id\"".to_owned()];
     columns.extend(links.iter().map(|link| link.column.quoted()));
     // Identifiers from the checked schema and fixed text only; the tenant is a bind.
-    let sql = format!(
-        "SELECT {} FROM {} WHERE \"tenant_id\" = $1",
-        columns.join(", "),
-        table.quoted()
-    );
+    let sql =
+        format!("SELECT {} FROM {} WHERE \"tenant_id\" = $1", columns.join(", "), table.quoted());
     let row = sqlx::query(AssertSqlSafe(sql)).bind(tenant.0).fetch_optional(&mut *conn).await?;
     let Some(row) = row else {
         return Err(AuditLogError::Permission(PermissionError::NotFound));
