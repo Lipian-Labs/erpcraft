@@ -90,8 +90,7 @@ fn attach(socket: &WebSocket, sender: &UnboundedSender<Signal>) -> Handlers {
         signal(&message, received);
     });
     let error = sender.clone();
-    let on_error =
-        Closure::<dyn FnMut(Event)>::new(move |_: Event| signal(&error, Signal::Failed));
+    let on_error = Closure::<dyn FnMut(Event)>::new(move |_: Event| signal(&error, Signal::Failed));
     let close = sender.clone();
     let on_close =
         Closure::<dyn FnMut(CloseEvent)>::new(move |_: CloseEvent| signal(&close, Signal::Closed));

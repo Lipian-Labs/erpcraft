@@ -66,7 +66,9 @@ impl Socket {
             };
             match message {
                 Message::Text(text) => return Poll::Ready(Some(Ok(text.as_str().to_owned()))),
-                Message::Binary(_) => return Poll::Ready(Some(Err(connection(FrameError::Binary)))),
+                Message::Binary(_) => {
+                    return Poll::Ready(Some(Err(connection(FrameError::Binary))));
+                }
                 Message::Close(_) => return Poll::Ready(None),
                 Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
             }

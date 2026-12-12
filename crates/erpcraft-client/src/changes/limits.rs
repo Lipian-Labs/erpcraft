@@ -37,7 +37,7 @@ pub(crate) fn frame_limit(max_body: usize) -> usize {
 /// # Errors
 /// [`ClientError::TooManySubscriptions`] when all are taken.
 pub(crate) fn take_place(live: &AtomicUsize) -> Result<(), ClientError> {
-    live.fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+    live.try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
         taken.checked_add(1).filter(|&taken| taken <= MAX_SUBSCRIPTIONS)
     })
     .map(|_| ())
@@ -47,7 +47,7 @@ pub(crate) fn take_place(live: &AtomicUsize) -> Result<(), ClientError> {
 /// Gives back a place taken by [`take_place`].
 pub(crate) fn give_back_place(live: &AtomicUsize) {
     // An `Err` means the count was already zero, which a place taken first never leaves.
-    let _ = live.fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| taken.checked_sub(1));
+    let _ = live.try_update(Ordering::AcqRel, Ordering::Acquire, |taken| taken.checked_sub(1));
 }
 
 #[cfg(test)]

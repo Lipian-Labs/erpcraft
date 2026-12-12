@@ -60,9 +60,6 @@ mod tests {
     #[test]
     fn the_client_base_url_is_the_one_switched() {
         let client = crate::Client::new("https://erp.example/base/").unwrap();
-        assert_eq!(
-            feed_url(client.base_url()).unwrap(),
-            "wss://erp.example/base/api/v1/changes"
-        );
+        assert_eq!(feed_url(client.base_url()).unwrap(), "wss://erp.example/base/api/v1/changes");
     }
 }
