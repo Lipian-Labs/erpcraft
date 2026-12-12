@@ -11,6 +11,13 @@
 //!   refresh installs its reply only if the generation is still the one it started from, so a
 //!   sign-in, sign-out or API key that came meanwhile wins. A waiting refresh uses another's
 //!   pair only when it rotated the same session (same lineage), never a new sign-in's.
+//! - **An automatic refresh is bound to what was refused.** The change feed refreshes after the
+//!   server refused its credentials, but a clone may sign in between that refusal and the
+//!   refresh taking its ticket (two locks of the store, which a multi-threaded executor can
+//!   interleave). [`Client::refresh_for`] takes the ticket only if the store's stamp is still
+//!   the refused credentials', so it never rotates or spends a successor's refresh token; the
+//!   public [`Client::refresh`] refreshes whatever session the store holds, as the application
+//!   asked.
 //! - **A lost refresh spends the token.** When a refresh may have reached the server but its
 //!   answer did not arrive whole, the server may have rotated the token, and presenting it
 //!   again would look like reuse; the session is marked before the next refresh's turn, and
@@ -26,7 +33,7 @@ use erpcraft_api::{RefreshRequest, SessionResponse, SignInRequest};
 use reqwest::Method;
 
 use crate::client::{Client, to_json};
-use crate::credentials::{AfterWait, Bearer, Credentials, RefreshTicket, Store};
+use crate::credentials::{AfterWait, Bearer, Credentials, RefreshTicket, Stamp, Store, Superseded};
 use crate::error::ClientError;
 use crate::path::auth_path;
 use crate::transport::certainly_unsent;
@@ -54,6 +61,15 @@ impl SessionState {
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         change(&mut store)
     }
+}
+
+/// How an automatic refresh ([`Client::refresh_for`]) ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoRefresh {
+    /// The refused credentials were refreshed, by this call or by another that had the turn.
+    Refreshed,
+    /// The store holds other credentials than those refused: use them. Nothing was sent.
+    Superseded,
 }
 
 /// What it takes to ask the server again to end a session that signing out could not reach.
@@ -104,8 +120,31 @@ impl Client {
     /// the token without its answer arriving; [`ClientError::Api`] with `UNAUTHENTICATED` when
     /// the refresh token was used or expired.
     pub async fn refresh(&self) -> Result<SessionResponse, ClientError> {
+        let ticket = self.session_state().with(|store| store.refresh_ticket());
+        self.refresh_with(ticket.ok_or(ClientError::NotSignedIn)?).await
+    }
+
+    /// An automatic refresh, after the server refused the credentials stamped `refused`: as
+    /// [`Client::refresh`], but only while the store still holds those. When anything replaced
+    /// or rotated them since (another clone's sign-in, sign-out, API key or refresh), nothing is
+    /// sent and the answer is [`AutoRefresh::Superseded`]: the caller uses the current
+    /// credentials. So a refresh asked for one session never rotates (nor, interrupted, spends)
+    /// a successor's tokens.
+    ///
+    /// # Errors
+    /// As [`Client::refresh`].
+    pub(crate) async fn refresh_for(&self, refused: Stamp) -> Result<AutoRefresh, ClientError> {
+        let taken = self.session_state().with(|store| store.refresh_ticket_for(refused));
+        match taken {
+            Err(Superseded) => Ok(AutoRefresh::Superseded),
+            Ok(None) => Err(ClientError::NotSignedIn),
+            Ok(Some(ticket)) => self.refresh_with(ticket).await.map(|_| AutoRefresh::Refreshed),
+        }
+    }
+
+    /// Refreshes the session `ticket` was taken from, one refresh at a time across clones.
+    async fn refresh_with(&self, ticket: RefreshTicket) -> Result<SessionResponse, ClientError> {
         let state = self.session_state();
-        let ticket = state.with(|store| store.refresh_ticket()).ok_or(ClientError::NotSignedIn)?;
         let _turn = state.refreshing.lock().await;
         match state.with(|store| store.after_wait(&ticket)) {
             AfterWait::Proceed => {}
@@ -328,3 +367,7 @@ mod tests {
         assert!(matches!(taken, Credentials::Session { .. }) && !client.is_signed_in());
     }
 }
+
+#[cfg(test)]
+#[path = "refresh_tests.rs"]
+mod refresh_tests;

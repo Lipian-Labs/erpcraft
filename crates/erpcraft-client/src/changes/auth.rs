@@ -7,8 +7,9 @@
 //!
 //! On `UNAUTHENTICATED` the feed sends the current credentials if they are newer than the ones
 //! it last sent (another clone refreshed); if they are the same session's same token it
-//! refreshes once, through [`crate::Client::refresh`] (one at a time across clones); an API key
-//! cannot be refreshed, nor can a session whose refresh did not satisfy the server.
+//! refreshes once, bound to the stamp of the credentials refused (one at a time across clones;
+//! nothing is sent if a clone replaced or rotated them meanwhile); an API key cannot be
+//! refreshed, nor can a session whose refresh did not satisfy the server.
 
 use crate::credentials::{Bearer, Credentials, Stamp, Store};
 
@@ -60,8 +61,8 @@ impl Origin {
 pub(crate) enum Plan {
     /// Send these credentials.
     Send(FeedAuth),
-    /// Refresh the session, then plan again.
-    Refresh,
+    /// Refresh the session these credentials (the ones refused) belong to, then plan again.
+    Refresh(Stamp),
     /// Nothing will satisfy the server: an API key, or a session already refreshed.
     Fail,
     /// The credentials are gone or are another session's: close the feed.
@@ -85,7 +86,7 @@ pub(crate) fn plan(
     if !current.is_session || refreshed {
         return Plan::Fail;
     }
-    Plan::Refresh
+    Plan::Refresh(current.stamp)
 }
 
 #[cfg(test)]
@@ -120,7 +121,8 @@ mod tests {
         let origin = Origin::current(&store).unwrap();
         let sent = Some(store.stamp());
         let current = || FeedAuth::current(&store);
-        assert!(matches!(plan(&origin, (sent, false), current()), Plan::Refresh));
+        let refresh = plan(&origin, (sent, false), current());
+        assert!(matches!(refresh, Plan::Refresh(stamp) if Some(stamp) == sent), "{refresh:?}");
         assert!(matches!(plan(&origin, (sent, true), current()), Plan::Fail));
     }
 

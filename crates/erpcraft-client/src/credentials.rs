@@ -9,7 +9,9 @@
 //! rotation keeps it, so a refresh that waited its turn can tell a rotation of its own session
 //! (whose pair it may use) from a different session (which it must not hand out as its own). A
 //! session whose refresh token may have been spent by a refresh whose answer was lost is marked,
-//! so no later refresh presents it again.
+//! so no later refresh presents it again. An automatic refresh (the change feed's, after the
+//! server refused its credentials) takes its ticket only while the store still holds the very
+//! credentials refused, compared by their stamp ([`Store::refresh_ticket_for`]).
 
 use std::fmt;
 
@@ -91,6 +93,11 @@ pub(crate) struct Stamp {
     pub(crate) lineage: u64,
 }
 
+/// The credentials an automatic refresh was asked for are no longer the store's: another
+/// refresh rotated them, or a sign-in, sign-out or API key replaced them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Superseded;
+
 /// What a waiting refresh does once its turn comes.
 #[derive(Debug)]
 pub(crate) enum AfterWait {
@@ -162,6 +169,21 @@ impl Store {
             }),
             Credentials::None | Credentials::ApiKey { .. } => None,
         }
+    }
+
+    /// What a refresh of the credentials stamped `refused` needs, taken only if the store still
+    /// holds those: `Err(Superseded)` when anything replaced or rotated them since (the caller
+    /// uses the current ones; nothing is sent), `Ok(None)` when they are no session. Checking the
+    /// stamp and taking the ticket under one lock is what keeps an automatic refresh from
+    /// presenting a successor's refresh token.
+    pub(crate) fn refresh_ticket_for(
+        &self,
+        refused: Stamp,
+    ) -> Result<Option<RefreshTicket>, Superseded> {
+        if self.stamp() != refused {
+            return Err(Superseded);
+        }
+        Ok(self.refresh_ticket())
     }
 
     /// What a refresh holding `ticket` does once its turn comes (refreshes run one at a time):
@@ -337,6 +359,51 @@ pub(crate) mod tests {
         assert!(!store.mark_spent(&stale));
         let current = store.refresh_ticket().unwrap();
         assert!(matches!(store.after_wait(&current), AfterWait::Proceed));
+    }
+
+    #[test]
+    fn a_refresh_for_the_refused_credentials_takes_their_ticket() {
+        let mut store = Store::default();
+        store.set(signed_in("1"));
+        let ticket = store.refresh_ticket_for(store.stamp());
+        assert_eq!(ticket, Ok(store.refresh_ticket()));
+        let key = Credentials::ApiKey { tenant: "acme".to_owned(), key: "k".to_owned() };
+        store.set(key);
+        assert_eq!(store.refresh_ticket_for(store.stamp()), Ok(None));
+    }
+
+    #[test]
+    fn a_refresh_for_superseded_credentials_gets_no_ticket() {
+        let rotated = |store: &mut Store| {
+            let ticket = store.refresh_ticket().unwrap();
+            assert!(store.install_refreshed(&ticket, session("2")));
+        };
+        let changes: [fn(&mut Store); 4] = [
+            |store| store.set(signed_in("successor")),
+            rotated,
+            |store| store.set(Credentials::None),
+            |store| store.set(Credentials::ApiKey { tenant: "acme".to_owned(), key: "k".into() }),
+        ];
+        for change in changes {
+            let mut store = Store::default();
+            store.set(signed_in("1"));
+            let refused = store.stamp();
+            change(&mut store);
+            assert_eq!(store.refresh_ticket_for(refused), Err(Superseded));
+        }
+    }
+
+    #[test]
+    fn an_unbound_refresh_after_a_new_sign_in_takes_the_successors_token() {
+        // Why an automatic refresh carries the stamp: without it, a refresh asked for the
+        // refused session's credentials would take whatever the store holds by then.
+        let mut store = Store::default();
+        store.set(signed_in("1"));
+        let refused = store.stamp();
+        store.set(signed_in("successor"));
+        let unbound = store.refresh_ticket().map(|ticket| ticket.refresh_token);
+        assert_eq!(unbound.as_deref(), Some("secret-refresh-successor"));
+        assert_eq!(store.refresh_ticket_for(refused), Err(Superseded));
     }
 
     #[test]

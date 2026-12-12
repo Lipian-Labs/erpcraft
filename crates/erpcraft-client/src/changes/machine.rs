@@ -73,8 +73,9 @@ pub(crate) enum Directive {
 pub(crate) enum AuthStep {
     /// Credentials were queued for the socket.
     Sent,
-    /// Refresh the session, tell [`Machine::refreshed`], and authenticate again.
-    Refresh,
+    /// Refresh the session of the credentials stamped so (the ones refused), tell
+    /// [`Machine::refreshed`] if it was refreshed, and authenticate again.
+    Refresh(Stamp),
     /// Stop the feed: call [`Machine::fail`] with this.
     Stop(Fatal),
 }
@@ -157,7 +158,7 @@ impl Machine {
                 out.send(ClientMessage::Auth { tenant: bearer.tenant, token: bearer.token });
                 AuthStep::Sent
             }
-            Plan::Refresh => AuthStep::Refresh,
+            Plan::Refresh(refused) => AuthStep::Refresh(refused),
             Plan::Changed => AuthStep::Stop(Fatal::CredentialsChanged),
             Plan::Fail => {
                 let error = self.refusal.take().unwrap_or_else(unauthenticated);
