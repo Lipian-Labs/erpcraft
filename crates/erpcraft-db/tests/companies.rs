@@ -19,6 +19,15 @@ use common::{
 /// An id no tenant or company of the seeded data has.
 const MISSING: i64 = 999;
 
+/// Postgres's `string_data_right_truncation`: a value longer than its `VARCHAR`.
+const STRING_TOO_LONG: &str = "22001";
+
+/// The migration before the one that bounds abbreviations to ten characters.
+const BEFORE_ABBR_BOUND: i64 = 20_261_219_090_000;
+
+/// What that migration says when two companies have a longer abbreviation.
+const TWO_TOO_LONG: &str = "2 companies have an abbreviation longer than 10 characters";
+
 /// Inserts a company `name` (abbreviation `abbr`) into `tenant`, paying in currency row `currency`
 /// and in country row `country`.
 async fn insert_company(
@@ -136,6 +145,74 @@ async fn untrimmed_abbreviation_is_refused() {
         .expect_err("refused");
         assert_eq!(sqlstate(&err).as_deref(), Some(CHECK_VIOLATION), "{abbr:?}: {err}");
     }
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn abbreviation_is_at_most_ten_characters() {
+    let db = TestDb::new().await;
+    let mut conn = db.pool.acquire().await.expect("connect");
+    let usd = usd_row(&db.pool, TENANT).await;
+    let us = country_row(&db.pool, TENANT, "US").await;
+    let err = insert_company(&mut conn, (TENANT, "Long Co", "ABCDEFGHIJK"), (usd, us))
+        .await
+        .expect_err("eleven characters are more than a numbering series takes");
+    assert_eq!(sqlstate(&err).as_deref(), Some(STRING_TOO_LONG), "{err}");
+    insert_company(&mut conn, (TENANT, "Ten Co", "ABCDEFGHIJ"), (usd, us))
+        .await
+        .expect("ten characters fit");
+    drop(conn);
+    db.drop_db().await;
+}
+
+/// A tenant made before abbreviations were bounded, with companies of abbreviations `$abbrs`
+/// (SQL: a `VALUES` list of `(name, abbr)`), as #58 stored them.
+macro_rules! companies_before_the_bound {
+    ($abbrs:literal) => {
+        concat!(
+            "INSERT INTO tenants (name) VALUES ('Earlier tenant'); ",
+            "INSERT INTO company (tenant_id, name, company_name, abbr, country, default_currency) ",
+            "SELECT c.tenant_id, v.name, v.name, v.abbr, k.id, c.id ",
+            "FROM currency AS c ",
+            "JOIN country AS k ON k.tenant_id = c.tenant_id AND k.code = 'DE' ",
+            "CROSS JOIN (VALUES ",
+            $abbrs,
+            ") AS v (name, abbr) ",
+            "WHERE c.code = 'EUR'"
+        )
+    };
+}
+
+#[tokio::test]
+async fn the_migration_keeps_abbreviations_that_fit() {
+    let rows = companies_before_the_bound!("('Ten Co', 'ABCDEFGHIJ'), ('Short Co', 'SC')");
+    let (db, rest) = TestDb::migrated_over(BEFORE_ABBR_BOUND, rows).await;
+    assert_eq!(rest, Ok(()));
+    let abbrs: Vec<String> = sqlx::query("SELECT abbr::text FROM company ORDER BY id")
+        .fetch_all(&db.pool)
+        .await
+        .expect("read the abbreviations")
+        .iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect();
+    assert_eq!(abbrs, ["ABCDEFGHIJ", "SC"]);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_longer_abbreviation_stops_the_migration_and_is_kept() {
+    let rows = companies_before_the_bound!(
+        "('Eleven', 'ABCDEFGHIJK'), ('Twenty', 'ABCDEFGHIJKLMNOPQRST'), ('Ten', 'ABCDEFGHIJ')"
+    );
+    let (db, rest) = TestDb::migrated_over(BEFORE_ABBR_BOUND, rows).await;
+    let error = rest.expect_err("two abbreviations are too long");
+    assert!(error.contains(TWO_TOO_LONG), "{error}");
+    let kept: i64 = sqlx::query("SELECT count(*) FROM company WHERE char_length(abbr) > 10")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count the long abbreviations")
+        .get(0);
+    assert_eq!(kept, 2, "nothing is cut");
     db.drop_db().await;
 }
 

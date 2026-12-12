@@ -265,13 +265,16 @@ async fn abbr_takes_the_abbreviation_of_the_company_linked_and_needs_one() {
 #[tokio::test]
 async fn a_value_after_the_number_a_name_cannot_take_is_refused_before_a_number_is_taken() {
     let (db, mut conn, records, principal) = setup().await;
-    // Eleven characters: a company may have it, a name takes at most ten from it.
-    sqlx::query("UPDATE company SET abbr = 'ABCDEFGHIJK' WHERE tenant_id = $1 AND name = $2")
-        .bind(TENANT)
-        .bind("Other Co")
-        .execute(&db.pool)
-        .await
-        .expect("lengthen the abbreviation");
+    // A tab: a company may have it (written past the API's body check), a name takes no control
+    // character. An abbreviation too long for a name can no longer be stored at all.
+    sqlx::query(
+        "UPDATE company SET abbr = 'A' || chr(9) || 'B' WHERE tenant_id = $1 AND name = $2",
+    )
+    .bind(TENANT)
+    .bind("Other Co")
+    .execute(&db.pool)
+    .await
+    .expect("put a control character in the abbreviation");
     let receipts = scope(principal, "receipt");
     let receipt = |company: &str| body(json!({"company": company}));
     let refused = records.create(&mut conn, receipts, receipt("Other Co")).await;

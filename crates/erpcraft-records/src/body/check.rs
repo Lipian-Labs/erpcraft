@@ -215,6 +215,21 @@ mod tests {
     }
 
     #[test]
+    fn a_company_abbreviation_takes_ten_characters_and_refuses_eleven() {
+        let schema = erpcraft_core::platform_schema().unwrap();
+        let shape = Shape::of(&schema, "company").unwrap();
+        let company = |abbr: &str| {
+            record(json!({
+                "company_name": "Acme", "abbr": abbr, "country": "US", "default_currency": "USD"
+            }))
+        };
+        // Ten characters, the most a numbering series takes from an abbreviation (#45).
+        assert!(check_body(&shape, &company("ABCDEFGHIJ")).is_ok());
+        let details = check_body(&shape, &company("ABCDEFGHIJK")).unwrap_err();
+        assert_eq!(details, [detail("abbr", "is longer than 10 characters")]);
+    }
+
+    #[test]
     fn a_single_record_has_no_id_or_name() {
         let schema = sample_schema();
         let shape = Shape::of(&schema, "settings").unwrap();
