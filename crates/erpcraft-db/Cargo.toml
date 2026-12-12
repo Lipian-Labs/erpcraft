@@ -95,5 +95,9 @@ required-features = ["postgres-tests"]
 name = "numbering_series"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "idempotency_keys"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true
