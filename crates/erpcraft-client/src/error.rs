@@ -4,6 +4,8 @@
 //! the transport, and the client's own refusals before anything is sent. A failed write carries
 //! the idempotency key it was sent with, so the same change can be sent again later.
 
+use std::sync::Arc;
+
 use erpcraft_api::{ApiError, ErrorCode};
 
 use crate::key::IdempotencyKey;
@@ -119,13 +121,49 @@ pub enum ClientError {
     /// The system gave no random bytes for an idempotency key.
     #[error("no random bytes for an idempotency key")]
     Random(#[source] getrandom::Error),
+    /// The change feed's server refused a subscription (`NOT_FOUND` for an unknown record type
+    /// or a record the user may not read, `BAD_REQUEST` for a refused subscription) or the
+    /// connection (`UNAUTHENTICATED` with an API key, or after a refresh did not help).
+    #[error("the change feed refused ({:?}): {}", error.code, error.message)]
+    FeedRefused {
+        /// The server's error.
+        error: ApiError,
+    },
+    /// The change feed stopped for good, for the reason in `source`; every subscription it held
+    /// ends with this error.
+    #[error("the change feed stopped")]
+    FeedClosed {
+        /// Why it stopped; shared by the errors of all its subscriptions.
+        #[source]
+        source: Arc<ClientError>,
+    },
+    /// The change feed's driver ([`crate::FeedDriver::run`]) has stopped or was dropped, so it
+    /// takes no new subscription.
+    #[error("the change feed is not running")]
+    FeedEnded,
+    /// A feed holds at most `limit` subscriptions ([`erpcraft_api::MAX_SUBSCRIPTIONS`]); drop
+    /// one before adding another.
+    #[error("a change feed holds at most {limit} subscriptions")]
+    TooManySubscriptions {
+        /// The most subscriptions one feed holds.
+        limit: usize,
+    },
+    /// The change feed's WebSocket failed: no connection, TLS, the upgrade refused, or a frame
+    /// that is binary, over the size limit or not a message of the feed. The feed reconnects by
+    /// itself; this reaches a subscription only inside [`ClientError::FeedClosed`].
+    #[error("the change feed's connection failed")]
+    FeedConnection {
+        /// What failed.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
 }
 
 impl ClientError {
     /// The server's error code, when the server answered with one.
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
-            Self::Api { error, .. } => Some(error.code),
+            Self::Api { error, .. } | Self::FeedRefused { error } => Some(error.code),
             _ => None,
         }
     }

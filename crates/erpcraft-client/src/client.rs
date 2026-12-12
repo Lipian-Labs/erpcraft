@@ -147,6 +147,16 @@ impl Client {
         &self.session
     }
 
+    /// The base URL, checked and without a trailing `/`.
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    /// The transport's settings: retry policy, timeout and body limit.
+    pub(crate) fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
     /// Sends a call to a sign-in route with its retries, without an idempotency key: the server
     /// takes none there (`erpcraft-server`'s `auth/routes.rs`: sign-in and refresh issue new
     /// tokens a replay would hand out spent, and signing out twice changes nothing). So nothing
