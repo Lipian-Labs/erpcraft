@@ -14,6 +14,11 @@
 //! rolls back, the key with it, and nothing was applied. A failed request's response is
 //! therefore not stored; its retry runs again, which is safe because the failure changed nothing.
 //! A key whose row has expired is claimed again as new.
+//!
+//! The claim and the save are erpcraft-db's functions `api_claim_idempotency_key` and
+//! `api_save_idempotency_response`, each one statement, run in the caller's transaction with the
+//! locking and serialization of the bare statements: the application role may read the table
+//! but not write it, so it can neither move a key's expiry nor overwrite a stored response.
 
 use std::time::Duration;
 
@@ -30,29 +35,18 @@ use crate::respond::{ServerError, empty_response, ok_response};
 /// The header a replayed response carries, set to `true`.
 pub const REPLAYED_HEADER: &str = "idempotency-replayed";
 
-/// Inserts the key, or takes it over when its row has expired. Returns a row only then.
-const CLAIM: &str = "INSERT INTO api_idempotency_keys \
-         (tenant_id, user_id, idempotency_key, request_hash, created_at, expires_at) \
-     VALUES ($1, $2, $3, $4, now(), now() + $5::bigint * interval '1 second') \
-     ON CONFLICT (tenant_id, user_id, idempotency_key) DO UPDATE \
-        SET request_hash = EXCLUDED.request_hash, \
-            created_at = EXCLUDED.created_at, \
-            expires_at = EXCLUDED.expires_at, \
-            response_status = NULL, \
-            response_body = NULL, \
-            response_location = NULL \
-      WHERE api_idempotency_keys.expires_at <= now() \
-     RETURNING 1";
+/// Inserts the key, or takes it over when its row has expired; true only then. The application
+/// role may not write the table itself: erpcraft-db's
+/// `20261219090000_api_idempotency_key_functions.sql` gives it this function and [`SAVE`].
+const CLAIM: &str = "SELECT api_claim_idempotency_key($1, $2, $3, $4, $5)";
 
 /// The live row of a key someone else claimed first.
 const FIND: &str = "SELECT request_hash, response_status, response_body, response_location \
        FROM api_idempotency_keys \
       WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
 
-/// Puts the response on the claimed row.
-const SAVE: &str = "UPDATE api_idempotency_keys \
-        SET response_status = $4, response_body = $5, response_location = $6 \
-      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
+/// Puts the response on the claimed row, only while it has none; true when it did.
+const SAVE: &str = "SELECT api_save_idempotency_response($1, $2, $3, $4, $5, $6)";
 
 /// A write's successful response, as answered and as stored for replay.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,16 +111,16 @@ pub(crate) async fn claim(
     lifetime: Duration,
 ) -> Result<Claimed, ServerError> {
     let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
-    let inserted: Option<i32> = sqlx::query_scalar(CLAIM)
+    let owned: bool = sqlx::query_scalar(CLAIM)
         .bind(claim.principal.tenant_id.0)
         .bind(claim.principal.user_id.0)
         .bind(claim.key.as_str())
         .bind(claim.hash)
         .bind(lifetime_secs)
-        .fetch_optional(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(ServerError::Database)?;
-    if inserted.is_some() {
+    if owned {
         return Ok(Claimed::Fresh);
     }
     let row: Option<StoredRow> = sqlx::query_as(FIND)
@@ -144,11 +138,14 @@ pub(crate) async fn claim(
     Ok(Claimed::Replay(stored_reply(status, body, location)?))
 }
 
-/// Stores `reply` on `claim`'s row, on the write's transaction.
+/// Stores `reply` on `claim`'s row, on the write's transaction. The row must be unanswered,
+/// which it is when this transaction claimed it: the claim holds the row's lock until the
+/// transaction ends, so no other transaction can answer it meanwhile.
 ///
 /// # Errors
-/// [`ServerError::Database`], [`ServerError::Internal`] for a status that does not fit, or
-/// [`ServerError::StoredJson`] if the reply can't be written.
+/// [`ServerError::Database`], [`ServerError::Internal`] for a status that does not fit or a row
+/// that is missing or already answered, or [`ServerError::StoredJson`] if the reply can't be
+/// written.
 pub(crate) async fn save(
     conn: &mut PgConnection,
     claim: &Claim<'_>,
@@ -159,17 +156,21 @@ pub(crate) async fn save(
     let body = reply.data.as_ref().map(serde_json::to_string).transpose().map_err(|source| {
         ServerError::StoredJson { what: "a response could not be written as JSON", source }
     })?;
-    sqlx::query(SAVE)
+    let saved: bool = sqlx::query_scalar(SAVE)
         .bind(claim.principal.tenant_id.0)
         .bind(claim.principal.user_id.0)
         .bind(claim.key.as_str())
         .bind(status)
         .bind(body)
         .bind(reply.location.as_deref())
-        .execute(conn)
+        .fetch_one(conn)
         .await
         .map_err(ServerError::Database)?;
-    Ok(())
+    if saved {
+        Ok(())
+    } else {
+        Err(ServerError::Internal("a claimed idempotency key has no unanswered row"))
+    }
 }
 
 /// A stored key's row: its request hash, and the response's status, body and location.

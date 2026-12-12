@@ -152,7 +152,7 @@ async fn attempt(
     plan: &Plan,
 ) -> Result<(Reply, bool), ServerError> {
     let claim = Claim { principal: context.principal, key: &plan.key, hash: plan.hash };
-    let lifetime = state.config().idempotency_lifetime;
+    let lifetime = state.config().effective_idempotency_lifetime();
     let mut tx = begin_serializable(state.pool()).await.map_err(ServerError::Database)?;
     match idempotency::claim(&mut tx, &claim, lifetime).await? {
         Claimed::Fresh => {}
