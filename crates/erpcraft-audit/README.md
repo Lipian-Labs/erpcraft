@@ -6,6 +6,7 @@ ERPCraft's audit log over Postgres (#62): who changed which record, when, and wh
 
 - **`record(conn, schema, &Entry)`** writes one row on the caller's connection. Called inside the transaction that makes the change, the row commits or rolls back with it, so a change is never kept without its row nor a row without its change. The `Entry` names the tenant, the actor (`Actor::User` or `Actor::System` with a lower snake case word from the code), the record type and id, and the `Event`: the operation with the record as it was and as it is. The diff, the record name the row may keep and the JSON are made here, never by the caller. A change that changes nothing writes no row and returns `None`; every other operation writes one.
 - **`history(conn, schema, &HistoryRequest)`** reads a record's rows, newest first, a page at a time (`Page { before, limit }`: 20 rows by default, at most 100, the next page starting before the last row's id). It first asks `erpcraft_permissions::authorize` whether the principal may read the record, the same check that guards the record itself, and then reads only that tenant's rows of that record.
+- **`single_history(conn, schema, &HistoryRequest)`** reads the rows of a single record type's one record (Tenant Settings), whose rows carry the tenant's id as the record id: `request.record_id` must be the tenant's id. Its table has no `id` column for `history`'s check to load the record by, so read is decided on the record's link values, loaded by the tenant (`Subject::New`), the check `erpcraft-records` makes before reading the record.
 - **The table is insert-only**: a statement trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` for everyone (`23001`), and the application role is granted `SELECT` and `INSERT` only, without the id and the time, which the database sets (`now()`, in UTC).
 - **Sensitive fields** (marked `sensitive` in their record type's definition: secrets) never reach the table, not even their names, so a change to a secret alone writes no row. Today no record-type field is a secret: passwords, tokens and API keys live in erpcraft-auth's own tables, which are not record types and are not audited through this crate.
 
@@ -26,6 +27,7 @@ The plan's rule for personal data (`docs/plan.md`, "GDPR, CCPA": export, correct
 | `src/error.rs` | `AuditLogError` |
 | `src/write.rs` | `record`, `Entry`, `Actor`, `AuditId`: one row per operation, on the caller's transaction |
 | `src/read.rs` | `history`, `HistoryRequest`, `Page`, `HistoryEntry`, `StoredActor`: a record's rows, permission-checked and paged |
+| `src/single.rs` | `single_history`: a single record type's rows, keyed by the tenant, with read decided on the record's link values |
 
 ## Decisions
 

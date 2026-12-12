@@ -8,17 +8,22 @@
 //!   personal fields only as "changed"; a change that changes nothing writes no row.
 //! - [`history`] reads a record's rows, newest first and a page at a time, only when
 //!   `erpcraft_permissions::authorize` lets the principal read that record.
+//! - [`single_history`] does the same for a single record type's one record, keyed by its
+//!   tenant, deciding read on the record's link values as `erpcraft-records` does.
 //!
 //! The table, its insert-only trigger, the grants and the design for lawful erasure are in
 //! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
-//! `erpcraft-db`'s `tests/audit_log.rs`. Every value is a bind; the SQL is fixed text.
+//! `erpcraft-db`'s `tests/audit_log.rs`. Every value is a bind; the SQL is fixed text, or
+//! identifiers the checked schema hands out (`single_history`'s read of the record's links).
 
 mod error;
 mod read;
+mod single;
 mod write;
 
 pub use error::AuditLogError;
 pub use read::{
     DEFAULT_LIMIT, HistoryEntry, HistoryRequest, MAX_LIMIT, Page, StoredActor, history,
 };
+pub use single::single_history;
 pub use write::{Actor, AuditId, Entry, record};

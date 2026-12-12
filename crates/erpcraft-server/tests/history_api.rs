@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A record's history route against a real Postgres: the audit rows of a created and changed
-//! record, newest first, by name and by id; paging with a cursor; and a record the user may not
-//! read, answered exactly as a missing one. Built only with `--features postgres-tests`.
+//! record, newest first, by name and by id; paging with a cursor; a record the user may not read,
+//! answered exactly as a missing one; and the single Tenant Settings record's history, keyed by
+//! the tenant. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -11,9 +12,23 @@ mod common;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use common::{COMPANY, Fixture, OTHER_COMPANY, US, User};
+use common::{COMPANY, Fixture, OTHER_COMPANY, TENANT, US, User};
 
 const COMPANIES: &str = "/api/v1/companies";
+
+const SETTINGS: &str = "/api/v1/tenant-settings";
+const SETTINGS_HISTORY: &str = "/api/v1/tenant-settings/history";
+
+/// The writable fields of Tenant Settings.
+const SETTINGS_FIELDS: [&str; 7] = [
+    "country",
+    "locale",
+    "time_zone",
+    "default_currency",
+    "date_format",
+    "time_format",
+    "first_day_of_the_week",
+];
 
 fn company(name: &str, abbr: &str) -> Value {
     json!({ "company_name": name, "abbr": abbr, "country": US, "default_currency": "USD" })
@@ -172,5 +187,88 @@ async fn a_user_held_to_one_company_reads_only_its_history() {
     let other = format!("/api/v1/companies/by-id/{OTHER_COMPANY}/history");
     assert_history_reads_as_missing(&fixture, &user, &other).await;
     assert_history_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co/history").await;
+    fixture.finish().await;
+}
+
+/// Replaces the Tenant Settings with the values they have but `time_zone`, as `user`, under
+/// idempotency key `key`.
+async fn replace_time_zone(fixture: &Fixture, user: &User, (time_zone, key): (&str, &str)) {
+    let read = fixture.call(user, (Method::GET, SETTINGS), None).await;
+    assert_eq!(read.status, StatusCode::OK, "{read:?}");
+    let mut body = json!({});
+    for field in SETTINGS_FIELDS {
+        body[field] = read.body["data"][field].clone();
+    }
+    body["time_zone"] = json!(time_zone);
+    let replaced = fixture.write(user, (Method::PUT, SETTINGS), (Some(&body), key)).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{replaced:?}");
+}
+
+#[tokio::test]
+async fn the_tenant_settings_history_shows_a_replace() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    replace_time_zone(&fixture, &user, ("Europe/Madrid", "settings-1")).await;
+    let history = fixture.call(&user, (Method::GET, SETTINGS_HISTORY), None).await;
+    assert_eq!(history.status, StatusCode::OK, "{history:?}");
+    history.assert_request_id_matches();
+    assert_eq!(operations(&history), ["change"]);
+    let change = &entries(&history)[0];
+    let user_id = user.principal.user_id.0;
+    assert_eq!(change["actor"], json!({ "kind": "user", "user_id": user_id }));
+    let changed: Vec<&str> = change["changes"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(changed, ["time_zone"], "{change}");
+    assert_eq!(history.body["meta"]["has_more"], json!(false));
+    assert_eq!(history.body["meta"]["cursor"], Value::Null);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn the_tenant_settings_history_pages_by_cursor() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    replace_time_zone(&fixture, &user, ("Europe/Madrid", "settings-1")).await;
+    replace_time_zone(&fixture, &user, ("Europe/Berlin", "settings-2")).await;
+    let uri = format!("{SETTINGS_HISTORY}?limit=1");
+    let first = fixture.call(&user, (Method::GET, &uri), None).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    assert_eq!(first.body["meta"]["has_more"], json!(true));
+    let cursor = first.body["meta"]["cursor"].as_str().unwrap();
+    let uri = format!("{SETTINGS_HISTORY}?limit=1&cursor={cursor}");
+    let second = fixture.call(&user, (Method::GET, &uri), None).await;
+    assert_eq!(second.status, StatusCode::OK, "{second:?}");
+    assert_eq!(second.body["meta"]["has_more"], json!(false));
+    let (first_ids, second_ids) = (ids(&first), ids(&second));
+    let [newest] = first_ids.as_slice() else { panic!("one row: {first:?}") };
+    let [oldest] = second_ids.as_slice() else { panic!("one row: {second:?}") };
+    assert!(newest > oldest, "{first:?} {second:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_user_who_may_not_read_the_tenant_settings_is_told_their_history_is_missing() {
+    let fixture = Fixture::new().await;
+    let plain = fixture.user("plain@example.com", &[]).await;
+    // The All role's rule lets every user read the settings, and so their history.
+    let allowed = fixture.call(&plain, (Method::GET, SETTINGS_HISTORY), None).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{allowed:?}");
+    // Without that rule the user may not read the record, nor its history.
+    sqlx::query(
+        "DELETE FROM permission_rule AS p USING \"role\" AS r \
+          WHERE p.tenant_id = $1 AND p.record_type = 'tenant_settings' \
+            AND r.tenant_id = p.tenant_id AND r.id = p.\"role\" AND r.role_name = 'All'",
+    )
+    .bind(TENANT)
+    .execute(&fixture.db.pool)
+    .await
+    .expect("remove the All role's rule on Tenant Settings");
+    let read = fixture.call(&plain, (Method::GET, SETTINGS), None).await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND, "{read:?}");
+    assert_history_reads_as_missing(&fixture, &plain, SETTINGS_HISTORY).await;
     fixture.finish().await;
 }
