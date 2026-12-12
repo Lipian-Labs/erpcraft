@@ -26,10 +26,14 @@
 --   deleted in between, it would recreate it with a count of one. So no window a request may
 --   still be counting in is deleted, whatever the caller passes. The server raises its own
 --   setting to the same floor (`MIN_RATE_LIMIT_RETENTION`), and a unit test there checks this
---   file names it. At most 100 years
---   (3,155,760,000 seconds) are used, so the interval stays in Postgres' range.
+--   file names it. At most 100 years (3,155,760,000 seconds) are used, so the interval stays
+--   in Postgres' range.
 --
--- Each takes a batch size (at least 1 is used) and returns how many rows it deleted. A call is
+-- Each takes a batch size and returns how many rows it deleted. At least 1 and at most 10,000
+-- rows are deleted per call, whatever is asked: ten times erpcraft-server's default batch of
+-- 1,000, so a call as the application role can't take the whole backlog in one statement and
+-- hold its row locks for long. The server lowers a larger configured batch to the same
+-- `MAX_CLEANUP_BATCH_SIZE`, and a unit test there checks this file names it. A call is
 -- one statement: it picks at most a batch of rows by the clean-up index (`ORDER BY ... LIMIT`)
 -- and deletes them by primary key, so no call holds many row locks for long; the server calls
 -- again while batches come back full.
@@ -64,7 +68,7 @@ CREATE FUNCTION api_delete_expired_idempotency_keys(batch_size integer)
                       FROM api_idempotency_keys
                      WHERE expires_at <= now() - interval '10 minutes'
                      ORDER BY expires_at
-                     LIMIT greatest(batch_size, 1)) AS old
+                     LIMIT least(greatest(batch_size, 1), 10000)) AS old
              WHERE k.tenant_id = old.tenant_id
                AND k.user_id = old.user_id
                AND k.idempotency_key = old.idempotency_key
@@ -89,7 +93,7 @@ CREATE FUNCTION api_delete_old_rate_limit_windows(batch_size integer, retention_
                      WHERE window_start < now()
                            - least(greatest(retention_secs, 660), 3155760000) * interval '1 second'
                      ORDER BY window_start
-                     LIMIT greatest(batch_size, 1)) AS old
+                     LIMIT least(greatest(batch_size, 1), 10000)) AS old
              WHERE r.bucket = old.bucket
                AND r.window_start = old.window_start
             RETURNING 1

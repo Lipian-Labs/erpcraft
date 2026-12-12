@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! One run of the clean-up: expired idempotency keys, then old rate-limit windows, each deleted
-//! in batches of at most [`CleanupConfig::batch_size`] rows, one statement (its own
+//! in batches of at most [`CleanupConfig::effective_batch_size`] rows, one statement (its own
 //! transaction) per batch, until a batch comes back short or [`CleanupConfig::max_batches`]
 //! have run.
 //!
@@ -116,7 +116,7 @@ impl RunPlan {
             table: Some(Table::IdempotencyKeys),
             batches: 0,
             statements: 0,
-            batch_size: u64::from(config.batch_size.max(1)),
+            batch_size: u64::from(config.effective_batch_size()),
             max_batches: config.max_batches.max(1),
         }
     }
@@ -194,9 +194,10 @@ async fn delete_batch(
     Ok(u64::try_from(deleted).unwrap_or(0))
 }
 
-/// The batch size as the functions take it: at least 1, at most `i32::MAX`.
+/// The batch size as the functions take it: [`CleanupConfig::effective_batch_size`], which
+/// is never above `i32::MAX`.
 fn batch_limit(config: &CleanupConfig) -> i32 {
-    i32::try_from(config.batch_size.max(1)).unwrap_or(i32::MAX)
+    i32::try_from(config.effective_batch_size()).unwrap_or(i32::MAX)
 }
 
 /// The rate-limit retention in whole seconds, as the statement binds it: never less than a
@@ -265,11 +266,11 @@ mod tests {
     }
 
     #[test]
-    fn the_batch_size_is_bound_as_a_positive_integer() {
+    fn the_batch_size_is_bound_between_one_and_the_functions_cap() {
         let config = |batch_size| CleanupConfig { batch_size, ..CleanupConfig::default() };
         assert_eq!(batch_limit(&config(0)), 1);
         assert_eq!(batch_limit(&config(1000)), 1000);
-        assert_eq!(batch_limit(&config(u32::MAX)), i32::MAX);
+        assert_eq!(batch_limit(&config(u32::MAX)), 10_000);
     }
 
     #[test]

@@ -15,6 +15,11 @@ pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
 /// Rows one delete statement removes at most, so no statement holds many row locks for long.
 pub const DEFAULT_CLEANUP_BATCH_SIZE: u32 = 1000;
 
+/// The most rows one delete statement removes whatever is configured: erpcraft-db's clean-up
+/// functions cap the batch they are asked for at the same number, so a larger
+/// [`CleanupConfig::batch_size`] is lowered to it here rather than silently cut there.
+pub const MAX_CLEANUP_BATCH_SIZE: u32 = 10_000;
+
 /// Delete statements per table in one run at most; what is left waits for the next run, so a
 /// run that finds a large backlog ends instead of holding a connection.
 pub const DEFAULT_CLEANUP_MAX_BATCHES: u32 = 100;
@@ -47,7 +52,8 @@ const BATCH_SIZE: &str = "ERPCRAFT_CLEANUP_BATCH_SIZE";
 pub struct CleanupConfig {
     /// See [`DEFAULT_CLEANUP_INTERVAL`].
     pub interval: Duration,
-    /// See [`DEFAULT_CLEANUP_BATCH_SIZE`]; at least 1 is used.
+    /// See [`DEFAULT_CLEANUP_BATCH_SIZE`]; at least 1 and at most [`MAX_CLEANUP_BATCH_SIZE`]
+    /// are used ([`CleanupConfig::effective_batch_size`]).
     pub batch_size: u32,
     /// See [`DEFAULT_CLEANUP_MAX_BATCHES`]; at least 1 is used.
     pub max_batches: u32,
@@ -68,6 +74,13 @@ impl Default for CleanupConfig {
 }
 
 impl CleanupConfig {
+    /// The batch size the clean-up uses: [`CleanupConfig::batch_size`], raised to 1 or lowered
+    /// to [`MAX_CLEANUP_BATCH_SIZE`].
+    #[must_use]
+    pub fn effective_batch_size(&self) -> u32 {
+        self.batch_size.clamp(1, MAX_CLEANUP_BATCH_SIZE)
+    }
+
     /// The rate-limit retention the clean-up uses: [`CleanupConfig::rate_limit_retention`], or
     /// [`MIN_RATE_LIMIT_RETENTION`] if that is shorter, so no setting deletes a window still
     /// counting requests.
@@ -147,6 +160,26 @@ mod tests {
         let hour = Duration::from_secs(3600);
         assert_eq!(with(floor).effective_rate_limit_retention(), floor);
         assert_eq!(with(hour).effective_rate_limit_retention(), hour);
+    }
+
+    #[test]
+    fn a_batch_size_is_kept_between_one_and_the_maximum() {
+        let with = |batch_size| CleanupConfig { batch_size, ..CleanupConfig::default() };
+        assert_eq!(MAX_CLEANUP_BATCH_SIZE, 10_000);
+        assert_eq!(with(0).effective_batch_size(), 1);
+        assert_eq!(with(1000).effective_batch_size(), 1000);
+        assert_eq!(with(10_000).effective_batch_size(), 10_000);
+        assert_eq!(with(10_001).effective_batch_size(), 10_000);
+        assert_eq!(with(u32::MAX).effective_batch_size(), 10_000);
+    }
+
+    #[test]
+    fn the_database_functions_cap_a_batch_at_the_same_maximum() {
+        let migration = include_str!(
+            "../../../erpcraft-db/migrations/20261218090000_api_cleanup_functions.sql"
+        );
+        let cap = format!("LIMIT least(greatest(batch_size, 1), {MAX_CLEANUP_BATCH_SIZE})");
+        assert_eq!(migration.matches(&cap).count(), 2, "both functions cap at the maximum");
     }
 
     #[test]
