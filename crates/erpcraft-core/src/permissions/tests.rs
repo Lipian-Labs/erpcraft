@@ -235,7 +235,7 @@ fn link_restrictions_name_the_restricted_links_with_their_allowed_ids() {
         target: "company".to_owned(),
         allowed: vec![COMPANY_A, COMPANY_B],
     };
-    assert_eq!(restrictions, [expected.clone()]);
+    assert_eq!(restrictions, std::slice::from_ref(&expected));
     assert!(expected.allows(COMPANY_A) && !expected.allows(INVOICE_A));
     let elsewhere = only_company(COMPANY_A, Applicability::Only("invoice".to_owned()));
     assert!(link_restrictions(&elsewhere, &company).is_empty());
