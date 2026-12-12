@@ -223,6 +223,27 @@ async fn a_wrong_current_password_is_refused_as_at_sign_in_and_changes_nothing()
 }
 
 #[tokio::test]
+async fn an_account_locked_by_failed_sign_ins_cannot_change_its_own_password() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    // One more failure than the lockout allows: the account is locked.
+    for _ in 0..6 {
+        sign_in(&fixture, ("ana@example.com", "not the password at all")).await;
+    }
+    let locked = sign_in(&fixture, ("ana@example.com", PASSWORD)).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS, "{locked:?}");
+    let body = json!({ "password": NEW_PASSWORD, "current_password": PASSWORD });
+    let path = "/api/v1/users/ana@example.com/password";
+
+    let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), "locked")).await;
+
+    // Refused as the sign-in is, though the current password given is right.
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{refused:?}");
+    assert_eq!(refused.body["error"]["code"], locked.body["error"]["code"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn ones_own_password_needs_the_current_one_even_with_write_on_oneself() {
     let fixture = Fixture::new().await;
     let ana = fixture.user("ana@example.com", &[]).await;

@@ -85,9 +85,21 @@ pub(crate) async fn limit_refusal(
     let Some(email) = attempt.email else {
         return Ok(None);
     };
-    let for_account = account_failures(conn, (attempt, email), ACCOUNT_LOCKOUT).await?;
+    account_lock(conn, (attempt.tenant, email, attempt.now)).await
+}
+
+/// The lock on `email`'s account in `tenant` at `now`, if its failed sign-ins have locked it:
+/// what a sign-in is refused with, and anything else that checks the account's password.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn account_lock(
+    conn: &mut PgConnection,
+    (tenant, email, now): (TenantId, &str, Timestamp),
+) -> Result<Option<AuthError>, AuthError> {
+    let for_account = account_failures(conn, (tenant, email, now), ACCOUNT_LOCKOUT).await?;
     Ok(ACCOUNT_LOCKOUT
-        .check(for_account, attempt.now)
+        .check(for_account, now)
         .err()
         .map(|retry_at| AuthError::AccountLocked { retry_at }))
 }
@@ -140,7 +152,7 @@ async fn address_failures(
 /// Failures for `email` inside `limit`'s window and after its last successful sign-in.
 async fn account_failures(
     conn: &mut PgConnection,
-    (attempt, email): (&Attempt<'_>, &str),
+    (tenant, email, now): (TenantId, &str, Timestamp),
     limit: FailureLimit,
 ) -> Result<RecentFailures, AuthError> {
     let row: (i64, Option<i64>) = sqlx::query_as(
@@ -153,9 +165,9 @@ async fn account_failures(
                       WHERE s.tenant_id = $1 AND s.email = $2 AND s.outcome = 'succeeded'), \
                     '-infinity'::timestamptz)",
     )
-    .bind(attempt.tenant.0)
+    .bind(tenant.0)
     .bind(email)
-    .bind(window_start(limit, attempt.now).unix_micros())
+    .bind(window_start(limit, now).unix_micros())
     .fetch_one(conn)
     .await?;
     Ok(recent_failures(row))

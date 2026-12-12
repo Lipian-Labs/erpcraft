@@ -35,6 +35,7 @@ use crate::ids::{TenantId, UserId};
 use crate::password::{Password, StoredHash, hash_password, verify_password};
 use crate::service::{AuthService, is_foreign_key_violation, is_unique_violation, run_blocking};
 use crate::session::revoke_user_sessions;
+use crate::sign_in::account_lock;
 use crate::user::NewUser;
 
 /// A new password that met the policy, hashed and ready to store with
@@ -53,6 +54,9 @@ impl PreparedPassword {
 
 /// Locks user `$2` of tenant `$1`'s row against a sign-in's re-check (whose `UPDATE` takes the
 /// same mode); a row means the user exists.
+/// Locks a user's row as [`LOCK_USER`] does and reads their email.
+const LOCK_USER_EMAIL: &str =
+    "SELECT email FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
 const LOCK_USER: &str = "SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
 
 impl AuthService {
@@ -192,15 +196,19 @@ impl AuthService {
     /// `sign_in_attempts` (see the module documentation of erpcraft-server's password route).
     /// Shared (`Arc`) so a caller that runs its transaction again can verify again.
     ///
-    /// The user's row is locked (`FOR NO KEY UPDATE`, the mode `set_password_on` takes) from the
-    /// read of the hash until the transaction ends, so the proof stays current at any isolation
-    /// level: no other transaction can replace the password between this check and a
-    /// `set_password_on` that follows it in the same transaction.
+    /// The user's row is locked first (`FOR NO KEY UPDATE`, the mode `set_password_on` takes),
+    /// and the hash read in a later statement, so at read committed the hash is the one left by
+    /// any reset the lock waited for, and none can come between this check and a
+    /// `set_password_on` that follows it in the same transaction (at repeatable read or
+    /// serializable such a reset fails the transaction, which runs again). An account locked by
+    /// failed sign-ins is refused with [`AuthError::AccountLocked`] before the password is
+    /// looked at, as a sign-in is: a session's holder gets no way round the lock to test
+    /// passwords.
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword`, or `NoPassword` for a user with no
-    /// password), [`AuthError::NotFound`] if `tenant` has no such user, [`AuthError::Database`],
-    /// [`AuthError::Hashing`], [`AuthError::Task`].
+    /// password), [`AuthError::AccountLocked`], [`AuthError::NotFound`] if `tenant` has no such
+    /// user, [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Task`].
     pub async fn verify_current_password_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -208,15 +216,7 @@ impl AuthService {
         password: Arc<Password>,
     ) -> Result<(), AuthError> {
         let conn: &mut PgConnection = tx;
-        let stored: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT user_password_hash(tenant_id, id) FROM \"user\" \
-              WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE",
-        )
-        .bind(tenant.0)
-        .bind(user.0)
-        .fetch_optional(conn)
-        .await?;
-        let stored = stored.ok_or(AuthError::NotFound)?;
+        let stored = self.locked_hash(conn, (tenant, user)).await?;
         let has_password = stored.is_some();
         let hash = stored.map_or_else(|| self.dummy_hash().clone(), StoredHash::from_phc);
         let matches = if password.exceeds_sign_in_cap() {
@@ -229,6 +229,31 @@ impl AuthService {
             (true, false) => Err(AuthError::InvalidCredentials(CredentialRefusal::WrongPassword)),
             (true, true) => Ok(()),
         }
+    }
+
+    /// Locks `user`'s row, refuses if the account is locked by failed sign-ins, then reads the
+    /// stored password hash: three statements, so at read committed the hash is read after any
+    /// wait for the lock and is the one a reset that came first left.
+    async fn locked_hash(
+        &self,
+        conn: &mut PgConnection,
+        (tenant, user): (TenantId, UserId),
+    ) -> Result<Option<String>, AuthError> {
+        let email: Option<String> = sqlx::query_scalar(LOCK_USER_EMAIL)
+            .bind(tenant.0)
+            .bind(user.0)
+            .fetch_optional(&mut *conn)
+            .await?;
+        let email = email.ok_or(AuthError::NotFound)?;
+        if let Some(locked) = account_lock(conn, (tenant, &email, self.now())).await? {
+            return Err(locked);
+        }
+        let stored: Option<String> = sqlx::query_scalar("SELECT user_password_hash($1, $2)")
+            .bind(tenant.0)
+            .bind(user.0)
+            .fetch_one(conn)
+            .await?;
+        Ok(stored)
     }
 
     /// Disables `user`: they can no longer sign in, every session they have is revoked, and
