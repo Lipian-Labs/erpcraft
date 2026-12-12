@@ -73,9 +73,10 @@ impl Subscription {
             return Poll::Ready(Some(Ok(event)));
         }
         let read = self.slot.read(context);
-        // A driver that stopped has ended the slot too; nothing is left to resume.
+        // A driver that stopped between the read and the resume has ended the slot, perhaps
+        // with an error: read it again so that error is not lost behind an early end.
         if read.resume && !self.feed.commands.resume(self.key) {
-            return Poll::Ready(None);
+            return self.slot.read(context).poll;
         }
         read.poll
     }

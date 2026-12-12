@@ -223,15 +223,17 @@ impl FeedDriver {
         Ok(self.machine.on_message(message, &mut self.outbox))
     }
 
-    /// What the caller's handles asked: new subscriptions, then drops, then resumes.
+    /// What the caller's handles asked: drops, then new subscriptions, then resumes. Drops go
+    /// first so that a replacement for a dropped subscription never counts against the
+    /// server's limit together with the one it replaces.
     fn on_commands(&mut self, batch: Batch) {
-        for request in batch.subscribes {
-            self.outbox.outlets.insert(request.key, request.outlet);
-            self.machine.subscribe(request.key, (request.target, request.after), &mut self.outbox);
-        }
         for key in batch.dropped {
             self.machine.unsubscribe(key, &mut self.outbox);
             self.outbox.outlets.remove(&key);
+        }
+        for request in batch.subscribes {
+            self.outbox.outlets.insert(request.key, request.outlet);
+            self.machine.subscribe(request.key, (request.target, request.after), &mut self.outbox);
         }
         for key in batch.resumes {
             self.machine.resume(key, &mut self.outbox);
@@ -342,6 +344,36 @@ mod tests {
         assert!(matches!(*source, ClientError::NotSignedIn));
         let refused = feed.subscribe_record_type("companies");
         assert!(matches!(refused, Err(ClientError::FeedEnded)));
+    }
+
+    /// Applies what the feed's handles asked since the driver last looked.
+    fn apply(driver: &mut FeedDriver) {
+        let context = Context::from_waker(std::task::Waker::noop());
+        if let Poll::Ready(batch) = driver.shared.commands.poll_take(&context) {
+            driver.on_commands(batch);
+        }
+    }
+
+    #[test]
+    fn a_replacement_in_the_same_batch_is_sent_after_the_drop() {
+        let client = Client::new("https://erp.example").unwrap().with_api_key("acme", "k");
+        let (feed, mut driver) = client.changes().unwrap();
+        driver.machine.connected();
+        let current = driver.client.session_state().with(|store| FeedAuth::current(store));
+        let step = driver.machine.authenticate(current, &mut driver.outbox);
+        assert!(matches!(step, AuthStep::Sent));
+        driver.machine.on_message(erpcraft_api::ServerMessage::Ready, &mut driver.outbox);
+        let old = feed.subscribe_record_type("companies").unwrap();
+        apply(&mut driver);
+        driver.outbox.frames.clear();
+        drop(old);
+        let _replacement = feed.subscribe_record_type("companies").unwrap();
+        apply(&mut driver);
+        let frames = &driver.outbox.frames[..];
+        assert!(
+            matches!(frames, [ClientMessage::Unsubscribe { .. }, ClientMessage::Subscribe { .. }]),
+            "{frames:?}"
+        );
     }
 
     #[test]
