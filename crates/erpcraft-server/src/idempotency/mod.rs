@@ -8,4 +8,4 @@ mod store;
 
 pub(crate) use key::{IdempotencyKey, REQUEST_HASH_BYTES, request_hash};
 pub use store::REPLAYED_HEADER;
-pub(crate) use store::{Claim, Claimed, Reply, claim, save};
+pub(crate) use store::{Claim, Claimed, Reply, claim, is_answered, save};

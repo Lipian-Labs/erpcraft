@@ -2,7 +2,8 @@
 //! erpcraft-auth's sign-in service against the migrated database (#60): every refusal the issue
 //! names (wrong password, disabled user, expired and revoked tokens, another tenant's token,
 //! a reused refresh token, a locked account, an address over its limit, a revoked API key, wrong
-//! current passwords recorded as failures), and
+//! current passwords recorded as failures, a proof of the current password outlived by a
+//! reset), and
 //! the guarantees around them, among them the re-check a sign-in makes after argon2 (a session
 //! starts only while the hash verified is still stored and the user still enabled). Built only
 //! with `--features postgres-tests`.
@@ -30,8 +31,8 @@ use erpcraft_auth::password::Password;
 use erpcraft_auth::token::{ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME};
 use erpcraft_auth::user::{NewUser, PreparedPassword, UserType};
 use erpcraft_auth::{
-    ApiKeyId, AuthError, AuthService, CredentialRefusal, Principal, SessionTokens, SignIn,
-    TenantId, TokenRefusal, UserId,
+    ApiKeyId, AuthError, AuthService, CredentialRefusal, CurrentPassword, Principal,
+    SessionTokens, SignIn, TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
@@ -331,22 +332,59 @@ async fn repeated_failures_lock_the_account_for_the_window() {
     f.finish().await;
 }
 
+/// A check of `principal`'s current password, typed as `password`, from `ADDRESS`.
+fn current(principal: Principal, password: &str) -> CurrentPassword {
+    let password = Password::new(password.to_owned());
+    CurrentPassword { principal, password, client_address: ADDRESS }
+}
+
 #[tokio::test]
 async fn wrong_current_passwords_lock_the_account_and_a_password_change_clears_nothing() {
     let f = Fixture::new().await;
     let user = f.add_user(SEEDED_TENANT, EMAIL).await;
-    let attempt = (SEEDED_TENANT, user, ADDRESS);
+    let ana = Principal { tenant_id: SEEDED_TENANT, user_id: user };
     for _ in 1..ACCOUNT_MAX_FAILURES {
-        f.auth.record_failed_password_check(attempt).await.unwrap();
+        let wrong = f.auth.check_current_password(current(ana, WRONG_PASSWORD)).await;
+        let wrong_password = CredentialRefusal::WrongPassword;
+        assert!(matches!(wrong, Err(AuthError::InvalidCredentials(r)) if r == wrong_password));
     }
-    // A successful password change records no attempt, so the failures before it still count.
+    // A right one and a password change record nothing, so the failures before them still count.
+    let proof = f.auth.check_current_password(current(ana, PASSWORD)).await.unwrap();
+    assert_eq!(proof.principal(), ana);
     let new_password = "a much longer and newer passphrase";
     f.auth.set_password(SEEDED_TENANT, user, Password::new(new_password.to_owned())).await.unwrap();
-    f.auth.record_failed_password_check(attempt).await.unwrap();
+    let stale = f.auth.check_current_password(current(ana, PASSWORD)).await;
+    assert!(matches!(stale, Err(AuthError::InvalidCredentials(_))), "{stale:?}");
     let locked = f.sign_in(SEEDED_TENANT, (EMAIL, new_password)).await;
     assert!(matches!(locked, Err(AuthError::AccountLocked { .. })), "{locked:?}");
-    let nobody = f.auth.record_failed_password_check((SEEDED_TENANT, UserId(i64::MAX), ADDRESS));
-    assert!(matches!(nobody.await, Err(AuthError::NotFound)));
+    // Refused as the sign-in is, though the password given is right.
+    let right = f.auth.check_current_password(current(ana, new_password)).await;
+    assert!(matches!(right, Err(AuthError::AccountLocked { .. })), "{right:?}");
+    let nobody = Principal { tenant_id: SEEDED_TENANT, user_id: UserId(i64::MAX) };
+    let missing = f.auth.check_current_password(current(nobody, PASSWORD)).await;
+    assert!(matches!(missing, Err(AuthError::NotFound)), "{missing:?}");
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_proof_of_the_current_password_no_longer_holds_once_it_was_reset() {
+    let f = Fixture::new().await;
+    let user = f.add_user(SEEDED_TENANT, EMAIL).await;
+    let ana = Principal { tenant_id: SEEDED_TENANT, user_id: user };
+    let proof = f.auth.check_current_password(current(ana, PASSWORD)).await.unwrap();
+    let mut tx = f.app_pool.begin().await.unwrap();
+    f.auth.ensure_password_unchanged_on(&mut tx, (SEEDED_TENANT, user), &proof).await.unwrap();
+    tx.rollback().await.unwrap();
+    let reset = Password::new("a reset by an administrator, long".to_owned());
+    f.auth.set_password(SEEDED_TENANT, user, reset).await.unwrap();
+
+    let mut tx = f.app_pool.begin().await.unwrap();
+    let held = f.auth.ensure_password_unchanged_on(&mut tx, (SEEDED_TENANT, user), &proof).await;
+    tx.rollback().await.unwrap();
+
+    let wrong_password = CredentialRefusal::WrongPassword;
+    let refused = matches!(held, Err(AuthError::InvalidCredentials(r)) if r == wrong_password);
+    assert!(refused, "{held:?}");
     f.finish().await;
 }
 

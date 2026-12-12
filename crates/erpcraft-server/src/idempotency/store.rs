@@ -27,6 +27,7 @@ use axum::response::Response;
 use erpcraft_auth::Principal;
 use serde_json::Value;
 use sqlx::PgConnection;
+use sqlx::postgres::PgPool;
 
 use super::key::{IdempotencyKey, REQUEST_HASH_BYTES};
 use crate::edge::RequestId;
@@ -44,6 +45,12 @@ const CLAIM: &str = "SELECT api_claim_idempotency_key($1, $2, $3, $4, $5)";
 const FIND: &str = "SELECT request_hash, response_status, response_body, response_location \
        FROM api_idempotency_keys \
       WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
+
+/// Whether a key has a live row with a stored response: what a claim would replay (or refuse
+/// as reused).
+const ANSWERED: &str = "SELECT EXISTS (SELECT FROM api_idempotency_keys \
+      WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3 \
+        AND expires_at > now() AND response_status IS NOT NULL)";
 
 /// Puts the response on the claimed row, only while it has none; true when it did.
 const SAVE: &str = "SELECT api_save_idempotency_response($1, $2, $3, $4, $5, $6)";
@@ -136,6 +143,26 @@ pub(crate) async fn claim(
         return Ok(Claimed::Reused);
     }
     Ok(Claimed::Replay(stored_reply(status, body, location)?))
+}
+
+/// Whether `principal`'s `key` has a live row with a stored response, read on a pooled
+/// connection outside any write: a read-only look that changes nothing and decides nothing for
+/// the write, whose [`claim`] stays the authority. A route uses it to skip work a replay needs
+/// not do (the current password's check, `crate::users`), knowing the claim will replay.
+///
+/// # Errors
+/// [`ServerError::Database`].
+pub(crate) async fn is_answered(
+    pool: &PgPool,
+    (principal, key): (Principal, &IdempotencyKey),
+) -> Result<bool, ServerError> {
+    sqlx::query_scalar(ANSWERED)
+        .bind(principal.tenant_id.0)
+        .bind(principal.user_id.0)
+        .bind(key.as_str())
+        .fetch_one(pool)
+        .await
+        .map_err(ServerError::Database)
 }
 
 /// Stores `reply` on `claim`'s row, on the write's transaction. The row must be unanswered,

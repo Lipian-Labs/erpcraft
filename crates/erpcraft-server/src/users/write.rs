@@ -8,7 +8,9 @@
 //! (`RetryPolicy`). A retry with the same key and request replays the stored response.
 //!
 //! A new password is checked and hashed before the transaction ([`Change`] holds it hashed), so
-//! a retried transaction does not hash again and no lock is held while argon2 runs.
+//! a retried transaction does not hash again and no lock is held while argon2 runs; so is the
+//! current password of users changing their own (`super::password`), whose proof the
+//! transaction ties to the stored hash.
 //!
 //! The retry loop ([`run`]) is the twin of `crate::records`' `write.rs` `run`: a change to one is
 //! made to both.
@@ -21,7 +23,7 @@ use sqlx::{Postgres, Transaction};
 use super::context::UserContext;
 use super::create::{NewUserPlan, create_user};
 use super::disable::disable_user;
-use super::password::{PasswordPlan, record_wrong_current_password, set_password};
+use super::password::{PasswordPlan, set_password};
 use crate::app::AppState;
 use crate::db::{begin_serializable, retry_delay};
 use crate::idempotency::{self, Claim, Claimed, IdempotencyKey, REQUEST_HASH_BYTES, Reply};
@@ -51,26 +53,19 @@ pub(crate) struct Plan {
     pub(crate) change: Change,
 }
 
-/// The response to a user write: the stored or replayed reply, or the error. A password write
-/// refused for a wrong current password is recorded as a failed sign-in once its transaction
-/// has ended (`super::password`).
+/// The response to a user write: the stored or replayed reply, or the error.
 pub(crate) async fn respond(
     state: &AppState,
     context: &UserContext,
     plan: Result<Plan, ServerError>,
 ) -> Response {
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(error) => return error_response(&error, &context.request_id),
+    let outcome = match plan {
+        Ok(plan) => run(state, context, &plan).await,
+        Err(error) => Err(error),
     };
-    match run(state, context, &plan).await {
+    match outcome {
         Ok((reply, replayed)) => reply.respond(&context.request_id, replayed),
-        Err(error) => {
-            if let Change::Password(password) = &plan.change {
-                record_wrong_current_password(state, context, (password, &error)).await;
-            }
-            error_response(&error, &context.request_id)
-        }
+        Err(error) => error_response(&error, &context.request_id),
     }
 }
 
