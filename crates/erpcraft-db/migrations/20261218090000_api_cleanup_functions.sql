@@ -43,10 +43,11 @@
 -- limit. The functions can only remove what the clean-up would, and a window's `window_start`
 -- can't be changed, so windows are fully protected. Keys are not: the application role may move
 -- a key's `expires_at` (it needs to, to take over an expired key), the server treats a key
--- moved into the past as expired at once, and the function deletes it once the grace period has
--- passed. So a stolen connection can still make the server forget a key whose write may be
--- retried; the functions only keep it from deleting live keys without first rewriting each one,
--- and make a deletion wait out the 10 minutes.
+-- moved into the past as expired at once, and the function deletes a key whose `expires_at` was
+-- moved more than the grace period into the past, with no wait: it compares the stored time,
+-- not when it was written. So a stolen connection can still make the server forget a key whose
+-- write may be retried, and delete it; the functions only keep it from deleting live keys
+-- without first rewriting each one.
 --
 -- Both are SECURITY DEFINER, so they delete as their owner, with the search path pinned to this
 -- schema then pg_temp last, so no session's objects can stand in for these tables
