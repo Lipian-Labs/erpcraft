@@ -53,5 +53,10 @@ web-sys = { version = "0.3.107", features = ["BinaryType", "CloseEvent", "Event"
 # The tests' typed record derives its JSON form.
 serde = { version = "1", features = ["derive"] }
 
+# The automatic refresh's test runs one refresh against a server on this machine; the crate
+# itself starts no runtime. Already in the workspace (erpcraft-server's tests).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
 [lints]
 workspace = true
