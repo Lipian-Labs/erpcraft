@@ -100,6 +100,13 @@ const SELECT: &str = "SELECT id, record_name::text, operation::text, user_id, \
 /// with the link values the principal's user permissions refuse hidden
 /// ([`HistoryEntry::hidden`]).
 ///
+/// Run it in a transaction at `REPEATABLE READ` or stricter (the server's read-only transaction
+/// is), and nothing else between the read check and the hiding: both read the same snapshot only
+/// then. At `READ COMMITTED` each statement sees what has committed by its start, so a user
+/// permission removed or a record renamed in between could be seen by one and not the other, and
+/// the page judged by rules other than the ones that let the reader read the record. It takes a
+/// connection, not a transaction, because the tests call it on bare connections.
+///
 /// # Errors
 /// [`AuditLogError::InvalidLimit`] for a page of no rows or more than [`MAX_LIMIT`];
 /// [`AuditLogError::Permission`] if the principal may not read the record or the tenant has no

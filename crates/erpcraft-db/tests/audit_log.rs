@@ -3,8 +3,9 @@
 //! run through the application role. Each operation leaves exactly one row with the right
 //! columns, a rollback leaves none, the table is insert-only by grant and by trigger, sensitive
 //! fields and personal values never reach it, a history is read only by a user who may read the
-//! record, never across tenants, and a link value its reader's user permissions refuse is hidden
-//! in its row, never dropped with it. Built only with `--features postgres-tests`.
+//! record, never across tenants, and a link value its reader's user permissions refuse, or a name
+//! whose record now was created after the row, is hidden in its row, never dropped with it.
+//! Built only with `--features postgres-tests`.
 //!
 //! The tests live here, not in erpcraft-audit, because they need this crate's migrated test
 //! databases (`common`), as `roles_permissions.rs` does for erpcraft-permissions.
@@ -465,20 +466,22 @@ async fn another_tenants_rows_are_never_returned() {
     db.drop_db().await;
 }
 
-/// Creates the company `Third Co` of `TENANT`, as the superuser; its id.
-async fn add_third_company(db: &TestDb) -> i64 {
+/// Creates the company `name`, abbreviated `abbr`, of `TENANT`, as the superuser; its id.
+async fn add_company(db: &TestDb, (name, abbr): (&str, &str)) -> i64 {
     let usd = usd_row(&db.pool, TENANT).await;
     let us = country_row(&db.pool, TENANT, "US").await;
     sqlx::query_scalar(
         "INSERT INTO company (tenant_id, name, company_name, abbr, country, default_currency) \
-         VALUES ($1, 'Third Co', 'Third Co', 'THC', $2, $3) RETURNING id",
+         VALUES ($1, $2, $2, $3, $4, $5) RETURNING id",
     )
     .bind(TENANT)
+    .bind(name)
+    .bind(abbr)
     .bind(us)
     .bind(usd)
     .fetch_one(&db.pool)
     .await
-    .expect("create the third company")
+    .expect("create the company")
 }
 
 /// One row's changes and hidden fields, as JSON and names.
@@ -491,7 +494,7 @@ fn shown(entries: &[HistoryEntry]) -> (Value, Vec<String>) {
 #[tokio::test]
 async fn a_link_value_the_reader_may_not_see_is_hidden_and_its_row_kept() {
     let db = TestDb::new().await;
-    let third = add_third_company(&db).await;
+    let third = add_company(&db, ("Third Co", "THC")).await;
     let mut conn = db.connect_as_app().await;
     let held = add_user(&mut conn, TENANT, ("held@example.com", &["Accounts User"])).await;
     restrict_to_company(&mut conn, held, COMPANY).await;
@@ -517,6 +520,30 @@ async fn a_link_value_the_reader_may_not_see_is_hidden_and_its_row_kept() {
         json!({"kind": "value", "field": "parent_company", "old": "Other Co", "new": "Third Co"});
     let whole = json!({"fields": [parent, tax_id], "rows": []});
     assert_eq!(shown(&for_free), (whole, Vec::new()));
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_name_whose_record_now_was_created_after_the_row_is_hidden() {
+    let db = TestDb::new().await;
+    let mut conn = db.connect_as_app().await;
+    let held = add_user(&mut conn, TENANT, ("held@example.com", &["Accounts User"])).await;
+    restrict_to_company(&mut conn, held, COMPANY).await;
+    // The row names a parent no record has yet; a company the reader may reach takes the name
+    // afterwards, so it cannot be the company the row meant.
+    let old = values(json!({"parent_company": "Later Co"}));
+    let new = values(json!({"parent_company": null}));
+    let (was, is) = named_test_co(&old, &new);
+    let change = company_entry(Actor::System("seeding"), Event::Change { old: was, new: is });
+    record_committed(&mut conn, &schema(), &change).await;
+    let later = add_company(&db, ("Later Co", "LAC")).await;
+    restrict_to_company(&mut conn, held, later).await;
+
+    let for_held = company_history(&mut conn, held, Page::default()).await.expect("held's");
+    let parent = json!({"kind": "value", "field": "parent_company", "old": null, "new": null});
+    let hidden = json!({"fields": [parent], "rows": []});
+    assert_eq!(shown(&for_held), (hidden, vec!["parent_company".to_owned()]));
     drop(conn);
     db.drop_db().await;
 }

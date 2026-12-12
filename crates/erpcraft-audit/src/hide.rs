@@ -15,10 +15,28 @@
 //!   name no record has any more (renamed or deleted) cannot be shown to be allowed, and is
 //!   hidden; a value that is not a name (only someone acting outside the application could have
 //!   stored one) is hidden too. An empty value is never hidden, as an empty link always passes.
+//! - A name can pass from one record to another: records are named by a field (a company by its
+//!   name), and changing that field renames the record, so the record that had a name when the
+//!   row was written may be gone or renamed and another record have the name now. Every record
+//!   table has `created_at` (the start of the creating transaction, as the row's `recorded_at`
+//!   is the start of its own), so a name whose record now was created after the row was
+//!   recorded cannot be the record the row meant, and is hidden; one created in the same
+//!   transaction as the row (equal times) is shown.
+//! - What is not promised: a record that existed before the row and was renamed onto the name
+//!   afterwards (or a record created by a transaction that began before the row's but committed
+//!   after it) passes that test, and its name is shown if the reader may read it, though the row
+//!   meant another record. The name shown is then the name of a record the reader may read now,
+//!   which is all the reader learns. `created_at` is set by the database's default; nothing in
+//!   the application writes it, but the application role is not refused it.
 //! - Child rows' links are left as stored, as reading the record leaves them unchecked
 //!   (`erpcraft_core::permissions`, the `record` module).
 //! - One query for the reader's user permissions per page, and one per restricted link field
 //!   that holds a name on the page, never one per row.
+//! - The read check on the record and this must see one snapshot: the caller runs both in one
+//!   transaction at `REPEATABLE READ` or stricter (the server's read-only transaction does).
+//!   Otherwise a change committed between them (a user permission removed, a record renamed)
+//!   could be seen by one and not the other, and a value hidden by the rule shown, or a record
+//!   read whose history is then judged by other rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,11 +50,13 @@ use sqlx::{AssertSqlSafe, PgConnection};
 use crate::error::AuditLogError;
 use crate::read::{HistoryEntry, HistoryRequest};
 
-/// For each restricted link field, by name, the names on the page its reader may see.
-type Visible = BTreeMap<String, BTreeSet<String>>;
+/// For each restricted link field, by name, the names on the page that name a record its reader
+/// may see, each with when that record was created (microseconds since the epoch).
+type Visible = BTreeMap<String, BTreeMap<String, i64>>;
 
 /// Hides in `rows`, rows of `request`'s record, every link value outside the user permissions of
-/// `request.principal`. The caller has made the read check on the record.
+/// `request.principal`. The caller has made the read check on the record, in the same
+/// transaction at `REPEATABLE READ` or stricter (the module docs say why).
 ///
 /// # Errors
 /// [`AuditLogError::Permission`] for a record type the schema lacks, or
@@ -81,24 +101,25 @@ fn names_on_page(rows: &[HistoryEntry], field: &str) -> Vec<String> {
 }
 
 /// Which of `names` name a record of `restriction.target` in the reader's tenant that the link
-/// may hold, in one query.
+/// may hold, each with its record's `created_at` in microseconds (as `read` gives a row's
+/// `recorded_at`), in one query.
 async fn allowed_names(
     conn: &mut PgConnection,
     schema: &Schema,
     (request, restriction): (&HistoryRequest<'_>, &LinkRestriction),
     names: Vec<String>,
-) -> Result<BTreeSet<String>, AuditLogError> {
+) -> Result<BTreeMap<String, i64>, AuditLogError> {
     if names.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
     let table = schema.table_ident(&restriction.target).map_err(PermissionError::Schema)?;
     // The table comes from the checked schema; the tenant, names and ids are binds.
     let sql = format!(
-        "SELECT \"name\"::text FROM {} \
+        "SELECT \"name\"::text, (extract(epoch FROM \"created_at\") * 1000000)::bigint FROM {} \
           WHERE \"tenant_id\" = $1 AND \"name\"::text = ANY($2) AND \"id\" = ANY($3)",
         table.quoted()
     );
-    let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+    let found: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(request.principal.tenant_id.0)
         .bind(names)
         .bind(restriction.allowed.clone())
@@ -108,14 +129,16 @@ async fn allowed_names(
 }
 
 /// Replaces with `null` each value of a restricted link field in `row` that `visible` does not
-/// list, and names each such field once in `row.hidden`, in the order of the changes.
+/// list, or whose record was created after the row was recorded, and names each such field once
+/// in `row.hidden`, in the order of the changes.
 fn hide_in_row(row: &mut HistoryEntry, visible: &Visible) {
+    let recorded = row.recorded_at.unix_micros();
     for change in &mut row.changes.fields {
         let FieldChange::Value { field, old, new } = change else { continue };
         let Some(names) = visible.get(field.as_str()) else { continue };
         let mut was_hidden = false;
         for value in [old, new] {
-            if !is_shown(value, names) {
+            if !is_shown(value, (names, recorded)) {
                 *value = Value::Null;
                 was_hidden = true;
             }
@@ -126,11 +149,12 @@ fn hide_in_row(row: &mut HistoryEntry, visible: &Visible) {
     }
 }
 
-/// `true` if a link's stored `value` may be shown: empty, or a name in `names`.
-fn is_shown(value: &Value, names: &BTreeSet<String>) -> bool {
+/// `true` if a link's stored `value`, in a row recorded at `recorded` (microseconds), may be
+/// shown: empty, or a name in `names` whose record was created no later than the row.
+fn is_shown(value: &Value, (names, recorded): (&BTreeMap<String, i64>, i64)) -> bool {
     match value {
         Value::Null => true,
-        Value::String(name) => names.contains(name),
+        Value::String(name) => names.get(name).is_some_and(|created| *created <= recorded),
         _ => false,
     }
 }
@@ -156,14 +180,19 @@ mod tests {
             record_name: Some("Test Co".to_owned()),
             operation: Operation::Change,
             actor: StoredActor::User(UserId(3)),
-            recorded_at: Timestamp::from_unix_micros(0),
+            recorded_at: Timestamp::from_unix_micros(RECORDED),
             changes: Changes { fields, rows: Vec::new() },
             hidden: Vec::new(),
         }
     }
 
-    fn visible_parent(names: &[&str]) -> Visible {
-        let names = names.iter().map(|name| (*name).to_owned()).collect();
+    /// The test rows' `recorded_at`, in microseconds.
+    const RECORDED: i64 = 0;
+
+    /// `parent_company` restricted to `names`, each record created `created` microseconds after
+    /// the epoch.
+    fn visible_parent(names: &[&str], created: i64) -> Visible {
+        let names = names.iter().map(|name| ((*name).to_owned(), created)).collect();
         BTreeMap::from([("parent_company".to_owned(), names)])
     }
 
@@ -173,7 +202,7 @@ mod tests {
             value_change("parent_company", (json!("Other Co"), json!("Test Co"))),
             value_change("tax_id", (json!("T-1"), json!("T-2"))),
         ]);
-        hide_in_row(&mut entry, &visible_parent(&["Test Co"]));
+        hide_in_row(&mut entry, &visible_parent(&["Test Co"], RECORDED));
         let expected = row(vec![
             value_change("parent_company", (Value::Null, json!("Test Co"))),
             value_change("tax_id", (json!("T-1"), json!("T-2"))),
@@ -186,7 +215,7 @@ mod tests {
     fn an_empty_link_and_an_allowed_name_are_shown_and_nothing_is_named() {
         let mut entry = row(vec![value_change("parent_company", (Value::Null, json!("Test Co")))]);
         let before = entry.clone();
-        hide_in_row(&mut entry, &visible_parent(&["Test Co"]));
+        hide_in_row(&mut entry, &visible_parent(&["Test Co"], RECORDED));
         assert_eq!(entry, before);
         assert!(entry.hidden.is_empty());
     }
@@ -194,10 +223,23 @@ mod tests {
     #[test]
     fn a_value_that_is_not_a_name_is_hidden() {
         let mut entry = row(vec![value_change("parent_company", (json!(7), json!(["x"])))]);
-        hide_in_row(&mut entry, &visible_parent(&[]));
+        hide_in_row(&mut entry, &visible_parent(&[], RECORDED));
         let both_hidden = value_change("parent_company", (Value::Null, Value::Null));
         assert_eq!(entry.changes.fields, [both_hidden]);
         assert_eq!(entry.hidden, ["parent_company"]);
+    }
+
+    #[test]
+    fn a_name_whose_record_now_was_created_after_the_row_is_hidden() {
+        let moved = || row(vec![value_change("parent_company", (json!("Other Co"), Value::Null))]);
+        let mut later = moved();
+        hide_in_row(&mut later, &visible_parent(&["Other Co"], RECORDED.saturating_add(1)));
+        let hidden = value_change("parent_company", (Value::Null, Value::Null));
+        assert_eq!(later.changes.fields, [hidden]);
+        assert_eq!(later.hidden, ["parent_company"]);
+        let mut same_time = moved();
+        hide_in_row(&mut same_time, &visible_parent(&["Other Co"], RECORDED));
+        assert_eq!(same_time, moved());
     }
 
     #[test]

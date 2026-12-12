@@ -20,7 +20,15 @@ use crate::read::{HistoryEntry, HistoryRequest, checked_limit, page_rows};
 
 /// The rows of the single record `request` names, newest first, if its principal may read the
 /// record, with the link values the principal's user permissions refuse hidden
-/// ([`HistoryEntry::hidden`]). `request.record_id` must be the principal's tenant's id, the key of the record's rows.
+/// ([`HistoryEntry::hidden`]). `request.record_id` must be the principal's tenant's id, the key
+/// of the record's rows.
+///
+/// Run it in a transaction at `REPEATABLE READ` or stricter (the server's read-only transaction
+/// is), and nothing else between the read check and the hiding: both read the same snapshot only
+/// then. At `READ COMMITTED` each statement sees what has committed by its start, so a user
+/// permission removed or a record renamed in between could be seen by one and not the other, and
+/// the page judged by rules other than the ones that let the reader read the record. It takes a
+/// connection, not a transaction, because the tests call it on bare connections.
 ///
 /// # Errors
 /// [`AuditLogError::InvalidLimit`] for a page of no rows or more than [`crate::MAX_LIMIT`];
