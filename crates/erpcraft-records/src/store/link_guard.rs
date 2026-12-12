@@ -12,6 +12,10 @@
 //!   or refuses it for another reason; each round empties one more link field, so there are at
 //!   most as many rounds as the record has link fields, plus one. Names not found are empty
 //!   already, so they never change the answer.
+//! - What the decision reads is loaded once (`erpcraft_permissions::load_policy`: the user's
+//!   roles, their user permissions, the tenant's rules for the record type) and every round is
+//!   decided in memory, so the queries are the same three whichever links are refused or
+//!   missing: neither their count nor the time they take says which linked records exist.
 //! - Every other refusal (no rule granting the operation, owner-only rules, a user restricted to
 //!   some records of this record type) comes before the decision looks at links and does not
 //!   depend on them: it is returned as it is, even when a link names no record, so it says
@@ -22,10 +26,9 @@
 use erpcraft_api::ErrorDetail;
 use erpcraft_core::permissions::{RecordFacts, Refusal};
 use erpcraft_meta::{PermissionType, Schema};
-use erpcraft_permissions::Subject;
+use erpcraft_permissions::{PermissionError, Policy, load_policy};
 use sqlx::PgConnection;
 
-use super::guard::allow;
 use super::links::{Resolved, missing_link};
 use crate::error::RecordError;
 use crate::scope::Scope;
@@ -58,36 +61,36 @@ pub(crate) async fn allow_links(
     schema: &Schema,
     check: LinkCheck<'_>,
 ) -> Result<(), RecordError> {
+    let principal = check.scope.principal;
+    let policy = load_policy(conn, schema, (principal, check.scope.record_type)).await?;
     let facts = check.resolved.facts(check.base.clone());
-    let restricted = restricted_links(conn, schema, (&check, facts)).await?;
+    let restricted = restricted_links(&policy, (&check, facts))?;
     let details = refused_links(check.shape, &check.resolved.missing, &restricted);
     if details.is_empty() { Ok(()) } else { Err(RecordError::Invalid(details)) }
 }
 
-/// The record's own link fields the user permissions refuse: the decision asked about `facts`
-/// again with each link it names emptied, at most once per link field of the record. `Ok` once
-/// it allows the record.
+/// The record's own link fields the user permissions refuse: `policy` asked about `facts` again
+/// with each link it names emptied, at most once per link field of the record, in memory. `Ok`
+/// once it allows the record.
 ///
 /// # Errors
-/// Any other refusal or failure of [`allow`].
-async fn restricted_links(
-    conn: &mut PgConnection,
-    schema: &Schema,
+/// [`RecordError::Refused`] for any other refusal.
+fn restricted_links(
+    policy: &Policy<'_>,
     (check, mut facts): (&LinkCheck<'_>, RecordFacts),
 ) -> Result<Vec<String>, RecordError> {
     let link_fields = check.resolved.link_count();
     let mut restricted: Vec<String> = Vec::new();
     loop {
-        let subject = Subject::New(&facts);
-        match allow(conn, schema, (check.scope, check.operation, subject)).await {
+        match policy.decide(check.operation, &facts) {
             Ok(()) => return Ok(restricted),
-            Err(RecordError::Refused(Refusal::RestrictedLink { field }))
+            Err(PermissionError::Refused(Refusal::RestrictedLink { field }))
                 if restricted.len() < link_fields && !restricted.contains(&field) =>
             {
                 facts = facts.link(&field, None);
                 restricted.push(field);
             }
-            Err(other) => return Err(other),
+            Err(other) => return Err(RecordError::from(other)),
         }
     }
 }
@@ -117,24 +120,24 @@ mod tests {
     use super::*;
     use crate::shape::tests::sample_schema;
 
-    fn names_no(path: &str, target: &str) -> ErrorDetail {
-        // An identifier only the schema hands out: the target's table.
-        let target = Shape::of(&sample_schema(), target).unwrap().table;
-        missing_link(path, &target)
+    /// The detail a link at `path` to a `party` the caller can't have is refused with, written
+    /// out by hand.
+    fn no_party(path: &str) -> ErrorDetail {
+        ErrorDetail { field: path.to_owned(), issue: "names no `party` record".to_owned() }
     }
 
     #[test]
     fn a_missing_and_a_refused_link_read_alike_in_column_order() {
         let schema = sample_schema();
         let shape = Shape::of(&schema, "order").unwrap();
-        let missing = [names_no("currency", "party"), names_no("lines[1].party", "party")];
+        let missing = [no_party("currency"), no_party("lines[1].party")];
         let restricted = ["party".to_owned()];
         assert_eq!(
             refused_links(&shape, &missing, &restricted),
             [
-                names_no("party", "party"),
-                names_no("currency", "party"),
-                names_no("lines[1].party", "party")
+                no_party("party"),
+                no_party("currency"),
+                no_party("lines[1].party")
             ]
         );
     }
@@ -143,10 +146,10 @@ mod tests {
     fn the_same_link_missing_or_refused_gives_the_same_detail() {
         let schema = sample_schema();
         let shape = Shape::of(&schema, "order").unwrap();
-        let as_missing = refused_links(&shape, &[names_no("party", "party")], &[]);
+        let as_missing = refused_links(&shape, &[no_party("party")], &[]);
         let as_refused = refused_links(&shape, &[], &["party".to_owned()]);
         assert_eq!(as_missing, as_refused);
-        assert_eq!(as_missing, [names_no("party", "party")]);
+        assert_eq!(as_missing, [no_party("party")]);
         assert!(refused_links(&shape, &[], &[]).is_empty());
     }
 }

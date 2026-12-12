@@ -9,6 +9,9 @@
 //! - [`list_filter`]: the rows of a record type the user may read, as a parameterized `WHERE`
 //!   condition and its bind values ([`ListFilter`]), so lists are filtered in SQL and never after
 //!   fetching. A list never holds a row [`authorize`] would refuse to read.
+//! - [`load_policy`]: what [`authorize`] loads for one record type, once, as a [`Policy`] whose
+//!   [`Policy::decide`] answers for any record's facts in memory, for a caller that asks several
+//!   times and must make the same queries however many.
 //!
 //! The decision lives in `erpcraft-core`, which has no database code and runs anywhere; this
 //! crate holds the queries, as `erpcraft-auth` holds sign-in's. Identifiers in the SQL come only
@@ -24,5 +27,5 @@ mod load;
 
 pub use error::PermissionError;
 pub use filter::ListFilter;
-pub use guard::{Request, Subject, authorize, list_filter};
+pub use guard::{Policy, Request, Subject, authorize, list_filter, load_policy};
 pub use load::RecordKey;

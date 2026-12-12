@@ -6,6 +6,7 @@ ERPCraft's permission checks over Postgres (#61): a library the API server (#65)
 
 - **`authorize(conn, schema, &Request)`** answers whether a user (a `erpcraft_auth::Principal`) may do an operation (`erpcraft_meta::PermissionType`) to a record type, a stored record (by id or by name, `RecordKey`) or a record being created (`Subject::New` with the body's link values). It runs three queries (the user's enabled flag and roles, their user permissions, the tenant's rules for the record type) and one more for a stored record (its id and link values), then asks `Access::decide`.
 - **`list_filter(conn, schema, (principal, record_type, first_param))`** gives a `ListFilter`: a condition such as `("tenant_id" = $1 AND ("company" IS NULL OR "company" = ANY($2)))` and its bind values, which the list query puts after `WHERE` and binds with `ListFilter::bind_to` after its own earlier parameters. It refuses a user who may not read the record type at all, and lists no row (`FALSE`) when only owner rules grant read, because records have no owner yet (#62).
+- **`load_policy(conn, schema, (principal, record_type))`** makes the three queries `authorize` makes before it looks at a record and gives a `Policy`; `Policy::decide(operation, &facts)` then answers in memory, as `authorize` would with those facts. `erpcraft-records` asks it several times for one write (each refused link emptied in turn) with the same three queries whatever the links hold. `authorize` itself goes through it.
 - **Identifiers** (tables and link columns) come only from the checked schema, as `erpcraft_meta::SqlIdent`; tenants, ids, names and record type names are binds.
 - **Refusals**: `PermissionError::Refused` carries the `Refusal` for the log. The server should answer it and `PermissionError::NotFound` alike, so nobody can learn which names another company's records have.
 
@@ -15,7 +16,7 @@ ERPCraft's permission checks over Postgres (#61): a library the API server (#65)
 |---|---|
 | `src/lib.rs` | Crate root: documentation and re-exports |
 | `src/error.rs` | `PermissionError` |
-| `src/guard.rs` | `authorize`, `list_filter`, `Request`, `Subject`: the only ways to an answer |
+| `src/guard.rs` | `authorize`, `list_filter`, `load_policy` and `Policy` (what `authorize` loads, once, decided in memory for any facts), `Request`, `Subject`: the only ways to an answer |
 | `src/filter.rs` | `ListFilter`: a row filter as a parameterized SQL condition and its binds (ported from Frappe's `db_query.py`, MIT) |
 | `src/load/mod.rs` | Declares the loaders, private to the crate, and re-exports `RecordKey` |
 | `src/load/actor.rs` | The user's roles and user permissions (ported from Frappe's `get_roles` and `get_user_permissions`, MIT) |
