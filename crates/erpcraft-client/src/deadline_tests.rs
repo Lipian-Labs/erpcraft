@@ -198,7 +198,8 @@ async fn a_retry_never_waits_on_the_answers_body() {
     let last = usize::try_from(RETRIES).unwrap();
     let (base, tries) = unavailable(stalls_but_the_last);
     let prepared = read_companies(&base, None);
-    let call = transport().send_timed(&prepared, &Took(Duration::ZERO));
+    let (transport, took) = (transport(), Took(Duration::ZERO));
+    let call = transport.send_timed(&prepared, &took);
     let answer = tokio::time::timeout(HANG_GUARD, call).await.expect("no try waited on a body");
     assert_eq!(answer.unwrap().status, 503);
     assert_eq!(tries.load(Ordering::SeqCst), last.saturating_add(1));
