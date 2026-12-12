@@ -114,13 +114,12 @@ fn refused_links(
 
 #[cfg(test)]
 mod tests {
-    use erpcraft_meta::SqlIdent;
-
     use super::*;
     use crate::shape::tests::sample_schema;
 
     fn names_no(path: &str, target: &str) -> ErrorDetail {
-        let target = SqlIdent::new("record type", target).unwrap();
+        // An identifier only the schema hands out: the target's table.
+        let target = Shape::of(&sample_schema(), target).unwrap().table;
         missing_link(path, &target)
     }
 
