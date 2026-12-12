@@ -5,7 +5,8 @@
 //!
 //! - creating needs Create on the User record type ([`may_create`]);
 //! - disabling a user, and setting another user's password, need Write on that user's record
-//!   ([`find_for_write`]); a user may always set their own password ([`SelfAllowed::Yes`]).
+//!   ([`find_for_write`]); a user may always set their own password ([`SelfAllowed::Yes`]),
+//!   proving the current one (`super::password`).
 //!
 //! A user the caller may not read is answered exactly as a missing one (404 `NOT_FOUND`, the
 //! refusal kept for the log), as the record routes answer a write to a record the caller may not
@@ -45,6 +46,9 @@ pub(crate) struct Target {
     /// The user's record as the caller reads it before the write; `None` when the caller acts
     /// on themself without having to read their record.
     pub(crate) before: Option<Stored>,
+    /// `true` when the user is the caller, found on the [`SelfAllowed::Yes`] path, whatever
+    /// rights they also have on their own record.
+    pub(crate) is_self: bool,
 }
 
 /// Refuses unless `principal` may create users.
@@ -73,7 +77,7 @@ pub(crate) async fn find_for_write(
     (principal, name, allowed): (Principal, &str, SelfAllowed),
 ) -> Result<Target, ServerError> {
     if allowed == SelfAllowed::Yes && is_self(conn, (principal, name)).await? {
-        return Ok(Target { id: principal.user_id, before: None });
+        return Ok(Target { id: principal.user_id, before: None, is_self: true });
     }
     let read = state.records().read(conn, user_scope(principal), Key::Name(name)).await;
     let before = match read {
@@ -84,11 +88,11 @@ pub(crate) async fn find_for_write(
     let id = before.id.ok_or(ServerError::Internal("a stored user has no id"))?;
     let subject = Subject::Stored(RecordKey::Id(id));
     ask(state, conn, (principal, PermissionType::Write, subject)).await?;
-    Ok(Target { id: UserId(id), before: Some(before) })
+    Ok(Target { id: UserId(id), before: Some(before), is_self: false })
 }
 
 /// `true` when `name` is `principal`'s own user.
-async fn is_self(
+pub(crate) async fn is_self(
     conn: &mut PgConnection,
     (principal, name): (Principal, &str),
 ) -> Result<bool, ServerError> {

@@ -5,8 +5,9 @@
 //! reason; reading, listing and deleting users stay with the record routes.
 //!
 //! - `POST /api/v1/users` creates (`create.rs`), `PUT /api/v1/users/{name}/password` sets a
-//!   password (`password.rs`), `POST /api/v1/users/{name}/disable` disables (`disable.rs`). The
-//!   paths are the ones the route table gives the User record type (`paths.rs`).
+//!   password, one's own only with the current one (`password.rs`),
+//!   `POST /api/v1/users/{name}/disable` disables (`disable.rs`). The paths are the ones the
+//!   route table gives the User record type (`paths.rs`).
 //! - Disabling is an action, not a field write: erpcraft-auth offers no general profile update
 //!   yet, and the server never writes user rows itself, so `PATCH /api/v1/users/{name}` waits
 //!   for one.

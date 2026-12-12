@@ -36,7 +36,7 @@ ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens,
 | `src/user/email.rs` | `Email`: trimmed, lower-cased, shaped like an address (ported from Frappe's `user.py`, MIT) |
 | `src/user/profile.rs` | `NewUser`, `UserType`, and the shape checks for language and time zone |
 | `src/user/field_error.rs` | `UserFieldError`: which field of a new user is refused |
-| `src/user/store.rs` | `create_user`, `set_password` (revokes sessions), `disable_user` (revokes sessions), each with an `_on` variant on the caller's connection and transaction, and `prepare_password` with the `PreparedPassword` it gives (ported from Frappe's `user.py`, MIT) |
+| `src/user/store.rs` | `create_user`, `set_password` (revokes sessions), `disable_user` (revokes sessions), each with an `_on` variant on the caller's connection and transaction, `prepare_password` with the `PreparedPassword` it gives, and `verify_current_password_on` for a user changing their own password (ported from Frappe's `user.py`, MIT) |
 | `src/sign_in/mod.rs` | Re-exports `SignIn` |
 | `src/sign_in/flow.rs` | `sign_in`: limits, password check against a real or dummy hash, the record, the new session (ported from Frappe's `auth.py`, MIT) |
 | `src/sign_in/attempts.rs` | The record of attempts, the advisory lock per email, and the failure counts the limits read |

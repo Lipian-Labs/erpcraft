@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The user administration routes against a real Postgres: create (201 with `Location` and the
 //! user as the record routes read them, signing in with the password given, a bad email, a
-//! taken email, a caller without Create, a replay by idempotency key), set a password (one's own,
+//! taken email, a caller without Create, a replay by idempotency key), set a password (one's own
+//! with the current one, a wrong or missing current one, an administrator's reset without one,
 //! someone else's without the right), disable (sessions revoked, twice is fine), and no password
 //! in a response, the audit log or the idempotency table. Built only with
 //! `--features postgres-tests`.
@@ -141,10 +142,10 @@ async fn a_caller_without_create_is_refused() {
 }
 
 #[tokio::test]
-async fn a_user_sets_their_own_password_and_the_old_one_stops_working() {
+async fn a_user_sets_their_own_password_with_the_current_one_and_the_old_one_stops_working() {
     let fixture = Fixture::new().await;
     let ana = fixture.user("ana@example.com", &[]).await;
-    let body = json!({ "password": NEW_PASSWORD });
+    let body = json!({ "password": NEW_PASSWORD, "current_password": PASSWORD });
     let path = "/api/v1/users/ana@example.com/password";
 
     let set = fixture.write(&ana, (Method::PUT, path), (Some(&body), "own-password")).await;
@@ -154,6 +155,67 @@ async fn a_user_sets_their_own_password_and_the_old_one_stops_working() {
     let old = sign_in(&fixture, ("ana@example.com", PASSWORD)).await;
     assert_eq!(old.status, StatusCode::UNAUTHORIZED, "{old:?}");
     let new = sign_in(&fixture, ("ana@example.com", NEW_PASSWORD)).await;
+    assert_eq!(new.status, StatusCode::OK, "{new:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_is_refused_as_at_sign_in_and_changes_nothing() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD, "current_password": "not the password at all" });
+    let path = "/api/v1/users/ana@example.com/password";
+
+    let refused = fixture.write(&ana, (Method::PUT, path), (Some(&body), "wrong-current")).await;
+
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{refused:?}");
+    assert_eq!(refused.code(), Some("UNAUTHENTICATED"));
+    let at_sign_in = sign_in(&fixture, ("ana@example.com", "not the password at all")).await;
+    assert_eq!(refused.body["error"], at_sign_in.body["error"]);
+    let old = sign_in(&fixture, ("ana@example.com", PASSWORD)).await;
+    assert_eq!(old.status, StatusCode::OK, "{old:?}");
+    let new = sign_in(&fixture, ("ana@example.com", NEW_PASSWORD)).await;
+    assert_eq!(new.status, StatusCode::UNAUTHORIZED, "{new:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn ones_own_password_needs_the_current_one_even_with_write_on_oneself() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let admin = admin(&fixture).await;
+    let body = json!({ "password": NEW_PASSWORD });
+    // Ana has no rights on users; the administrator has Write on every user, themself included.
+    let cases = [
+        (&ana, "/api/v1/users/ana@example.com/password", "ana-without"),
+        (&admin, "/api/v1/users/admin@example.com/password", "admin-without"),
+    ];
+
+    for (user, path, key) in cases {
+        let refused = fixture.write(user, (Method::PUT, path), (Some(&body), key)).await;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{refused:?}");
+        assert_eq!(refused.code(), Some("VALIDATION_FAILED"));
+        assert_eq!(refused.body["error"]["details"][0]["field"], "current_password");
+        let old = sign_in(&fixture, (user.email.as_str(), PASSWORD)).await;
+        assert_eq!(old.status, StatusCode::OK, "{old:?}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_administrators_reset_needs_no_current_password() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    fixture.user("bea@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD });
+    let path = "/api/v1/users/bea@example.com/password";
+
+    let reset = fixture.write(&admin, (Method::PUT, path), (Some(&body), "reset")).await;
+
+    assert_eq!(reset.status, StatusCode::NO_CONTENT, "{reset:?}");
+    let old = sign_in(&fixture, ("bea@example.com", PASSWORD)).await;
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED, "{old:?}");
+    let new = sign_in(&fixture, ("bea@example.com", NEW_PASSWORD)).await;
     assert_eq!(new.status, StatusCode::OK, "{new:?}");
     fixture.finish().await;
 }

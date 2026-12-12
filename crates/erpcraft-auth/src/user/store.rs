@@ -16,12 +16,16 @@
 //!   audit row in the same transaction); the plain methods run the same statements in a
 //!   transaction of their own. A password is checked and hashed first, by
 //!   [`AuthService::prepare_password`], outside any transaction.
+//! - A user changing their own password proves the current one first
+//!   ([`AuthService::verify_current_password_on`]), checked as sign-in checks a password.
+
+use std::sync::Arc;
 
 use sqlx::PgConnection;
 
-use crate::error::AuthError;
+use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::{TenantId, UserId};
-use crate::password::{Password, StoredHash, hash_password};
+use crate::password::{Password, StoredHash, hash_password, verify_password};
 use crate::service::{AuthService, is_foreign_key_violation, is_unique_violation, run_blocking};
 use crate::session::revoke_user_sessions;
 use crate::user::NewUser;
@@ -144,6 +148,49 @@ impl AuthService {
             Err(error) => return Err(AuthError::Database(error)),
         }
         revoke_user_sessions(conn, (tenant, user), now).await
+    }
+
+    /// Checks that `password` is `user`'s current password, on the caller's connection and
+    /// inside its transaction if one is open: for a user changing their own password, so a
+    /// stolen token alone can't take the account over. The password is verified against the
+    /// stored argon2id hash on tokio's blocking threads, as at sign-in (the dummy hash when the
+    /// user has none, so the answer takes as long; nothing when it is longer than sign-in will
+    /// hash), and argon2 compares in constant time. A refusal is
+    /// [`AuthError::InvalidCredentials`], as a wrong password at sign-in; it is not recorded in
+    /// `sign_in_attempts` (see the module documentation of erpcraft-server's password route).
+    /// Shared (`Arc`) so a caller that runs its transaction again can verify again.
+    ///
+    /// # Errors
+    /// [`AuthError::InvalidCredentials`] (`WrongPassword`, or `NoPassword` for a user with no
+    /// password), [`AuthError::NotFound`] if `tenant` has no such user, [`AuthError::Database`],
+    /// [`AuthError::Hashing`], [`AuthError::Task`].
+    pub async fn verify_current_password_on(
+        &self,
+        conn: &mut PgConnection,
+        (tenant, user): (TenantId, UserId),
+        password: Arc<Password>,
+    ) -> Result<(), AuthError> {
+        let stored: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT user_password_hash(tenant_id, id) FROM \"user\" \
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant.0)
+        .bind(user.0)
+        .fetch_optional(conn)
+        .await?;
+        let stored = stored.ok_or(AuthError::NotFound)?;
+        let has_password = stored.is_some();
+        let hash = stored.map_or_else(|| self.dummy_hash().clone(), StoredHash::from_phc);
+        let matches = if password.exceeds_sign_in_cap() {
+            false
+        } else {
+            run_blocking(move || verify_password(&password, &hash)).await?
+        };
+        match (has_password, matches) {
+            (false, _) => Err(AuthError::InvalidCredentials(CredentialRefusal::NoPassword)),
+            (true, false) => Err(AuthError::InvalidCredentials(CredentialRefusal::WrongPassword)),
+            (true, true) => Ok(()),
+        }
     }
 
     /// Disables `user`: they can no longer sign in, every session they have is revoked, and

@@ -7,19 +7,21 @@
 //! transaction again after a short, growing, jittered wait, a bounded number of times
 //! (`RetryPolicy`). A retry with the same key and request replays the stored response.
 //!
-//! A password is checked and hashed before the transaction ([`Change`] holds it hashed), so a
-//! retried transaction does not hash again and no lock is held while argon2 runs.
+//! A new password is checked and hashed before the transaction ([`Change`] holds it hashed), so
+//! a retried transaction does not hash again and no lock is held while argon2 runs.
+//!
+//! The retry loop ([`run`]) is the twin of `crate::records`' `write.rs` `run`: a change to one is
+//! made to both.
 
 use axum::http::StatusCode;
 use axum::response::Response;
 use erpcraft_auth::AuthError;
-use erpcraft_auth::user::PreparedPassword;
 use sqlx::PgConnection;
 
 use super::context::UserContext;
 use super::create::{NewUserPlan, create_user};
 use super::disable::disable_user;
-use super::password::set_password;
+use super::password::{PasswordPlan, set_password};
 use crate::app::AppState;
 use crate::db::{begin_serializable, retry_delay};
 use crate::idempotency::{self, Claim, Claimed, IdempotencyKey, REQUEST_HASH_BYTES, Reply};
@@ -30,12 +32,7 @@ pub(crate) enum Change {
     /// Create a user, and set their first password if one was given.
     Create(NewUserPlan),
     /// Set the password of the user named.
-    Password {
-        /// The user's name, as the path gives it.
-        name: String,
-        /// The new password, checked and hashed.
-        password: PreparedPassword,
-    },
+    Password(PasswordPlan),
     /// Disable the user named.
     Disable {
         /// The user's name, as the path gives it.
@@ -139,9 +136,7 @@ async fn apply(
     let principal = context.principal;
     match change {
         Change::Create(plan) => create_user(state, conn, (principal, plan)).await,
-        Change::Password { name, password } => {
-            set_password(state, conn, (principal, name.as_str(), password)).await
-        }
+        Change::Password(plan) => set_password(state, conn, (principal, plan)).await,
         Change::Disable { name } => disable_user(state, conn, (principal, name.as_str())).await,
     }
 }

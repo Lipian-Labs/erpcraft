@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The bodies of the user administration routes: `POST /api/v1/users` takes a
 //! [`NewUserRequest`] and answers with the user as `GET /api/v1/users/{name}` reads it;
-//! `PUT /api/v1/users/{name}/password` takes a [`PasswordRequest`]; and
+//! `PUT /api/v1/users/{name}/password` takes a [`PasswordRequest`] (with the current password
+//! when users change their own); and
 //! `POST /api/v1/users/{name}/disable` takes no body. The two with a password print nothing of
 //! it in `Debug`.
 
@@ -50,8 +51,12 @@ pub struct NewUserRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordRequest {
-    /// The password as typed.
+    /// The new password as typed.
     pub password: String,
+    /// The user's current password: required when users change their own password, ignored
+    /// when someone with Write on the user sets it for them.
+    #[serde(default)]
+    pub current_password: Option<String>,
 }
 
 impl std::fmt::Debug for NewUserRequest {
@@ -91,6 +96,15 @@ mod tests {
     }
 
     #[test]
+    fn the_current_password_may_be_left_out() {
+        let request: PasswordRequest = serde_json::from_str(r#"{"password":"x"}"#).unwrap();
+        assert_eq!(request.current_password, None);
+        let body = r#"{"password":"x","current_password":"y"}"#;
+        let request: PasswordRequest = serde_json::from_str(body).unwrap();
+        assert_eq!(request.current_password.as_deref(), Some("y"));
+    }
+
+    #[test]
     fn unknown_fields_are_refused() {
         let body = r#"{"email":"a@example.com","full_name":"A","enabled":false}"#;
         assert!(serde_json::from_str::<NewUserRequest>(body).is_err());
@@ -110,7 +124,11 @@ mod tests {
         let shown = format!("{request:?}");
         assert!(!shown.contains("horse") && !shown.contains("example"), "{shown}");
         assert!(!shown.contains("Lopez"), "{shown}");
-        let password = PasswordRequest { password: "correct horse".to_owned() };
-        assert!(!format!("{password:?}").contains("horse"));
+        let password = PasswordRequest {
+            password: "correct horse".to_owned(),
+            current_password: Some("battery staple".to_owned()),
+        };
+        let shown = format!("{password:?}");
+        assert!(!shown.contains("horse") && !shown.contains("staple"), "{shown}");
     }
 }
