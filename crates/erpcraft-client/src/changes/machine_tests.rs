@@ -246,7 +246,8 @@ fn unauthenticated_refreshes_once_then_sends_the_new_token() {
     let directive = machine.on_message(refusal(None, ErrorCode::Unauthenticated), &mut out);
     assert!(matches!(directive, Directive::Authenticate));
     // The store still holds the token the server refused: refresh.
-    assert!(matches!(machine.authenticate(session_auth(1, "t1"), &mut out), AuthStep::Refresh));
+    let step = machine.authenticate(session_auth(1, "t1"), &mut out);
+    assert!(matches!(step, AuthStep::Refresh(_)), "{step:?}");
     machine.refreshed();
     assert!(matches!(machine.authenticate(session_auth(2, "t2"), &mut out), AuthStep::Sent));
     assert_eq!(out.sent, [auth_message("t2")]);
@@ -415,7 +416,8 @@ fn a_subscription_refused_for_a_lapsed_token_when_ready_authenticates_again() {
     machine.subscribe(10, (companies(), None), &mut out);
     let directive = machine.on_message(refusal(Some(1), ErrorCode::Unauthenticated), &mut out);
     assert!(matches!(directive, Directive::Authenticate));
-    assert!(matches!(machine.authenticate(session_auth(1, "t1"), &mut out), AuthStep::Refresh));
+    let step = machine.authenticate(session_auth(1, "t1"), &mut out);
+    assert!(matches!(step, AuthStep::Refresh(_)), "{step:?}");
     machine.refreshed();
     out.sent.clear();
     assert!(matches!(machine.authenticate(session_auth(2, "t2"), &mut out), AuthStep::Sent));

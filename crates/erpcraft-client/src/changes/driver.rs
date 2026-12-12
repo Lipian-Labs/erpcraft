@@ -36,6 +36,7 @@ use super::slot::Outlet;
 use super::socket::{Socket, connect};
 use crate::client::Client;
 use crate::error::ClientError;
+use crate::session::AutoRefresh;
 use crate::transport::sleep;
 
 /// The frames to send and the subscriptions' buffers: what the machine acts on.
@@ -186,16 +187,21 @@ impl FeedDriver {
     }
 
     /// Queues the current credentials, refreshing the session first when the server refused
-    /// these very ones; `Some` when the feed stops instead. A refresh is never cancelled, not
-    /// even by closing the feed: a refresh dropped half-way may spend the session's token.
+    /// these very ones (bound to their stamp, so a clone's new sign-in in between is never
+    /// refreshed in their place); `Some` when the feed stops instead. A refresh is never
+    /// cancelled, not even by closing the feed: a refresh dropped half-way may spend the
+    /// session's token.
     async fn authenticate(&mut self) -> Option<SessionEnd> {
         loop {
             let current = self.client.session_state().with(|store| FeedAuth::current(store));
             match self.machine.authenticate(current, &mut self.outbox) {
                 AuthStep::Sent => return None,
                 AuthStep::Stop(fatal) => return Some(SessionEnd::Fatal(self.stop(&fatal))),
-                AuthStep::Refresh => match self.client.refresh().await {
-                    Ok(_) => self.machine.refreshed(),
+                AuthStep::Refresh(refused) => match self.client.refresh_for(refused).await {
+                    Ok(AutoRefresh::Refreshed) => self.machine.refreshed(),
+                    // A clone changed the credentials since they were refused: plan again with
+                    // the current ones (a rotation is sent, another session closes the feed).
+                    Ok(AutoRefresh::Superseded) => {}
                     Err(ClientError::CredentialsChanged | ClientError::NotSignedIn) => {
                         let fatal = Fatal::CredentialsChanged;
                         return Some(SessionEnd::Fatal(self.stop(&fatal)));

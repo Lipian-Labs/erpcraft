@@ -19,8 +19,8 @@ use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Row};
 
 use common::{
     APP_ROLE, CHECK_VIOLATION, COMPANY, INSUFFICIENT_PRIVILEGE, INVALID_ROLE_SPECIFICATION,
-    MIGRATIONS, OWNER_ROLE, TENANT, TestDb, USD, admin_options, insert_journal, post, sqlstate,
-    unique_name,
+    MIGRATIONS, OWNER_ROLE, TENANT, TestDb, USD, admin_options, drop_database, insert_journal,
+    post, sqlstate, unique_name,
 };
 use erpcraft_db::MIGRATOR;
 
@@ -413,11 +413,9 @@ async fn migrations_run_as_a_non_superuser_runner() {
     .expect("read the owners and grants");
     check.close().await.expect("close");
 
-    let teardown = [
-        format!("DROP DATABASE {database} WITH (FORCE)"),
-        format!("REVOKE {OWNER_ROLE} FROM \"{runner}\""),
-        format!("DROP ROLE \"{runner}\""),
-    ];
+    drop_database(&mut conn, &database).await;
+    let teardown =
+        [format!("REVOKE {OWNER_ROLE} FROM \"{runner}\""), format!("DROP ROLE \"{runner}\"")];
     run_all(&mut conn, &teardown).await;
     conn.close().await.expect("close");
     drop(exclusive);
