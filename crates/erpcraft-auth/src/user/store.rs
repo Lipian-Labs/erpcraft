@@ -9,6 +9,10 @@
 //!   work again if they are enabled again; their sessions do not come back.
 //! - Setting a password signs the user out everywhere, as Frappe does with
 //!   `logout_all_sessions` (on by default for a password change).
+//! - Setting a password and disabling a user lock the user's row (`FOR NO KEY UPDATE`, or the
+//!   `UPDATE` itself) before anything else, so a sign-in that verified the old password cannot
+//!   slip a session past them: a sign-in re-checks the user under a lock that conflicts with
+//!   both (see `sign_in/recheck.rs`).
 //! - The password hash is written through `user_set_password_hash`, a function the migration
 //!   defines: the application role may not write `user_passwords` directly.
 //! - Each write has a variant ending in `_on` that runs on the caller's connection, inside the
@@ -36,6 +40,18 @@ use crate::user::NewUser;
 /// no locks while argon2 runs. Prints nothing of the hash in `Debug`.
 #[derive(Debug, Clone)]
 pub struct PreparedPassword(StoredHash);
+
+impl PreparedPassword {
+    /// The hash to store.
+    pub(crate) fn stored(&self) -> &StoredHash {
+        &self.0
+    }
+}
+
+/// Locks user `$2` of tenant `$1`'s row against a sign-in's re-check (whose `UPDATE` takes the
+/// same mode); a row means the user exists.
+const LOCK_USER: &str =
+    "SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
 
 impl AuthService {
     /// Creates a user of `tenant`, enabled and with no password (so nobody can sign in as them
@@ -121,7 +137,9 @@ impl AuthService {
 
     /// Stores `password` as `user`'s and revokes all their sessions, on the caller's connection
     /// and inside its transaction if one is open: the caller commits or rolls back. After an
-    /// error the caller's transaction is aborted and must roll back.
+    /// error the caller's transaction is aborted and must roll back. The user's row is locked
+    /// first, so a sign-in in progress with the old password either finishes before (and its
+    /// session is revoked here) or sees the new hash and is refused.
     ///
     /// # Errors
     /// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
@@ -132,6 +150,14 @@ impl AuthService {
         password: &PreparedPassword,
     ) -> Result<(), AuthError> {
         let now = self.now();
+        let found: Option<i32> = sqlx::query_scalar(LOCK_USER)
+            .bind(tenant.0)
+            .bind(user.0)
+            .fetch_optional(&mut *conn)
+            .await?;
+        if found.is_none() {
+            return Err(AuthError::NotFound);
+        }
         let written = sqlx::query(
             "SELECT user_set_password_hash($1, $2, $3, \
                  'epoch'::timestamptz + $4::bigint * interval '1 microsecond')",

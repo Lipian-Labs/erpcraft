@@ -3,7 +3,9 @@
 //! `disable_user_on`: they can no longer sign in, every session they have is revoked at once
 //! (their access and refresh tokens stop working), and their API keys are refused while they
 //! stay disabled. Needs Write on that user's record; a user the caller may not read is answered
-//! as a missing one. Answers `204 No Content`; disabling a disabled user answers the same.
+//! as a missing one. Answers `204 No Content`; disabling a disabled user answers the same. A
+//! sign-in in progress is stopped too: it re-checks the user under a lock that conflicts with
+//! the disable's update, so it is either refused or its session is revoked here.
 //!
 //! An action, not a field write: erpcraft-auth offers no general profile update yet, and the
 //! server never writes user rows itself, so `PATCH /api/v1/users/{name}` stays refused until it

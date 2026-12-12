@@ -2,7 +2,9 @@
 //! erpcraft-auth's sign-in service against the migrated database (#60): every refusal the issue
 //! names (wrong password, disabled user, expired and revoked tokens, another tenant's token,
 //! a reused refresh token, a locked account, an address over its limit, a revoked API key), and
-//! the guarantees around them. Built only with `--features postgres-tests`.
+//! the guarantees around them, among them the re-check a sign-in makes after argon2 (a session
+//! starts only while the hash verified is still stored and the user still enabled). Built only
+//! with `--features postgres-tests`.
 //!
 //! The service runs as the application role, through a pool whose connections `SET ROLE
 //! erpcraft_app`, so these tests also prove the migration grants it enough. Time comes from a
@@ -25,13 +27,13 @@ use erpcraft_auth::clock::{Clock, Timestamp};
 use erpcraft_auth::limits::{ACCOUNT_FAILURE_WINDOW, ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::token::{ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME};
-use erpcraft_auth::user::{NewUser, UserType};
+use erpcraft_auth::user::{NewUser, PreparedPassword, UserType};
 use erpcraft_auth::{
     ApiKeyId, AuthError, AuthService, CredentialRefusal, Principal, SessionTokens, SignIn,
     TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::{AssertSqlSafe, Executor};
+use sqlx::{AssertSqlSafe, Executor, PgConnection};
 
 use common::{APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, sqlstate};
 
@@ -449,5 +451,73 @@ async fn the_application_role_cannot_read_or_write_password_hashes() {
     .await
     .unwrap();
     assert!(columns.iter().all(|column| !column.contains("password")), "{columns:?}");
+    f.finish().await;
+}
+
+/// User `EMAIL`, whose password `PASSWORD` is stored from the prepared password returned, set on
+/// `conn` as a sign-in would have verified it.
+async fn verified_password(f: &Fixture, conn: &mut PgConnection) -> (Principal, PreparedPassword) {
+    let user = f.add_user(SEEDED_TENANT, EMAIL).await;
+    let prepared = f.auth.prepare_password(Password::new(PASSWORD.to_owned())).await.unwrap();
+    f.auth.set_password_on(conn, (SEEDED_TENANT, user), &prepared).await.unwrap();
+    (Principal { tenant_id: SEEDED_TENANT, user_id: user }, prepared)
+}
+
+/// The sessions `principal` has, revoked or not.
+async fn sessions_of(f: &Fixture, principal: Principal) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE tenant_id = $1 AND user_id = $2")
+        .bind(principal.tenant_id.0)
+        .bind(principal.user_id.0)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_session_starts_while_the_hash_verified_is_still_stored() {
+    let f = Fixture::new().await;
+    let mut conn = f.db.connect_as_app().await;
+    let (principal, verified) = verified_password(&f, &mut conn).await;
+
+    let from = (principal, ADDRESS);
+    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+
+    let tokens = started.unwrap();
+    assert_eq!(tokens.user_id, principal.user_id);
+    let authenticated = f.auth.authenticate(SEEDED_TENANT, tokens.access_token.expose()).await;
+    assert_eq!(authenticated.unwrap(), principal);
+    assert_eq!(sessions_of(&f, principal).await, 1);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_hash_replaced_after_it_was_verified_starts_no_session() {
+    let f = Fixture::new().await;
+    let mut conn = f.db.connect_as_app().await;
+    let (principal, verified) = verified_password(&f, &mut conn).await;
+    let replacement = Password::new(WRONG_PASSWORD.to_owned());
+    let replaced = f.auth.prepare_password(replacement).await.unwrap();
+    f.auth.set_password_on(&mut conn, (SEEDED_TENANT, principal.user_id), &replaced).await.unwrap();
+
+    let from = (principal, ADDRESS);
+    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+
+    assert_eq!(credential_refusal(started), CredentialRefusal::WrongPassword);
+    assert_eq!(sessions_of(&f, principal).await, 0);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_user_disabled_after_the_password_was_verified_starts_no_session() {
+    let f = Fixture::new().await;
+    let mut conn = f.db.connect_as_app().await;
+    let (principal, verified) = verified_password(&f, &mut conn).await;
+    f.auth.disable_user_on(&mut conn, (SEEDED_TENANT, principal.user_id)).await.unwrap();
+
+    let from = (principal, ADDRESS);
+    let started = f.auth.start_session_if_password_unchanged(&mut conn, from, &verified).await;
+
+    assert_eq!(credential_refusal(started), CredentialRefusal::UserDisabled);
+    assert_eq!(sessions_of(&f, principal).await, 0);
     f.finish().await;
 }

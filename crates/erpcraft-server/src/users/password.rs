@@ -4,7 +4,10 @@
 //! naming `password`) and revokes every session the user has: their access and refresh tokens
 //! stop working at once (their API keys do not, as erpcraft-auth keeps them), so a password
 //! change signs them out everywhere, the caller's own sessions included when they set their own.
-//! Answers `204 No Content`.
+//! A sign-in in progress with the old password is stopped too: erpcraft-auth locks the user's
+//! row first, and a sign-in re-checks the stored hash under a conflicting lock, so it is either
+//! refused or its session is revoked here (a write that waited for it fails with a
+//! serialization failure and runs again). Answers `204 No Content`.
 //!
 //! - **Users changing their own password** must give `current_password`, whatever rights they
 //!   also have on their own record (a System Manager too): a stolen access token alone must not

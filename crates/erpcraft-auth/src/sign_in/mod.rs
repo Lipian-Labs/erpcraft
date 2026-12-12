@@ -4,5 +4,6 @@
 
 mod attempts;
 mod flow;
+mod recheck;
 
 pub use flow::SignIn;

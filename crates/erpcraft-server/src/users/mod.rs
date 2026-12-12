@@ -16,6 +16,9 @@
 //!   erpcraft-auth's `_on` methods on the same connection, the read-back (no second permission
 //!   check: the route's own has passed) and the audit row (`stored.rs`), retried on a
 //!   serialization failure, replayed on a retry.
+//! - Setting a password and disabling stop a sign-in in progress too: erpcraft-auth's sign-in
+//!   re-checks the user under a row lock that conflicts with both writes (a write that waited
+//!   for a sign-in fails with a serialization failure and runs again, revoking its session).
 //! - No password reaches the idempotency table, the audit log or a log line: it is hashed with
 //!   argon2id before the transaction, request hashes leave it out, and the stored responses are
 //!   the user as read and empty `204`s.
