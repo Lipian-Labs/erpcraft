@@ -115,6 +115,15 @@ pub(crate) fn next_retry(
     (starts <= policy.max_elapsed).then_some(delay)
 }
 
+/// Whether a retry may still be sent once its wait is over, when the call's tries have then taken
+/// `elapsed` (`None`: the time cannot be measured): only if that is at most
+/// [`RetryPolicy::max_elapsed`]. [`next_retry`] judged the retry by the wait it asked for; a
+/// timer that fires late, or a host that was asleep, can still carry the retry past the
+/// deadline, and then the outcome before the wait reaches the caller instead.
+pub(crate) fn may_send_after_wait(policy: &RetryPolicy, elapsed: Option<Duration>) -> bool {
+    elapsed.is_some_and(|elapsed| elapsed <= policy.max_elapsed)
+}
+
 /// The doubling wait before retry number `retry`: `base_delay * 2^retry`, at most `max_delay`.
 pub(crate) fn backoff(policy: &RetryPolicy, retry: u32) -> Duration {
     let base = u64::try_from(policy.base_delay.as_millis()).unwrap_or(u64::MAX);
@@ -212,6 +221,16 @@ mod tests {
         let never = (0, Duration::ZERO);
         assert_eq!(next_retry(&RetryPolicy::NONE, never, Outcome::ConnectFailed), None);
         assert_eq!(next_retry(&policy, (0, Duration::MAX), Outcome::ConnectFailed), None);
+    }
+
+    #[test]
+    fn after_the_wait_a_retry_is_sent_up_to_the_deadline_and_not_after() {
+        let policy = RetryPolicy::default();
+        let past = DEFAULT_MAX_ELAPSED.saturating_add(Duration::from_nanos(1));
+        assert!(may_send_after_wait(&policy, Some(DEFAULT_MAX_ELAPSED)));
+        assert!(may_send_after_wait(&policy, Some(Duration::ZERO)));
+        assert!(!may_send_after_wait(&policy, Some(past)));
+        assert!(!may_send_after_wait(&policy, None));
     }
 
     #[test]

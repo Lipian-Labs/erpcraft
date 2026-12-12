@@ -6,7 +6,11 @@
 //! (reqwest's `fetch` transport takes no timeout here). No retry starts after the policy's
 //! deadline for the call (`max_elapsed`), measured from the start of its first try
 //! ([`crate::elapsed`]); a single try that outlasts it is still answered, and then the last
-//! failure is returned with no retry after it.
+//! failure is returned with no retry after it. The deadline is checked before each wait (the
+//! wait must end by it) and again after (a timer may fire late): past it then, the outcome
+//! before the wait is returned, so an answer's body is read before the wait. Where the time
+//! cannot be measured (a browser without `performance.now()`), the first try's outcome is
+//! returned and nothing is retried.
 //!
 //! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
 //! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
@@ -20,11 +24,30 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::elapsed::{CallStart, Elapsed};
 use crate::error::ClientError;
-use crate::retry::{Outcome, RetryPolicy, next_retry};
+use crate::retry::{Outcome, RetryPolicy, may_send_after_wait, next_retry};
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
 pub const DEFAULT_MAX_BODY: usize = 8_388_608;
+
+/// What came of one try: the call's result, or a wait before the next try with the result to
+/// return if the deadline passes during the wait.
+enum Try {
+    /// Return this.
+    Done(Result<Answer, ClientError>),
+    /// Wait `wait`, then try again, or return `held` if the deadline has passed by then.
+    Again { wait: Duration, held: Result<Answer, ClientError> },
+}
+
+impl Try {
+    /// Again after `wait`, holding `held`, or done with `held` when there is no wait.
+    fn after(wait: Option<Duration>, held: Result<Answer, ClientError>) -> Self {
+        match wait {
+            Some(wait) => Self::Again { wait, held },
+            None => Self::Done(held),
+        }
+    }
+}
 
 /// How calls are sent: the HTTP client, the retry policy, the time each try may take and the
 /// largest body read.
@@ -45,7 +68,9 @@ impl Transport {
     /// answer, whatever its status. A write without an idempotency key (the sign-in routes) is
     /// tried again only after a failure that certainly sent nothing: the server may have acted
     /// on a try it answered or saw, and a refresh token presented twice ends the session. No
-    /// retry starts past the policy's `max_elapsed` from the start of the first try.
+    /// retry starts past the policy's `max_elapsed` from the start of the first try: one whose
+    /// wait ends past it returns the outcome before the wait instead. Where the time cannot be
+    /// measured, only the first try is sent.
     ///
     /// # Errors
     /// [`ClientError::Transport`] when no answer came (after the retries a connection failure
@@ -60,36 +85,58 @@ impl Transport {
         prepared: &Prepared,
         started: &(dyn Elapsed + Sync),
     ) -> Result<Answer, ClientError> {
-        let replayable = is_replayable(prepared);
         let mut retry = 0_u32;
         loop {
-            let wait = match self.request(prepared).send().await {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let retry_after = header(response.headers(), RETRY_AFTER.as_str());
-                    let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
-                    let tries = (retry, started.elapsed());
-                    match next_retry(&self.policy, tries, outcome).filter(|_| replayable) {
-                        Some(wait) => wait,
-                        None => return self.read(response, prepared).await,
-                    }
-                }
-                Err(error) => {
-                    let wait = if may_retry_failure(&error, replayable) {
-                        let tries = (retry, started.elapsed());
-                        next_retry(&self.policy, tries, Outcome::ConnectFailed)
-                    } else {
-                        None
-                    };
-                    match wait {
-                        Some(wait) => wait,
-                        None => return Err(transport_error(error, prepared)),
-                    }
-                }
+            let (wait, held) = match self.try_once(prepared, (retry, started)).await {
+                Try::Done(result) => return result,
+                Try::Again { wait, held } => (wait, held),
             };
             sleep(wait).await;
+            if !may_send_after_wait(&self.policy, started.elapsed()) {
+                return held;
+            }
             retry = retry.saturating_add(1);
         }
+    }
+
+    /// Try number `retry` (0 for the first) of `prepared`, and whether another may follow.
+    async fn try_once(
+        &self,
+        prepared: &Prepared,
+        tries: (u32, &(dyn Elapsed + Sync)),
+    ) -> Try {
+        let replayable = is_replayable(prepared);
+        match self.request(prepared).send().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = header(response.headers(), RETRY_AFTER.as_str());
+                let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
+                let wait = self.wait_after(tries, outcome).filter(|_| replayable);
+                // Read now either way: the answer is what a retry past the deadline returns.
+                let held = self.read(response, prepared).await;
+                Try::after(wait, held)
+            }
+            Err(error) => {
+                let wait = if may_retry_failure(&error, replayable) {
+                    self.wait_after(tries, Outcome::ConnectFailed)
+                } else {
+                    None
+                };
+                let held = Err(transport_error(error, prepared));
+                Try::after(wait, held)
+            }
+        }
+    }
+
+    /// The wait before retry number `retry` after `outcome`, as [`next_retry`] decides when the
+    /// call's tries have taken what `started` says; `None` if that cannot be measured.
+    fn wait_after(
+        &self,
+        (retry, started): (u32, &(dyn Elapsed + Sync)),
+        outcome: Outcome<'_>,
+    ) -> Option<Duration> {
+        let elapsed = started.elapsed()?;
+        next_retry(&self.policy, (retry, elapsed), outcome)
     }
 
     /// One try of `prepared`.
@@ -315,8 +362,31 @@ mod tests {
         struct Took(Duration);
 
         impl Elapsed for Took {
-            fn elapsed(&self) -> Duration {
-                self.0
+            fn elapsed(&self) -> Option<Duration> {
+                Some(self.0)
+            }
+        }
+
+        /// A call whose time reads `first` once, then `later` on every read after.
+        struct Advancing {
+            reads: AtomicUsize,
+            first: Duration,
+            later: Duration,
+        }
+
+        impl Elapsed for Advancing {
+            fn elapsed(&self) -> Option<Duration> {
+                let read = self.reads.fetch_add(1, Ordering::SeqCst);
+                Some(if read == 0 { self.first } else { self.later })
+            }
+        }
+
+        /// A call whose time cannot be measured, as in a browser without `performance.now()`.
+        struct Unmeasured;
+
+        impl Elapsed for Unmeasured {
+            fn elapsed(&self) -> Option<Duration> {
+                None
             }
         }
 
@@ -383,6 +453,27 @@ mod tests {
             assert_eq!(answer.status, 503);
             let all = usize::try_from(RETRIES).unwrap().saturating_add(1);
             assert_eq!(tries.load(Ordering::SeqCst), all);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_retry_whose_wait_ends_past_the_deadline_returns_the_answer_before_it() {
+            let (base, tries) = always_unavailable();
+            // At the deadline when the first answer comes (a zero wait may start then), past it
+            // once the wait is over.
+            let past = DEADLINE.saturating_add(Duration::from_millis(1));
+            let late = Advancing { reads: AtomicUsize::new(0), first: DEADLINE, later: past };
+            let answer = transport().send_timed(&read_companies(&base), &late).await.unwrap();
+            assert_eq!(answer.status, 503);
+            assert_eq!(tries.load(Ordering::SeqCst), 1);
+            assert_eq!(late.reads.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn with_no_measure_of_time_only_the_first_try_is_sent() {
+            let (base, tries) = always_unavailable();
+            let answer = transport().send_timed(&read_companies(&base), &Unmeasured).await;
+            assert_eq!(answer.unwrap().status, 503);
+            assert_eq!(tries.load(Ordering::SeqCst), 1);
         }
     }
 }
