@@ -64,7 +64,9 @@ pub enum ClientMessage {
         id: u32,
         /// What to watch.
         target: Target,
-        /// Where to resume: events after this position are sent first. `None` starts from now.
+        /// Where to resume: events after this position are sent first. `None` starts from now:
+        /// no change made after [`ServerMessage::Subscribed`] is missed, and one committed just
+        /// before it may still be sent.
         after: Option<FeedCursor>,
     },
     /// Ends a subscription; unknown ids are ignored.

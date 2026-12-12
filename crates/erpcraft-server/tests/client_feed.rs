@@ -118,10 +118,16 @@ async fn a_record_subscription_gets_only_its_record() {
     let mut only_bolt = feed.subscribe_record(COMPANIES, bolt).expect("a valid path");
     tokio::time::timeout(WAIT, only_bolt.live()).await.expect("live in time").expect("accepted");
 
-    // Acme changes first; the first event the subscription yields is still Bolt's.
+    // Acme changes first. A subscription "from now" may still be sent a change committed just
+    // before it began (Bolt's create), never another record's: every event is Bolt's, and the
+    // change arrives.
     client.update(COMPANIES, RecordRef::Id(acme), &abbr("ACME")).await.expect("update");
     client.update(COMPANIES, RecordRef::Id(bolt), &abbr("BOLT")).await.expect("update");
-    let change = next_change(&mut only_bolt).await;
+    let mut change = next_change(&mut only_bolt).await;
+    if change.operation == Operation::Create {
+        assert_eq!(what(&change), (COMPANIES, bolt, Operation::Create, vec![]));
+        change = next_change(&mut only_bolt).await;
+    }
     assert_eq!(what(&change), (COMPANIES, bolt, Operation::Change, vec!["abbr"]));
 
     drop(only_bolt);
