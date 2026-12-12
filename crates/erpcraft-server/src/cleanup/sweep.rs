@@ -4,6 +4,11 @@
 //! transaction) per batch, until a batch comes back short or [`CleanupConfig::max_batches`]
 //! have run.
 //!
+//! Which statement comes next is decided by [`RunPlan`], which knows nothing of the database:
+//! before every statement but the run's first it asks whether the job was stopped, so a stop
+//! lets the statement in progress finish and no other start, the first statement of the second
+//! table included.
+//!
 //! Postgres has no `DELETE ... LIMIT`, so each statement picks its rows in a sub-select ordered
 //! by the clean-up index and limited, and deletes them by primary key. A key that a new request
 //! takes over between the pick and the delete (its `expires_at` moved forward) is kept: the
@@ -36,13 +41,31 @@ const DELETE_OLD_WINDOWS: &str = "DELETE FROM api_rate_limits AS r \
      WHERE r.bucket = old.bucket \
        AND r.window_start = old.window_start";
 
-/// Which table a sweep cleans.
+/// Which table a statement cleans, in the order a run cleans them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sweep {
+enum Table {
     /// `api_idempotency_keys`, rows past their expiry.
     IdempotencyKeys,
     /// `api_rate_limits`, windows older than the retention.
     RateLimitWindows,
+}
+
+impl Table {
+    /// The table a run cleans after this one, if any.
+    fn next(self) -> Option<Self> {
+        match self {
+            Self::IdempotencyKeys => Some(Self::RateLimitWindows),
+            Self::RateLimitWindows => None,
+        }
+    }
+
+    /// `error` as the failure of a statement on this table.
+    fn failed(self, error: sqlx::Error) -> CleanupError {
+        match self {
+            Self::IdempotencyKeys => CleanupError::IdempotencyKeys(error),
+            Self::RateLimitWindows => CleanupError::RateLimitWindows(error),
+        }
+    }
 }
 
 /// Why a run stopped. The rows deleted before the failure stay deleted (each batch commits on
@@ -66,7 +89,7 @@ impl CleanupError {
 }
 
 /// What one run deleted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Swept {
     /// Expired idempotency keys.
     pub(crate) keys: u64,
@@ -74,42 +97,95 @@ pub(crate) struct Swept {
     pub(crate) windows: u64,
 }
 
-/// One run: both tables, in batches.
+impl Swept {
+    /// Counts `deleted` rows of `table`.
+    fn add(&mut self, table: Table, deleted: u64) {
+        let count = match table {
+            Table::IdempotencyKeys => &mut self.keys,
+            Table::RateLimitWindows => &mut self.windows,
+        };
+        *count = count.saturating_add(deleted);
+    }
+}
+
+/// The order of one run's statements: which table the next one cleans, or that the run is over.
+#[derive(Debug)]
+struct RunPlan {
+    /// The table the next statement cleans; `None` once the run is over.
+    table: Option<Table>,
+    /// Statements run on the current table.
+    batches: u32,
+    /// Statements run in the whole run.
+    statements: u32,
+    /// Rows a full batch deletes.
+    batch_size: u64,
+    /// Statements per table at most.
+    max_batches: u32,
+}
+
+impl RunPlan {
+    fn new(config: &CleanupConfig) -> Self {
+        Self {
+            table: Some(Table::IdempotencyKeys),
+            batches: 0,
+            statements: 0,
+            batch_size: u64::from(config.batch_size.max(1)),
+            max_batches: config.max_batches.max(1),
+        }
+    }
+
+    /// The table of the next statement, or `None` when the run is over. `stopped` says whether
+    /// the job was stopped; it counts before every statement but the run's first.
+    fn next(&mut self, stopped: bool) -> Option<Table> {
+        if stopped && self.statements > 0 {
+            self.table = None;
+        }
+        self.table
+    }
+
+    /// Records that a statement on the current table deleted `deleted` rows: a short batch, or
+    /// the last batch a table may have, moves the run to the next table.
+    fn record(&mut self, deleted: u64) {
+        self.statements = self.statements.saturating_add(1);
+        self.batches = self.batches.saturating_add(1);
+        if deleted < self.batch_size || self.batches >= self.max_batches {
+            self.table = self.table.and_then(Table::next);
+            self.batches = 0;
+        }
+    }
+}
+
+/// One run: both tables, in batches, until done or until `stopped` says so between two
+/// statements.
 ///
 /// # Errors
 /// [`CleanupError`] naming the table whose delete failed.
-pub(crate) async fn run_once(pool: &PgPool, config: &CleanupConfig) -> Result<Swept, CleanupError> {
-    let keys = sweep(pool, Sweep::IdempotencyKeys, config).await;
-    let keys = keys.map_err(CleanupError::IdempotencyKeys)?;
-    let windows = sweep(pool, Sweep::RateLimitWindows, config).await;
-    let windows = windows.map_err(CleanupError::RateLimitWindows)?;
-    Ok(Swept { keys, windows })
-}
-
-/// Deletes from one table batch by batch; returns how many rows went.
-async fn sweep(pool: &PgPool, table: Sweep, config: &CleanupConfig) -> Result<u64, sqlx::Error> {
-    let batch_size = u64::from(config.batch_size.max(1));
-    let mut deleted: u64 = 0;
-    for _ in 0..config.max_batches.max(1) {
-        let batch = delete_batch(pool, table, config).await?;
-        deleted = deleted.saturating_add(batch);
-        if batch < batch_size {
-            break;
-        }
+pub(crate) async fn run_once(
+    pool: &PgPool,
+    config: &CleanupConfig,
+    stopped: impl Fn() -> bool,
+) -> Result<Swept, CleanupError> {
+    let mut plan = RunPlan::new(config);
+    let mut swept = Swept::default();
+    while let Some(table) = plan.next(stopped()) {
+        let deleted = delete_batch(pool, table, config).await;
+        let deleted = deleted.map_err(|error| table.failed(error))?;
+        swept.add(table, deleted);
+        plan.record(deleted);
     }
-    Ok(deleted)
+    Ok(swept)
 }
 
-/// One delete statement on the table `sweep` names; returns how many rows it removed.
+/// One delete statement on `table`; returns how many rows it removed.
 async fn delete_batch(
     pool: &PgPool,
-    sweep: Sweep,
+    table: Table,
     config: &CleanupConfig,
 ) -> Result<u64, sqlx::Error> {
     let limit = i64::from(config.batch_size.max(1));
-    let query = match sweep {
-        Sweep::IdempotencyKeys => sqlx::query(DELETE_EXPIRED_KEYS).bind(limit),
-        Sweep::RateLimitWindows => {
+    let query = match table {
+        Table::IdempotencyKeys => sqlx::query(DELETE_EXPIRED_KEYS).bind(limit),
+        Table::RateLimitWindows => {
             sqlx::query(DELETE_OLD_WINDOWS).bind(limit).bind(retention_secs(config))
         }
     };
@@ -126,6 +202,59 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// The tables a run cleans when its statements delete `deleted` rows in turn and the job is
+    /// stopped once `stop_after` statements have started.
+    fn statements(config: &CleanupConfig, deleted: &[u64], stop_after: usize) -> Vec<Table> {
+        let mut plan = RunPlan::new(config);
+        let mut tables = Vec::new();
+        let mut counts = deleted.iter();
+        while let Some(table) = plan.next(tables.len() >= stop_after) {
+            tables.push(table);
+            plan.record(counts.next().copied().unwrap_or(0));
+        }
+        tables
+    }
+
+    fn small() -> CleanupConfig {
+        CleanupConfig { batch_size: 2, max_batches: 3, ..CleanupConfig::default() }
+    }
+
+    #[test]
+    fn full_batches_continue_and_a_short_one_moves_to_the_next_table() {
+        use Table::{IdempotencyKeys as Keys, RateLimitWindows as Windows};
+        let tables = statements(&small(), &[2, 2, 1, 2, 0], usize::MAX);
+        assert_eq!(tables, [Keys, Keys, Keys, Windows, Windows]);
+    }
+
+    #[test]
+    fn a_table_gets_at_most_its_batches_per_run() {
+        use Table::{IdempotencyKeys as Keys, RateLimitWindows as Windows};
+        let tables = statements(&small(), &[2; 6], usize::MAX);
+        assert_eq!(tables, [Keys, Keys, Keys, Windows, Windows, Windows]);
+    }
+
+    #[test]
+    fn a_stop_lets_no_further_statement_start_not_even_on_the_second_table() {
+        // Stopped while the first statement runs: nothing follows it.
+        assert_eq!(statements(&small(), &[2, 2, 2], 1), [Table::IdempotencyKeys]);
+        // Stopped while the last key statement runs: the windows are not started.
+        let tables = statements(&small(), &[2, 1], 2);
+        assert_eq!(tables, [Table::IdempotencyKeys, Table::IdempotencyKeys]);
+        // A stop known before the run's first statement does not keep it from running: the
+        // job checks for a stop before it starts a run.
+        assert_eq!(statements(&small(), &[0, 0], 0), [Table::IdempotencyKeys]);
+    }
+
+    #[test]
+    fn deleted_rows_are_counted_per_table() {
+        let mut swept = Swept::default();
+        swept.add(Table::IdempotencyKeys, 2);
+        swept.add(Table::IdempotencyKeys, 1);
+        swept.add(Table::RateLimitWindows, u64::MAX);
+        swept.add(Table::RateLimitWindows, 1);
+        assert_eq!(swept, Swept { keys: 3, windows: u64::MAX });
+    }
 
     #[test]
     fn the_retention_is_bound_in_seconds_and_never_overflows() {

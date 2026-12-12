@@ -7,7 +7,8 @@
 //! - A run that fails is logged and the next one comes an interval later; the task never
 //!   panics.
 //! - It ends when [`CleanupJob::stop`] is called, when the job (and so the app state) is
-//!   dropped, or when the pool is closed. A run in progress when the runtime shuts down is
+//!   dropped, or when the pool is closed. A stop during a run lets the statement in progress
+//!   finish and starts no other: the run asks before each statement after its first. A run in progress when the runtime shuts down is
 //!   dropped where it waits: each batch is its own statement, so at most that batch is undone.
 //!
 //! Every server process runs its own job over the same tables. Two at once delete different
@@ -50,7 +51,7 @@ impl CleanupJob {
 /// Waits an interval, runs, and again, until the task must end.
 async fn run(pool: PgPool, config: CleanupConfig, mut stopped: watch::Receiver<bool>) {
     while pause(&pool, &mut stopped, &config).await {
-        match run_once(&pool, &config).await {
+        match run_once(&pool, &config, || stopping(&stopped)).await {
             Ok(swept) => {
                 tracing::debug!(keys = swept.keys, windows = swept.windows, "clean-up ran");
             }
@@ -74,4 +75,9 @@ async fn pause(pool: &PgPool, stopped: &mut watch::Receiver<bool>, config: &Clea
         () = pool.close_event() => false,
         () = tokio::time::sleep(config.interval) => true,
     }
+}
+
+/// Whether the job must end: stopped, or its handle dropped.
+fn stopping(stopped: &watch::Receiver<bool>) -> bool {
+    *stopped.borrow() || stopped.has_changed().is_err()
 }
