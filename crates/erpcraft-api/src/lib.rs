@@ -9,6 +9,7 @@
 mod changes;
 mod envelope;
 mod error;
+mod history;
 mod list;
 mod session;
 
@@ -18,6 +19,7 @@ pub use changes::{
 };
 pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
+pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 

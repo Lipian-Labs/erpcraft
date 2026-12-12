@@ -9,6 +9,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 - **Request id.** Every response carries `x-request-id` and the same value in `meta.request_id`: the client's own value when it is 1 to 128 bytes of visible ASCII, otherwise 16 random bytes in hexadecimal.
 - **Authentication.** `Authorization: Bearer <token>` with the tenant's name in `x-tenant`: erpcraft-auth looks every token up within one tenant, so the tenant must be named. The token's prefix says whether it is an access token (`kat_`) or an API key (`kak_`), and `AuthService::authenticate` or `authenticate_api_key` returns the `Principal`. Every refusal (no header, no tenant, an unknown tenant, a refresh token, an expired, revoked or unknown token) reads the same. Permission refusals from the store are `FORBIDDEN`, missing records `NOT_FOUND`, as the store tells them apart.
 - **Reads** run in a `REPEATABLE READ, READ ONLY` transaction, so the store's queries share one snapshot.
+- **A record's history** (`src/records/history.rs`) is `erpcraft_audit::history` behind the record gate, in one read-only transaction: a name is turned into the id through the record store (`read`), then erpcraft-audit checks read on the record (`erpcraft_permissions::authorize`) and reads one page of its rows by id, newest first. The cursor is the last row's id; when a page is full, one more row is looked for, so `has_more` is exact. Each row carries its id, the record's name then, the operation, the actor (`user` with an id, or `system` with a name), the time in ISO 8601 and the audit log's `changes` as stored (sensitive fields are never in it; personal ones are named without values).
 - **Writes** need an `idempotency-key` header (1 to 128 bytes of visible ASCII), or are refused with `IDEMPOTENCY_KEY_REQUIRED`. Each runs in one transaction whose first statement is `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: claim the key (insert its row with the SHA-256 of method, path and query, and body, per tenant and user), make the change through the store (which checks permissions and writes the audit row on the same connection), store the response (status, `data`, `Location`) on the key's row, commit. A retry with the same key and request gets the stored response, marked `idempotency-replayed: true`, with nothing run again; the same key with another request is `IDEMPOTENCY_KEY_REUSED`. Two requests with one key at once: the second waits on the first's row, then fails its serializable insert, and its retry replays. A serialization failure or deadlock, from the store or from the commit, runs the whole transaction again: 5 attempts in all, waiting 10, 20, 40 and 80 ms plus up to as much again of random jitter (`RetryPolicy`), then `UNAVAILABLE`.
 - **Rate limits** are counters in Postgres (`api_rate_limits`), one per bucket and fixed one-minute window, stepped by one `INSERT ... ON CONFLICT ... DO UPDATE SET hits = hits + 1 RETURNING` outside any write's transaction, so refused and rolled-back requests count. 60 a minute per client address for the sign-in routes and for requests with refused credentials, 600 per principal, 30 writes per principal (the defaults in `src/config/limits.rs`; `Config::rate_limits` overrides them). Over the limit is `RATE_LIMITED` with `Retry-After`. Every gated response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the window ends) of its tightest bucket. erpcraft-auth's own sign-in limits (per account, per address) apply too.
 - **Security headers** on every response: `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Frame-Options: DENY`.
@@ -24,6 +25,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 | `GET`, `PUT`, `PATCH`, `DELETE /api/v1/<plural>/{name}` | Read, replace, update, delete one record by name; delete answers `204` with no body |
 | `GET`, `PUT`, `PATCH`, `DELETE /api/v1/<plural>/by-id/{id}` | The same, by numeric id |
 | `GET`, `PUT /api/v1/<single>` | A single record type's one record (`/api/v1/tenant-settings`) |
+| `GET /api/v1/<plural>/{name}/history`, `GET /api/v1/<plural>/by-id/{id}/history` | The record's history: its audit rows (`erpcraft_api::HistoryEntry`), newest first, `?cursor=…&limit=…` (20 by default, 1 to 100); `meta.cursor` and `meta.has_more` |
 | `GET /api/v1/changes` | The change feed's WebSocket (`erpcraft_api::CHANGES_PATH`); see "Change feed" |
 | `POST /api/v1/auth/sign-in` | `SignInRequest` (the tenant by name) gives a `SessionResponse` |
 | `POST /api/v1/auth/refresh` | `RefreshRequest`, with `x-tenant`, gives a new pair |
@@ -114,10 +116,11 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/idempotency/key.rs` | `IdempotencyKey` and the request hash |
 | `src/idempotency/store.rs` | Claiming a key, saving and replaying its response, `REPLAYED_HEADER` |
 | `src/records/mod.rs` | Re-exports the record routes |
-| `src/records/table.rs` | `RouteTable` and `RouteTarget` |
+| `src/records/table.rs` | `RouteTable` and `RouteTarget`, and the history path of each record path by name or by id |
 | `src/records/mount.rs` | One method router per path, one handler per operation |
 | `src/records/context.rs` | `RecordContext`: what every record handler starts from |
 | `src/records/read.rs` | List and read |
+| `src/records/history.rs` | A record's history: the page of its audit rows, the cursor, the rows on the wire |
 | `src/records/write.rs` | Create, replace, update and delete: the idempotent, retried transaction |
 | `src/records/location.rs` | The `Location` of a created record |
 | `src/changes/mod.rs` | Declares the change feed's files and re-exports the feed and its route |
@@ -143,6 +146,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/auth_api.rs` | Sign-in, refresh, sign-out and their refusals |
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
 | `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |
+| `tests/history_api.rs` | A record's history: a created and changed record's rows by name and by id, paging and `has_more`, bad cursors and limits, and a record the user may not read answered as missing |
 | `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, health and readiness |
 
 ## Running the tests
@@ -171,6 +175,7 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 - **The feed listens through a connection outside the pool**, a pool of one built from the application pool's connect options (same server, database, login user and settings; no role switch, which `LISTEN` does not need). Held for good, a pooled listener took one of the requests' connections, and with `ERPCRAFT_DATABASE_MAX_CONNECTIONS=1` the only one, so requests and the feed's own reads timed out. Polling only when the pool has one connection was the other choice; it was not taken because it makes every change wait up to the fallback poll (5 s) in that configuration and still costs a pool of two half its connections. The price is one connection beyond the configured size, said in "Configuration".
 - **A handler is dropped where it waits when shutdown begins.** That leaves no session half-updated that matters: the session is dropped right after, and at every await a subscription's cursor names only what was already queued for the client (a cursor moves in the same step that queues its event or reset).
 - **An `auth` for another user on an open connection is `BAD_REQUEST` and closes the connection**, not `UNAUTHENTICATED`, which tells a client to send its token again.
+- **A record's history reads as the record does.** Its history is shown to exactly the users who may read the record (erpcraft-audit asks the same permission check), and a refusal is answered as a missing record (404 `NOT_FOUND`, "No such record."), as a read is. The values in `changes` are the ones a reader of the record already sees: the record store has no field-level read rules yet (`permlevel`), and when it gets them the history must hide the same fields.
 - **Replays do not check permissions again.** A replay returns the stored response even if the user has lost read access since the write. It stays that way: a replay is only for the same tenant and user, with a byte-identical request, within the key's 24-hour life, and it hands back what that user was already sent.
 
 ## Not yet
@@ -180,6 +185,7 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 - CORS: the browser UI decides its origins; the browser test of the client settles the headers (issue #48).
 - A test that connects to Postgres over TLS: `sslmode=require` and `verify-full` build but nothing connects that way yet (issue #47).
 - Deleting a record through the API can leave its attachments' content queued for erpcraft-files' sweep, and nothing in this server runs the sweep: the sweeper needs a consumer (issue #45).
-- Background jobs and the history route of the audit log.
+- Background jobs.
+- The history of a single record type's record (its audit rows are keyed by the tenant, and erpcraft-audit checks read on a record id), and of a deleted record (erpcraft-audit refuses it as missing).
 - Change feed: filters on a record type's subscription (the list API has none yet), a user's own notifications (no notification record type exists yet), and submit and cancel beyond passing the audit log's operation through. Users restricted by user permissions do not see deletes (see Decisions). A catch-up checks each row's permission on its own (up to the catch-up limit per subscription), and reads past other tenants' rows in the audit log's order.
 - Tenant names outside ASCII in `x-tenant`.

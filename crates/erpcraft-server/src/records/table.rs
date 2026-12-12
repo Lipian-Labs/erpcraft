@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use erpcraft_api::HISTORY_SEGMENT;
 use erpcraft_meta::{ItemKey, Operation, Route, RouteSet, Schema, routes};
 
 use crate::app::StartError;
@@ -42,6 +43,9 @@ impl RouteTarget {
 #[derive(Debug)]
 pub(crate) struct RouteTable {
     targets: HashMap<String, Arc<RouteTarget>>,
+    /// The history path of each readable record path named by name or by id
+    /// (`<item path>/history`), and the item path's target.
+    histories: HashMap<String, Arc<RouteTarget>>,
 }
 
 impl RouteTable {
@@ -59,19 +63,48 @@ impl RouteTable {
                 add_route(target, route)?;
             }
         }
-        let targets = targets.into_iter().map(|(path, target)| (path, Arc::new(target))).collect();
-        Ok(Self { targets })
+        let targets: HashMap<String, Arc<RouteTarget>> =
+            targets.into_iter().map(|(path, target)| (path, Arc::new(target))).collect();
+        let histories = histories_of(&targets)?;
+        Ok(Self { targets, histories })
     }
 
-    /// What `path` (a template, as matched) serves.
+    /// What `path` (a template, as matched) serves: a record path's target, or for a history
+    /// path, the target of the record path it belongs to.
     pub(crate) fn get(&self, path: &str) -> Option<&Arc<RouteTarget>> {
-        self.targets.get(path)
+        self.targets.get(path).or_else(|| self.histories.get(path))
     }
 
-    /// Every path template and what it serves, to mount.
+    /// Every record path template and what it serves, to mount.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &RouteTarget)> {
         self.targets.iter().map(|(path, target)| (path.as_str(), target.as_ref()))
     }
+
+    /// Every history path template, to mount.
+    pub(crate) fn history_paths(&self) -> impl Iterator<Item = &str> {
+        self.histories.keys().map(String::as_str)
+    }
+}
+
+/// The history path of every record path that reads one record by name or by id. A single
+/// record type's record has none: its audit rows are keyed by the tenant, and the history
+/// read checks permission on a record id.
+fn histories_of(
+    targets: &HashMap<String, Arc<RouteTarget>>,
+) -> Result<HashMap<String, Arc<RouteTarget>>, StartError> {
+    let mut histories = HashMap::new();
+    for (path, target) in targets {
+        let by_key = matches!(target.item_key, Some(ItemKey::Name | ItemKey::Id));
+        if !by_key || target.status_of(Operation::Read).is_none() {
+            continue;
+        }
+        let history = format!("{path}/{HISTORY_SEGMENT}");
+        if targets.contains_key(&history) {
+            return Err(StartError::BadRoute(format!("GET {history}: a record route has it")));
+        }
+        histories.insert(history, Arc::clone(target));
+    }
+    Ok(histories)
 }
 
 fn new_target(set: &RouteSet, route: &Route) -> RouteTarget {
@@ -118,6 +151,21 @@ mod tests {
         let by_id = table.get("/api/v1/companies/by-id/{id}").unwrap();
         assert_eq!(by_id.item_key, Some(ItemKey::Id));
         assert_eq!(by_id.status_of(Operation::Create), None);
+    }
+
+    #[test]
+    fn records_by_name_and_by_id_have_a_history_path_and_a_single_record_has_none() {
+        let table = table();
+        let by_name = table.get("/api/v1/companies/{name}/history").unwrap();
+        assert_eq!(
+            (by_name.record_type.as_str(), by_name.item_key),
+            ("company", Some(ItemKey::Name))
+        );
+        let by_id = table.get("/api/v1/companies/by-id/{id}/history").unwrap();
+        assert_eq!(by_id.item_key, Some(ItemKey::Id));
+        assert!(table.get("/api/v1/tenant-settings/history").is_none());
+        assert!(table.history_paths().all(|path| path.ends_with("/history")));
+        assert!(table.history_paths().all(|path| table.iter().all(|(other, _)| other != path)));
     }
 
     #[test]

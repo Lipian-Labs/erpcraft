@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! A record's history route against a real Postgres: the audit rows of a created and changed
+//! record, newest first, by name and by id; paging with a cursor; and a record the user may not
+//! read, answered exactly as a missing one. Built only with `--features postgres-tests`.
+
+// Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
+#![cfg(test)]
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+
+use common::{COMPANY, Fixture, OTHER_COMPANY, US, User};
+
+const COMPANIES: &str = "/api/v1/companies";
+
+fn company(name: &str, abbr: &str) -> Value {
+    json!({ "company_name": name, "abbr": abbr, "country": US, "default_currency": "USD" })
+}
+
+async fn manager(fixture: &Fixture) -> User {
+    fixture.user("manager@example.com", &["System Manager"]).await
+}
+
+/// Creates the company `name` and changes its tax id once per value in `tax_ids`, as `user`.
+async fn create_and_change(fixture: &Fixture, user: &User, (name, tax_ids): (&str, &[&str])) {
+    let body = company(name, "HL");
+    let created = fixture.write(user, (Method::POST, COMPANIES), (Some(&body), "create")).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    let path = format!("{COMPANIES}/{}", name.replace(' ', "%20"));
+    for (step, tax_id) in tax_ids.iter().enumerate() {
+        let patch = json!({ "tax_id": tax_id });
+        let key = format!("change-{step}");
+        let changed = fixture.write(user, (Method::PATCH, &path), (Some(&patch), &key)).await;
+        assert_eq!(changed.status, StatusCode::OK, "{changed:?}");
+    }
+}
+
+fn entries(reply: &common::Reply) -> &Vec<Value> {
+    reply.body["data"].as_array().expect("a history's data is an array")
+}
+
+fn operations(reply: &common::Reply) -> Vec<&str> {
+    entries(reply).iter().map(|entry| entry["operation"].as_str().unwrap()).collect()
+}
+
+fn ids(reply: &common::Reply) -> Vec<i64> {
+    entries(reply).iter().map(|entry| entry["id"].as_i64().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_created_then_changed_record_has_its_rows_newest_first() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    create_and_change(&fixture, &user, ("Hist Ltd", &["T-1"])).await;
+    let path = "/api/v1/companies/Hist%20Ltd/history";
+    let by_name = fixture.call(&user, (Method::GET, path), None).await;
+    assert_eq!(by_name.status, StatusCode::OK, "{by_name:?}");
+    by_name.assert_request_id_matches();
+    assert_eq!(operations(&by_name), ["change", "create"]);
+    let listed = ids(&by_name);
+    let [newest, oldest] = listed.as_slice() else { panic!("two rows: {by_name:?}") };
+    assert!(newest > oldest, "{by_name:?}");
+    assert_eq!(by_name.body["meta"]["has_more"], json!(false));
+    assert_eq!(by_name.body["meta"]["cursor"], Value::Null);
+
+    let change = &entries(&by_name)[0];
+    assert_eq!(change["record_name"], json!("Hist Ltd"));
+    let user_id = user.principal.user_id.0;
+    assert_eq!(change["actor"], json!({ "kind": "user", "user_id": user_id }));
+    let at = change["at"].as_str().unwrap();
+    assert!(at.len() == 20 && at.ends_with('Z') && at.as_bytes()[10] == b'T', "{at}");
+    let changed: Vec<&str> = change["changes"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["field"].as_str().unwrap())
+        .collect();
+    assert!(changed.contains(&"tax_id"), "{change}");
+
+    let id = fixture.company_id("Hist Ltd").await.unwrap();
+    let uri = format!("/api/v1/companies/by-id/{id}/history");
+    let by_id = fixture.call(&user, (Method::GET, &uri), None).await;
+    assert_eq!(by_id.status, StatusCode::OK, "{by_id:?}");
+    assert_eq!(by_id.body["data"], by_name.body["data"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_history_pages_by_cursor_and_says_exactly_when_more_follow() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    // Four rows: the create and three changes.
+    create_and_change(&fixture, &user, ("Paged Ltd", &["T-1", "T-2", "T-3"])).await;
+    let path = "/api/v1/companies/Paged%20Ltd/history";
+    let first = fixture.call(&user, (Method::GET, &format!("{path}?limit=2")), None).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    assert_eq!(operations(&first), ["change", "change"]);
+    assert_eq!(first.body["meta"]["has_more"], json!(true));
+    let cursor = first.body["meta"]["cursor"].as_str().unwrap();
+
+    // The second page is full too, but nothing is older: no cursor.
+    let uri = format!("{path}?limit=2&cursor={cursor}");
+    let second = fixture.call(&user, (Method::GET, &uri), None).await;
+    assert_eq!(second.status, StatusCode::OK, "{second:?}");
+    assert_eq!(operations(&second), ["change", "create"]);
+    assert_eq!(second.body["meta"]["has_more"], json!(false));
+    assert_eq!(second.body["meta"]["cursor"], Value::Null);
+
+    let mut all: Vec<i64> = ids(&first).into_iter().chain(ids(&second)).collect();
+    let listed = all.clone();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all.dedup();
+    assert_eq!(all, listed, "four distinct rows, newest first");
+
+    let everything = fixture.call(&user, (Method::GET, path), None).await;
+    assert_eq!(ids(&everything), listed);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_bad_cursor_or_limit_is_a_bad_request() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    for query in ["cursor=abc", "cursor=0", "cursor=-4", "limit=0", "limit=101"] {
+        let uri = format!("/api/v1/companies/Test%20Co/history?{query}");
+        let reply = fixture.call(&user, (Method::GET, &uri), None).await;
+        let bad = (StatusCode::BAD_REQUEST, Some("BAD_REQUEST"));
+        assert_eq!((reply.status, reply.code()), bad, "{query}: {reply:?}");
+    }
+    fixture.finish().await;
+}
+
+/// What a client is shown of a reply: status, error code and message.
+fn shown(reply: &common::Reply) -> (StatusCode, Value, Value) {
+    (reply.status, reply.body["error"]["code"].clone(), reply.body["error"]["message"].clone())
+}
+
+/// Checks the history at `path` reads, for `user`, exactly as the history of a record that does
+/// not exist.
+async fn assert_history_reads_as_missing(fixture: &Fixture, user: &User, path: &str) {
+    let hidden = fixture.call(user, (Method::GET, path), None).await;
+    let no_name = "/api/v1/companies/No%20Such%20Co/history";
+    let missing = fixture.call(user, (Method::GET, no_name), None).await;
+    assert_eq!((missing.status, missing.code()), (StatusCode::NOT_FOUND, Some("NOT_FOUND")));
+    let no_id = "/api/v1/companies/by-id/999999/history";
+    let missing_by_id = fixture.call(user, (Method::GET, no_id), None).await;
+    assert_eq!(shown(&missing_by_id), shown(&missing));
+    assert_eq!(shown(&hidden), shown(&missing), "{hidden:?}");
+    hidden.assert_request_id_matches();
+}
+
+#[tokio::test]
+async fn a_user_who_may_not_read_the_record_is_told_it_is_missing() {
+    let fixture = Fixture::new().await;
+    let nobody = fixture.user("nobody@example.com", &[]).await;
+    assert_history_reads_as_missing(&fixture, &nobody, "/api/v1/companies/Test%20Co/history")
+        .await;
+    let by_id = format!("/api/v1/companies/by-id/{COMPANY}/history");
+    assert_history_reads_as_missing(&fixture, &nobody, &by_id).await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_user_held_to_one_company_reads_only_its_history() {
+    let fixture = Fixture::new().await;
+    let user = fixture.user("held@example.com", &["Accounts Manager"]).await;
+    fixture.restrict_to_company(&user, COMPANY).await;
+    let own = format!("/api/v1/companies/by-id/{COMPANY}/history");
+    let own = fixture.call(&user, (Method::GET, &own), None).await;
+    assert_eq!(own.status, StatusCode::OK, "{own:?}");
+    let other = format!("/api/v1/companies/by-id/{OTHER_COMPANY}/history");
+    assert_history_reads_as_missing(&fixture, &user, &other).await;
+    assert_history_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co/history")
+        .await;
+    fixture.finish().await;
+}

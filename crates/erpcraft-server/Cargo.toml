@@ -20,6 +20,8 @@ postgres-tests = []
 axum = { version = "0.8.4", features = ["ws"] }
 # The wire shapes shared with erpcraft-client: the envelope, error codes, sign-in bodies.
 erpcraft-api = { path = "../erpcraft-api" }
+# A record's history route reads the audit log through its permission-checked `history`.
+erpcraft-audit = { path = "../erpcraft-audit" }
 # Sign-in, sessions, access tokens and API keys, and the principal a request speaks for.
 erpcraft-auth = { path = "../erpcraft-auth" }
 # The platform schema whose record types the routes are built from.
@@ -110,6 +112,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "client_feed"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "history_api"
 required-features = ["postgres-tests"]
 
 [lints]
