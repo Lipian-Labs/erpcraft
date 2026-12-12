@@ -68,10 +68,10 @@ impl Table {
     }
 }
 
-/// Why a run stopped. The rows deleted before the failure stay deleted (each batch commits on
-/// its own); the next run carries on.
+/// Why a clean-up run stopped. The rows deleted before the failure stay deleted (each batch
+/// commits on its own); the next run carries on.
 #[derive(Debug, Error)]
-pub(crate) enum CleanupError {
+pub enum CleanupError {
     /// Deleting expired idempotency keys failed.
     #[error("expired idempotency keys could not be deleted")]
     IdempotencyKeys(#[source] sqlx::Error),
@@ -82,22 +82,22 @@ pub(crate) enum CleanupError {
 
 impl CleanupError {
     /// `true` when the pool is closed: the server is stopping, and the job ends.
-    pub(crate) fn is_pool_closed(&self) -> bool {
+    pub fn is_pool_closed(&self) -> bool {
         let (Self::IdempotencyKeys(error) | Self::RateLimitWindows(error)) = self;
         matches!(error, sqlx::Error::PoolClosed)
     }
 }
 
-/// What one run deleted.
+/// What one clean-up run deleted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Swept {
+pub struct CleanupReport {
     /// Expired idempotency keys.
-    pub(crate) keys: u64,
+    pub keys: u64,
     /// Old rate-limit windows.
-    pub(crate) windows: u64,
+    pub windows: u64,
 }
 
-impl Swept {
+impl CleanupReport {
     /// Counts `deleted` rows of `table`.
     fn add(&mut self, table: Table, deleted: u64) {
         let count = match table {
@@ -155,6 +155,20 @@ impl RunPlan {
     }
 }
 
+/// Runs one clean-up now on `pool`, which must act as the application role, with `config`'s
+/// batch sizes and retention (its interval plays no part), and returns what it deleted. The
+/// background job started with the app state runs the same, on its interval; this is for a
+/// scheduler of an embedding application's own, and for tests.
+///
+/// # Errors
+/// [`CleanupError`] naming the table whose delete failed.
+pub async fn run_cleanup(
+    pool: &PgPool,
+    config: &CleanupConfig,
+) -> Result<CleanupReport, CleanupError> {
+    run_once(pool, config, || false).await
+}
+
 /// One run: both tables, in batches, until done or until `stopped` says so between two
 /// statements.
 ///
@@ -164,16 +178,16 @@ pub(crate) async fn run_once(
     pool: &PgPool,
     config: &CleanupConfig,
     stopped: impl Fn() -> bool,
-) -> Result<Swept, CleanupError> {
+) -> Result<CleanupReport, CleanupError> {
     let mut plan = RunPlan::new(config);
-    let mut swept = Swept::default();
+    let mut report = CleanupReport::default();
     while let Some(table) = plan.next(stopped()) {
         let deleted = delete_batch(pool, table, config).await;
         let deleted = deleted.map_err(|error| table.failed(error))?;
-        swept.add(table, deleted);
+        report.add(table, deleted);
         plan.record(deleted);
     }
-    Ok(swept)
+    Ok(report)
 }
 
 /// One delete statement on `table`; returns how many rows it removed.
@@ -248,12 +262,12 @@ mod tests {
 
     #[test]
     fn deleted_rows_are_counted_per_table() {
-        let mut swept = Swept::default();
-        swept.add(Table::IdempotencyKeys, 2);
-        swept.add(Table::IdempotencyKeys, 1);
-        swept.add(Table::RateLimitWindows, u64::MAX);
-        swept.add(Table::RateLimitWindows, 1);
-        assert_eq!(swept, Swept { keys: 3, windows: u64::MAX });
+        let mut report = CleanupReport::default();
+        report.add(Table::IdempotencyKeys, 2);
+        report.add(Table::IdempotencyKeys, 1);
+        report.add(Table::RateLimitWindows, u64::MAX);
+        report.add(Table::RateLimitWindows, 1);
+        assert_eq!(report, CleanupReport { keys: 3, windows: u64::MAX });
     }
 
     #[test]

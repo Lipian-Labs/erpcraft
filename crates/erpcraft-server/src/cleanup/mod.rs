@@ -7,3 +7,4 @@ mod job;
 mod sweep;
 
 pub(crate) use job::CleanupJob;
+pub use sweep::{CleanupError, CleanupReport, run_cleanup};

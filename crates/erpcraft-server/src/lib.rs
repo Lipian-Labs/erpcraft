@@ -34,6 +34,7 @@ mod respond;
 
 pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
+pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
     CleanupConfig, Config, DEFAULT_LISTEN, FeedConfig, InvalidRange, IpRange, PoolSettings,
     RateLimits, RetryPolicy, Settings, SettingsError, TrustedProxies,
