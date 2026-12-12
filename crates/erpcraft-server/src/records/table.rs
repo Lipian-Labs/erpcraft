@@ -11,6 +11,7 @@ use erpcraft_api::HISTORY_SEGMENT;
 use erpcraft_meta::{ItemKey, Operation, Route, RouteSet, Schema, routes};
 
 use crate::app::StartError;
+use crate::users::is_replaced;
 
 /// What one path of the API serves.
 #[derive(Debug)]
@@ -49,7 +50,8 @@ pub(crate) struct RouteTable {
 }
 
 impl RouteTable {
-    /// The table of `schema`'s routes.
+    /// The table of `schema`'s routes, but for the generic operations the user routes replace
+    /// (`crate::users`, the create of users).
     ///
     /// # Errors
     /// [`StartError::Schema`] if the routes can't be described, [`StartError::BadRoute`] if two
@@ -58,6 +60,9 @@ impl RouteTable {
         let mut targets: HashMap<String, RouteTarget> = HashMap::new();
         for set in routes(schema).map_err(StartError::Schema)? {
             for route in &set.routes {
+                if is_replaced(&set.record_type, route.operation) {
+                    continue;
+                }
                 let target =
                     targets.entry(route.path.clone()).or_insert_with(|| new_target(&set, route));
                 add_route(target, route)?;

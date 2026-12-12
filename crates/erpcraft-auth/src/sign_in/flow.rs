@@ -15,6 +15,11 @@
 //!
 //! The whole attempt is one transaction: the record of a refusal is committed before the error
 //! is returned, and a successful sign-in's session commits with its record.
+//!
+//! Once argon2 has accepted the password, the user is looked at again under a row lock
+//! (`recheck.rs`): a password reset or a disable that committed while argon2 ran refuses the
+//! attempt (recorded as a failure, as a wrong password is), and one that comes after waits for
+//! this sign-in and revokes its session.
 
 use std::net::IpAddr;
 
@@ -26,6 +31,7 @@ use crate::password::{Password, StoredHash, verify_password};
 use crate::service::{AuthService, run_blocking};
 use crate::session::{SessionStart, SessionTokens, start_session};
 use crate::sign_in::attempts::{Attempt, Outcome, limit_refusal, lock, record};
+use crate::sign_in::recheck::recheck;
 use crate::user::Email;
 
 /// What a client sends to sign in.
@@ -44,6 +50,12 @@ struct Account {
     id: UserId,
     enabled: bool,
     password_hash: Option<StoredHash>,
+}
+
+/// A user whose password was accepted, and the hash it was verified against.
+struct Verified {
+    user_id: UserId,
+    hash: StoredHash,
 }
 
 impl AuthService {
@@ -93,7 +105,8 @@ impl AuthService {
 
     /// The user the credentials belong to, or why they are refused. The password is checked
     /// against a hash every time (the dummy one when there is no real one), except when it is
-    /// longer than sign-in will hash.
+    /// longer than sign-in will hash. An accepted password is then checked again against what
+    /// is stored now, under a lock on the user's row ([`recheck`]).
     async fn check_credentials(
         &self,
         conn: &mut PgConnection,
@@ -113,7 +126,14 @@ impl AuthService {
         } else {
             run_blocking(move || verify_password(&password, &stored)).await?
         };
-        Ok(verdict(account.as_ref(), password_matches))
+        let accepted = verdict(account.as_ref(), password_matches);
+        let verified = match accepted.and_then(|user_id| with_hash(account, user_id)) {
+            Ok(verified) => verified,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let principal = Principal { tenant_id: attempt.tenant, user_id: verified.user_id };
+        let still = recheck(conn, principal, &verified.hash).await?;
+        Ok(still.map(|()| verified.user_id))
     }
 }
 
@@ -154,6 +174,12 @@ fn verdict(account: Option<&Account>, password_matches: bool) -> Result<UserId, 
         return Err(CredentialRefusal::UserDisabled);
     }
     Ok(account.id)
+}
+
+/// The user `verdict` accepted and the hash their password was verified against.
+fn with_hash(account: Option<Account>, user_id: UserId) -> Result<Verified, CredentialRefusal> {
+    let hash = account.and_then(|account| account.password_hash);
+    hash.map(|hash| Verified { user_id, hash }).ok_or(CredentialRefusal::NoPassword)
 }
 
 #[cfg(test)]

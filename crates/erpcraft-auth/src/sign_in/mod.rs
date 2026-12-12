@@ -4,5 +4,8 @@
 
 mod attempts;
 mod flow;
+mod recheck;
 
 pub use flow::SignIn;
+
+pub(crate) use attempts::account_lock;

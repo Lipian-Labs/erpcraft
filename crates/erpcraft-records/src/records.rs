@@ -4,12 +4,15 @@
 use std::sync::Arc;
 
 use erpcraft_api::Record;
+use erpcraft_auth::TenantId;
 use erpcraft_meta::Schema;
 use sqlx::PgConnection;
 
 use crate::error::RecordError;
 use crate::ops::{self, ChangeKind};
 use crate::scope::{Key, Page, PageRequest, Scope, Stored};
+use crate::shape::Shape;
+use crate::store::load_record;
 
 /// Create, read, replace, update, delete and list for every standalone and single record type
 /// of a checked schema, from its definitions alone.
@@ -128,4 +131,28 @@ impl Records {
     ) -> Result<Page, RecordError> {
         ops::list(&self.schema, conn, (scope, page)).await
     }
+
+    /// The stored record `id` of standalone record type `record_type` in `tenant`, in the shape
+    /// [`Records::read`] gives, with **no permission check**: only for a caller that has already
+    /// authorized the operation itself (the server's user administration, which reads back the
+    /// user it just created or disabled); never for a request's own read.
+    ///
+    /// # Errors
+    /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record
+    /// type, which has no id), [`RecordError::NotFound`], [`RecordError::Database`].
+    pub async fn load_without_permission_check(
+        &self,
+        conn: &mut PgConnection,
+        (record_type, tenant, id): (&str, TenantId, i64),
+    ) -> Result<Stored, RecordError> {
+        let shape = Shape::of(&self.schema, record_type)?;
+        if shape.is_single() {
+            return Err(RecordError::NotAllowedHere(SINGLE_HAS_NO_ID));
+        }
+        let record = load_record(conn, &shape, (tenant.0, id)).await?;
+        Ok(Stored { id: Some(id), record })
+    }
 }
+
+/// Why [`Records::load_without_permission_check`] refuses a single record type.
+const SINGLE_HAS_NO_ID: &str = "A single record type's record has no id to load it by.";

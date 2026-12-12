@@ -12,6 +12,7 @@ mod error;
 mod history;
 mod list;
 mod session;
+mod users;
 
 pub use changes::{
     CHANGES_PATH, Change, ClientMessage, FeedCursor, MAX_SUBSCRIPTIONS, Operation, ServerMessage,
@@ -22,6 +23,7 @@ pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
+pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
 
 /// A record as it travels: a JSON object keyed by field name. Link fields carry the target's
 /// name, money is a decimal string, and table fields are arrays of row objects.

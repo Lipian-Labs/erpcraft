@@ -4,9 +4,10 @@
 //! internal messages or which part of a credential was wrong. The HTTP status always comes from
 //! `ErrorCode::status`.
 
-use erpcraft_api::{ApiError, ErrorCode};
+use erpcraft_api::{ApiError, ErrorCode, ErrorDetail};
 use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
+use erpcraft_auth::user::UserFieldError;
 use erpcraft_permissions::PermissionError;
 use erpcraft_records::RecordError;
 
@@ -154,8 +155,41 @@ fn auth_error(error: &AuthError) -> ApiError {
             ErrorCode::RateLimited,
             "Too many failed sign-ins. Wait for the seconds the Retry-After header gives.",
         ),
+        AuthError::InvalidUser(field) => {
+            let issue = field.to_string();
+            let detail = ErrorDetail { field: user_field_name(*field).to_owned(), issue };
+            invalid_fields(detail)
+        }
+        AuthError::WeakPassword(violation) => {
+            let issue = violation.to_string();
+            invalid_fields(ErrorDetail { field: PASSWORD_FIELD.to_owned(), issue })
+        }
+        AuthError::EmailTaken => ApiError::new(
+            ErrorCode::Conflict,
+            "Another user of this tenant already has this email. Use another, or find that user.",
+        ),
+        AuthError::NotFound => record_error(&RecordError::NotFound),
         AuthError::Database(error) => database_error(error),
         _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
+    }
+}
+
+/// The field of a user administration body that holds a password.
+const PASSWORD_FIELD: &str = "password";
+
+/// A validation failure naming one field.
+fn invalid_fields(detail: ErrorDetail) -> ApiError {
+    ApiError::new(ErrorCode::ValidationFailed, "Some fields are not valid; details names them.")
+        .with_details(vec![detail])
+}
+
+/// The body field (and User record field) erpcraft-auth refused.
+fn user_field_name(field: UserFieldError) -> &'static str {
+    match field {
+        UserFieldError::Email => "email",
+        UserFieldError::FullName => "full_name",
+        UserFieldError::Language => "language",
+        UserFieldError::TimeZone => "time_zone",
     }
 }
 
@@ -172,6 +206,7 @@ fn database_error(error: &sqlx::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use erpcraft_api::ErrorDetail;
+    use erpcraft_auth::password::PolicyViolation;
     use erpcraft_auth::{CredentialRefusal, TokenRefusal};
     use erpcraft_core::permissions::Refusal;
 
@@ -272,6 +307,22 @@ mod tests {
         let wrong = AuthError::InvalidCredentials(CredentialRefusal::WrongPassword);
         let unknown = AuthError::InvalidCredentials(CredentialRefusal::UnknownEmail);
         assert_eq!(api_error(&ServerError::Auth(wrong)), api_error(&ServerError::Auth(unknown)));
+    }
+
+    #[test]
+    fn user_administration_refusals_name_the_field_and_never_its_value() {
+        let email = api_error(&ServerError::Auth(AuthError::InvalidUser(UserFieldError::Email)));
+        assert_eq!((email.code, email.code.status()), (ErrorCode::ValidationFailed, 422));
+        let fields: Vec<&str> = email.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!(fields, ["email"]);
+        let short = PolicyViolation::TooShort { min: 12 };
+        let weak = api_error(&ServerError::Auth(AuthError::WeakPassword(short)));
+        let fields: Vec<&str> = weak.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!((weak.code, fields), (ErrorCode::ValidationFailed, vec!["password"]));
+        let taken = api_error(&ServerError::Auth(AuthError::EmailTaken));
+        assert_eq!((taken.code, taken.code.status()), (ErrorCode::Conflict, 409));
+        let missing = api_error(&ServerError::Auth(AuthError::NotFound));
+        assert_eq!(missing, api_error(&ServerError::Records(RecordError::NotFound)));
     }
 
     #[test]

@@ -11,6 +11,8 @@
 //!   availability"): sessions, idempotency keys and rate-limit counters are rows in Postgres, so
 //!   any server can answer any request, and a write whose commit was lost is safe to retry with
 //!   its idempotency key.
+//! - User administration (create, set a password, disable) has routes of its own beside the
+//!   record routes, through erpcraft-auth, which the generic record writes can't stand in for.
 //! - The change feed (#14) is a WebSocket at `erpcraft_api::CHANGES_PATH`: signed-in users
 //!   subscribe to record types or records and are told, as JSON text frames, which records
 //!   they may read changed. It reads the audit log, so it keeps no state of its own either.
@@ -31,6 +33,7 @@ mod idempotency;
 mod rate_limit;
 mod records;
 mod respond;
+mod users;
 
 pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;

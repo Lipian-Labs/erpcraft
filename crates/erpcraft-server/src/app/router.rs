@@ -2,11 +2,11 @@
 //! [`app`]: the whole router.
 //!
 //! From the outside in: the edge layer (request id, timeout, envelope for everything, response
-//! headers), the panic catcher, the body limit; then the routes: the record routes behind the
-//! record gate (authentication and rate limits), the sign-in routes and the change feed's
-//! WebSocket behind the address gate (the feed authenticates with its first message), and the
-//! health routes with no gate. A path no route has, and a method a path does not take,
-//! get Axum's bare 404 and 405, which the edge layer turns into envelopes.
+//! headers), the panic catcher, the body limit; then the routes: the record routes and the user
+//! administration routes behind the record gate (authentication and rate limits), the sign-in
+//! routes and the change feed's WebSocket behind the address gate (the feed authenticates with
+//! its first message), and the health routes with no gate. A path no route has, and a method a
+//! path does not take, get Axum's bare 404 and 405, which the edge layer turns into envelopes.
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -20,13 +20,15 @@ use crate::edge::{edge, panic_response};
 use crate::health::health_routes;
 use crate::rate_limit::{address_gate, record_gate};
 use crate::records::record_routes;
+use crate::users::user_routes;
 
 /// The router of the whole API over `state`. Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the gates read the client address
 /// from the connection (and, when the peer is a trusted proxy, from `X-Forwarded-For`).
 pub fn app(state: AppState) -> Router {
-    let records =
-        record_routes(state.routes()).route_layer(from_fn_with_state(state.clone(), record_gate));
+    let records = record_routes(state.routes())
+        .merge(user_routes(state.routes()))
+        .route_layer(from_fn_with_state(state.clone(), record_gate));
     let auth = auth_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
     let changes = change_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
     Router::new()
