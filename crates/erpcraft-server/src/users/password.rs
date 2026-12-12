@@ -13,11 +13,16 @@
 //!   also have on their own record (a System Manager too): a stolen access token alone must not
 //!   become a permanent takeover. Without it the answer is 422 naming `current_password`; a wrong
 //!   one is refused exactly as a wrong password at sign-in (401 `UNAUTHENTICATED`, "Invalid
-//!   credentials"), through erpcraft-auth's `verify_current_password_on`. A wrong current
-//!   password is not counted against the sign-in limits: a failure recorded in the write's
-//!   transaction rolls back with it, and recording it in a transaction of its own would split
-//!   the check from the write. Guessing is bounded by the write rate limit (and each guess costs
-//!   an argon2id verification).
+//!   credentials"), through erpcraft-auth's `verify_current_password_on`, which also refuses an
+//!   account locked by failed sign-ins before it looks at the password. A wrong current password
+//!   counts against the sign-in limits as a failed sign-in does: once the write's transaction
+//!   has rolled back, erpcraft-auth's `record_failed_password_check` records it in
+//!   `sign_in_attempts` in a transaction of its own (a failure recorded in the write's
+//!   transaction would roll back with it), under the advisory lock a sign-in with the account's
+//!   email takes, with the client address the gates know. So guessing locks the account as at
+//!   the sign-in form; the write rate limit bounds it too. A failure to record it is logged as a
+//!   WARN with the request id and does not change the answer. A successful change records no
+//!   attempt, so it never clears the account's failures (only a successful sign-in does).
 //! - **Someone else's password** needs Write on that user's record (an administrator's reset);
 //!   `current_password` is not needed there, and is ignored if sent (never verified, never
 //!   stored). A user the caller may not read is answered as a missing one.
@@ -27,15 +32,23 @@
 //! caller, on a pooled connection of its own, so that the 422 comes before any hashing; then the
 //! new password is hashed (argon2id). In the write's transaction: whether the named user is the
 //! caller (again, authoritatively) or the caller has Write on them, the current password's
-//! verification (on a blocking thread while the transaction is open), and the write.
+//! verification (on a blocking thread while the transaction is open), the write, and the
+//! security event.
+//!
+//! Every password set leaves one row in `security_events` (erpcraft-audit's
+//! `record_security_event`), written in the write's transaction so it commits or rolls back with
+//! the password: the tenant, whose password, who set it, the time, and whether it was the user's
+//! own change or an administrator's reset. A replay writes nothing again.
 //!
 //! Neither password enters the idempotency hash (method and path only: it is a fast, unsalted
 //! SHA-256 the application role can read back, so a password in it could be found by guessing),
 //! the stored response (the empty `204`), the audit log (a password changes no field of the User
-//! record, so no row is written, `super::stored`) or a log line. A retry with the same key
+//! record, so no row is written, `super::stored`), the security event (which holds no password,
+//! hash or length) or a log line. A retry with the same key
 //! replays the first answer whatever passwords it carries (a client makes a new key for a new
 //! password).
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -43,9 +56,10 @@ use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use erpcraft_api::{ErrorDetail, PasswordRequest};
+use erpcraft_audit::{SecurityEvent, record_security_event};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::PreparedPassword;
-use erpcraft_auth::{AuthError, Principal};
+use erpcraft_auth::{AuthError, Principal, TenantId};
 use erpcraft_records::RecordError;
 use sqlx::{Postgres, Transaction};
 
@@ -53,6 +67,7 @@ use super::access::{SelfAllowed, find_for_write, is_self};
 use super::context::{UserContext, user_name};
 use super::write::{Change, Plan, from_auth, no_content, respond};
 use crate::app::AppState;
+use crate::edge::ClientAddress;
 use crate::idempotency::{IdempotencyKey, Reply, request_hash};
 use crate::respond::ServerError;
 
@@ -74,16 +89,23 @@ pub(crate) struct PasswordPlan {
     password: PreparedPassword,
     /// The current password as typed, if given; shared so a retried transaction verifies again.
     current: Option<Arc<Password>>,
+    /// The client's address, as the gates see it, for recording a wrong current password.
+    client: IpAddr,
 }
+
+/// What a password request carries besides its context.
+type PasswordParts =
+    (Result<Path<String>, PathRejection>, Result<Bytes, BytesRejection>, IpAddr);
 
 /// `PUT` on a user's password.
 pub(crate) async fn put_password(
     State(state): State<AppState>,
     context: UserContext,
+    ClientAddress(client): ClientAddress,
     name: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let plan = prepare(&state, &context, (name, body)).await;
+    let plan = prepare(&state, &context, (name, body, client)).await;
     respond(&state, &context, plan).await
 }
 
@@ -91,7 +113,7 @@ pub(crate) async fn put_password(
 async fn prepare(
     state: &AppState,
     context: &UserContext,
-    (name, body): (Result<Path<String>, PathRejection>, Result<Bytes, BytesRejection>),
+    (name, body, client): PasswordParts,
 ) -> Result<Plan, ServerError> {
     let key = IdempotencyKey::from_headers(&context.headers)?;
     let name = user_name(name)?;
@@ -107,7 +129,7 @@ async fn prepare(
     let password =
         state.auth().prepare_password(new).await.map_err(|error| from_auth(state, error))?;
     let hash = request_hash(context.method.as_str(), &context.path, &[]);
-    let change = Change::Password(PasswordPlan { name, password, current });
+    let change = Change::Password(PasswordPlan { name, password, current, client });
     Ok(Plan { key, hash, change })
 }
 
@@ -123,7 +145,8 @@ async fn names_the_caller(
 }
 
 /// Sets the password of `plan`'s user, as `principal`, in the write's transaction: their own
-/// once the current password is verified, someone else's with Write on them.
+/// once the current password is verified, someone else's with Write on them; then records the
+/// security event in the same transaction.
 pub(crate) async fn set_password(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -133,15 +156,55 @@ pub(crate) async fn set_password(
     let target = find_for_write(state, tx, named).await?;
     let tenant = principal.tenant_id;
     let auth = state.auth();
-    if target.is_self {
+    let event = if target.is_self {
         let current = plan.current.as_ref().ok_or_else(current_password_required)?;
         let verified =
             auth.verify_current_password_on(tx, (tenant, target.id), Arc::clone(current)).await;
         verified.map_err(|error| from_auth(state, error))?;
-    }
+        SecurityEvent::PasswordChanged { user: target.id }
+    } else {
+        SecurityEvent::PasswordReset { user: target.id, by: principal.user_id }
+    };
     let set = auth.set_password_on(tx, (tenant, target.id), &plan.password).await;
     set.map_err(|error| from_auth(state, error))?;
+    record_password_event(tx, tenant, event).await?;
     Ok(no_content())
+}
+
+/// Writes the security event of a password set (`event`, of `tenant`) in the write's
+/// transaction, after the password: it commits or rolls back with it.
+pub(crate) async fn record_password_event(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: TenantId,
+    event: SecurityEvent,
+) -> Result<(), ServerError> {
+    record_security_event(tx, tenant, event)
+        .await
+        .map_err(|error| ServerError::Records(RecordError::Audit(error)))
+}
+
+/// After a password write failed and its transaction has ended: when the failure was a wrong
+/// current password (only users changing their own are asked for one), records it as a failed
+/// sign-in attempt on the caller's account, in erpcraft-auth's own transaction, so it counts
+/// towards the lockout. A failure to record it is a WARN with the request id; the answer stays
+/// the refusal.
+pub(crate) async fn record_wrong_current_password(
+    state: &AppState,
+    context: &UserContext,
+    (plan, error): (&PasswordPlan, &ServerError),
+) {
+    if !matches!(error, ServerError::Auth(AuthError::InvalidCredentials(_))) {
+        return;
+    }
+    let principal = context.principal;
+    let attempt = (principal.tenant_id, principal.user_id, plan.client);
+    if let Err(failure) = state.auth().record_failed_password_check(attempt).await {
+        tracing::warn!(
+            request_id = %context.request_id.as_str(),
+            error = %failure,
+            "a wrong current password could not be recorded as a failed sign-in"
+        );
+    }
 }
 
 /// The 422 for users changing their own password without giving the current one.

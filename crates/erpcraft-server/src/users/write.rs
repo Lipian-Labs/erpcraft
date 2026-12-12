@@ -21,7 +21,7 @@ use sqlx::{Postgres, Transaction};
 use super::context::UserContext;
 use super::create::{NewUserPlan, create_user};
 use super::disable::disable_user;
-use super::password::{PasswordPlan, set_password};
+use super::password::{PasswordPlan, record_wrong_current_password, set_password};
 use crate::app::AppState;
 use crate::db::{begin_serializable, retry_delay};
 use crate::idempotency::{self, Claim, Claimed, IdempotencyKey, REQUEST_HASH_BYTES, Reply};
@@ -51,19 +51,26 @@ pub(crate) struct Plan {
     pub(crate) change: Change,
 }
 
-/// The response to a user write: the stored or replayed reply, or the error.
+/// The response to a user write: the stored or replayed reply, or the error. A password write
+/// refused for a wrong current password is recorded as a failed sign-in once its transaction
+/// has ended (`super::password`).
 pub(crate) async fn respond(
     state: &AppState,
     context: &UserContext,
     plan: Result<Plan, ServerError>,
 ) -> Response {
-    let outcome = match plan {
-        Ok(plan) => run(state, context, &plan).await,
-        Err(error) => Err(error),
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(error) => return error_response(&error, &context.request_id),
     };
-    match outcome {
+    match run(state, context, &plan).await {
         Ok((reply, replayed)) => reply.respond(&context.request_id, replayed),
-        Err(error) => error_response(&error, &context.request_id),
+        Err(error) => {
+            if let Change::Password(password) = &plan.change {
+                record_wrong_current_password(state, context, (password, &error)).await;
+            }
+            error_response(&error, &context.request_id)
+        }
     }
 }
 

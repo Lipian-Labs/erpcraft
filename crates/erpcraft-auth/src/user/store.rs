@@ -192,8 +192,10 @@ impl AuthService {
     /// stored argon2id hash on tokio's blocking threads, as at sign-in (the dummy hash when the
     /// user has none, so the answer takes as long; nothing when it is longer than sign-in will
     /// hash), and argon2 compares in constant time. A refusal is
-    /// [`AuthError::InvalidCredentials`], as a wrong password at sign-in; it is not recorded in
-    /// `sign_in_attempts` (see the module documentation of erpcraft-server's password route).
+    /// [`AuthError::InvalidCredentials`], as a wrong password at sign-in. It is not recorded in
+    /// `sign_in_attempts` here, since the caller's transaction rolls back on it: the caller
+    /// records it once that transaction has ended, with
+    /// [`AuthService::record_failed_password_check`], so it counts towards the lockout.
     /// Shared (`Arc`) so a caller that runs its transaction again can verify again.
     ///
     /// The user's row is locked first (`FOR NO KEY UPDATE`, the mode `set_password_on` takes),

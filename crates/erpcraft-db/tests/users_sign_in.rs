@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! erpcraft-auth's sign-in service against the migrated database (#60): every refusal the issue
 //! names (wrong password, disabled user, expired and revoked tokens, another tenant's token,
-//! a reused refresh token, a locked account, an address over its limit, a revoked API key), and
+//! a reused refresh token, a locked account, an address over its limit, a revoked API key, wrong
+//! current passwords recorded as failures), and
 //! the guarantees around them, among them the re-check a sign-in makes after argon2 (a session
 //! starts only while the hash verified is still stored and the user still enabled). Built only
 //! with `--features postgres-tests`.
@@ -327,6 +328,25 @@ async fn repeated_failures_lock_the_account_for_the_window() {
     assert!(matches!(locked, Err(AuthError::AccountLocked { retry_at: at }) if at == retry_at));
     f.clock.advance(ACCOUNT_FAILURE_WINDOW);
     assert!(f.sign_in(SEEDED_TENANT, (EMAIL, PASSWORD)).await.is_ok());
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn wrong_current_passwords_lock_the_account_and_a_password_change_clears_nothing() {
+    let f = Fixture::new().await;
+    let user = f.add_user(SEEDED_TENANT, EMAIL).await;
+    let attempt = (SEEDED_TENANT, user, ADDRESS);
+    for _ in 1..ACCOUNT_MAX_FAILURES {
+        f.auth.record_failed_password_check(attempt).await.unwrap();
+    }
+    // A successful password change records no attempt, so the failures before it still count.
+    let new_password = "a much longer and newer passphrase";
+    f.auth.set_password(SEEDED_TENANT, user, Password::new(new_password.to_owned())).await.unwrap();
+    f.auth.record_failed_password_check(attempt).await.unwrap();
+    let locked = f.sign_in(SEEDED_TENANT, (EMAIL, new_password)).await;
+    assert!(matches!(locked, Err(AuthError::AccountLocked { .. })), "{locked:?}");
+    let nobody = f.auth.record_failed_password_check((SEEDED_TENANT, UserId(i64::MAX), ADDRESS));
+    assert!(matches!(nobody.await, Err(AuthError::NotFound)));
     f.finish().await;
 }
 
