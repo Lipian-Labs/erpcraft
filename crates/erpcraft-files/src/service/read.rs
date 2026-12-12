@@ -2,7 +2,8 @@
 // Ported from the Frappe framework (frappe/core/doctype/file/file.py),
 // Copyright (c) 2022, Frappe Technologies Pvt. Ltd. and Contributors, MIT.
 // Modified by the ERPCraft contributors: translated to Rust, 2026-12-10.
-//! [`AttachmentService::download`] and [`AttachmentService::list`]: only for a user who may read
+//! [`AttachmentService::get`], [`AttachmentService::download`] and [`AttachmentService::list`]:
+//! only for a user who may read
 //! the record the files belong to (Frappe's `File.is_downloadable` and `has_permission`, which
 //! ask read of the attached document). Frappe lets anyone read a file that is not private;
 //! ERPCraft has no public files yet, so the record is always checked.
@@ -20,6 +21,24 @@ use crate::service::{
 use crate::store::{ContentStore, StorageError};
 
 impl<S: ContentStore> AttachmentService<S> {
+    /// The attachment `id` of the principal's tenant, without its content: its row, for a user
+    /// who may read its record.
+    ///
+    /// # Errors
+    /// [`FileError::NotFound`] if the tenant has no such attachment (another tenant's lands
+    /// here), [`FileError::Refused`] if the user may not read its record, or
+    /// [`FileError::Database`].
+    pub async fn get(
+        &self,
+        conn: &mut PgConnection,
+        (principal, id): (Principal, i64),
+    ) -> Result<Attachment, FileError> {
+        let attachment = load_attachment(conn, (principal.tenant_id, id)).await?;
+        let operation = (principal, attachment.record(), PermissionType::Read);
+        authorize_on_record(conn, &self.schema, operation).await?;
+        Ok(attachment)
+    }
+
     /// The attachment `id` of the principal's tenant, with its content.
     ///
     /// The content is checked against the row's size and digest before it is handed out, so a

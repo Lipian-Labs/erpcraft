@@ -6,6 +6,7 @@
 mod cleanup;
 mod env;
 mod feed;
+mod files;
 mod limits;
 mod proxies;
 mod settings;
@@ -13,6 +14,7 @@ mod settings;
 pub use cleanup::CleanupConfig;
 pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
 pub use feed::FeedConfig;
+pub use files::{ContentStoreConfig, DEFAULT_S3_REGION, FilesConfig, S3StoreConfig};
 pub use limits::{RateLimits, RetryPolicy};
 pub use proxies::{InvalidRange, IpRange, TrustedProxies};
 pub use settings::{Config, PoolSettings};

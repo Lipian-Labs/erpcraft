@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`AppState`]: what every handler shares. Nothing in it changes after start: the pool, the
-//! sign-in service, the record store, the route table, the configuration, the change feed
-//! (whose reader it starts) and the clean-up job (which it starts). Everything a request
-//! changes lives in Postgres.
+//! sign-in service, the record store, the route table, the configuration, the attachment service
+//! (when a content store is configured), the change feed (whose reader it starts) and the
+//! clean-up job (which it starts). Everything a request changes lives in Postgres, or in the
+//! content store every server shares.
 
 use std::sync::Arc;
 
 use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::{AuthError, AuthService};
+use erpcraft_files::{ObjectContentStore, StorageError};
 use erpcraft_meta::MetaError;
 use erpcraft_records::Records;
 use sqlx::postgres::PgPool;
 use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
+use crate::attachments::{Attachments, attachment_service, open_content_store};
 use crate::changes::ChangeFeed;
 use crate::cleanup::CleanupJob;
 use crate::config::Config;
@@ -36,6 +39,10 @@ pub enum StartError {
     /// clean-up job can't start.
     #[error("the change feed and the clean-up job need a Tokio runtime to start in")]
     NoRuntime(#[source] TryCurrentError),
+    /// The configured content store could not be opened (its folder can't be created, or the
+    /// S3 settings are refused). The message names no path, bucket or key.
+    #[error("the attachments' content store could not be opened")]
+    Files(#[source] StorageError),
 }
 
 /// What every handler shares; cheap to clone.
@@ -51,6 +58,7 @@ struct Inner {
     records: Records,
     routes: RouteTable,
     config: Config,
+    attachments: Option<Arc<Attachments>>,
     feed: ChangeFeed,
     cleanup: CleanupJob,
 }
@@ -58,41 +66,71 @@ struct Inner {
 impl AppState {
     /// The state for `pool`, with the system clock, the platform schema and `config`.
     ///
-    /// Starts the change feed's reader on the current Tokio runtime.
+    /// Opens the content store `config.files` names, and starts the change feed's reader and the
+    /// clean-up job on the current Tokio runtime.
     ///
     /// # Errors
-    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, or
-    /// there is no Tokio runtime.
+    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, the
+    /// content store can't be opened, or there is no Tokio runtime.
     pub fn new(pool: PgPool, config: Config) -> Result<Self, StartError> {
         Self::with_clock(pool, Arc::new(SystemClock), config)
     }
 
     /// The state for `pool` reading the time from `clock` (a test's fake one), the platform
     /// schema and `config`. The sign-in service gets the same clock, and the server measures a
-    /// sign-in lock's `Retry-After` against it, so the two never disagree. Starts the change
-    /// feed's reader on the current Tokio runtime.
+    /// sign-in lock's `Retry-After` against it, so the two never disagree. Opens the content
+    /// store `config.files` names (none leaves attachments off), and starts the change feed's
+    /// reader and the clean-up job on the current Tokio runtime.
     ///
     /// # Errors
-    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, or
-    /// there is no Tokio runtime.
+    /// [`StartError`] if the sign-in service can't start, the schema's routes are refused, the
+    /// content store can't be opened, or there is no Tokio runtime.
     pub fn with_clock(
         pool: PgPool,
         clock: Arc<dyn Clock>,
         config: Config,
     ) -> Result<Self, StartError> {
+        let store = open_content_store(&config.files)?;
+        Self::start(pool, clock, (config, store))
+    }
+
+    /// The state for `pool` with the system clock, the platform schema and `config`, storing
+    /// attachments' content in `store` instead of the store `config.files` names (a test's
+    /// in-memory one, or a store an embedding program built itself); `config.files`' upload
+    /// limit still applies.
+    ///
+    /// # Errors
+    /// As [`AppState::new`].
+    pub fn with_content_store(
+        pool: PgPool,
+        config: Config,
+        store: ObjectContentStore,
+    ) -> Result<Self, StartError> {
+        Self::start(pool, Arc::new(SystemClock), (config, Some(store)))
+    }
+
+    /// Builds the state, the attachment service over `store` when there is one.
+    fn start(
+        pool: PgPool,
+        clock: Arc<dyn Clock>,
+        (config, store): (Config, Option<ObjectContentStore>),
+    ) -> Result<Self, StartError> {
         let auth = AuthService::new(pool.clone(), Arc::clone(&clock)).map_err(StartError::Auth)?;
         let schema = Arc::new(erpcraft_core::platform_schema().map_err(StartError::Schema)?);
         let routes = RouteTable::build(&schema)?;
+        let attachments = store.map(|store| Arc::new(attachment_service(store, &schema, &config)));
         let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
-        let cleanup = CleanupJob::start(pool.clone(), &config.cleanup)?;
+        let cleanup = CleanupJob::start(pool.clone(), &config.cleanup, attachments.clone())?;
         let records = Records::new(schema);
-        let inner = Inner { pool, auth, clock, records, routes, config, feed, cleanup };
+        let inner =
+            Inner { pool, auth, clock, records, routes, config, attachments, feed, cleanup };
         Ok(Self { inner: Arc::new(inner) })
     }
 
-    /// Stops the clean-up job (expired idempotency keys, old rate-limit windows): a run in
-    /// progress finishes its current statement and none follows. Call it when the server
-    /// starts shutting down; the job also ends when the state is dropped or the pool closed.
+    /// Stops the clean-up job (expired idempotency keys, old rate-limit windows, the attachment
+    /// sweep): a run in progress finishes its current statement and none follows. Call it when
+    /// the server starts shutting down; the job also ends when the state is dropped or the pool
+    /// closed.
     pub fn stop_cleanup(&self) {
         self.inner.cleanup.stop();
     }
@@ -137,5 +175,10 @@ impl AppState {
 
     pub(crate) fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    /// The attachment service, or `None` when no content store is configured.
+    pub(crate) fn attachments(&self) -> Option<&Attachments> {
+        self.inner.attachments.as_deref()
     }
 }

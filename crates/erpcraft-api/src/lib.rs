@@ -6,6 +6,7 @@
 //! always present (`null` when absent). This crate is data only: no I/O, no HTTP library, and it
 //! builds for native targets and `wasm32`.
 
+mod attachments;
 mod changes;
 mod envelope;
 mod error;
@@ -14,6 +15,9 @@ mod list;
 mod session;
 mod users;
 
+pub use attachments::{
+    ATTACHMENTS_SEGMENT, AttachmentInfo, CONTENT_SEGMENT, FILES_PATH, UploadQuery,
+};
 pub use changes::{
     CHANGES_PATH, Change, ClientMessage, FeedCursor, MAX_SUBSCRIPTIONS, Operation, ServerMessage,
     Target,

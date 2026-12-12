@@ -18,9 +18,16 @@
 //! Every server process runs its own job over the same tables. Two at once delete different
 //! rows or wait on each other's row locks and find the rows gone; nothing is deleted twice or
 //! wrongly.
+//!
+//! When the server has an attachment service, each successful run that was not stopped also
+//! sweeps up to `crate::attachments`' sweep limit of queued attachment contents (erpcraft-files'
+//! `AttachmentService::sweep`), the consumer of the queue a deleted record or attachment fills;
+//! the server also sweeps after each request that deleted one. Two sweeps at once take
+//! different contents or skip a busy one (its advisory lock), which the next sweep takes.
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgPool;
@@ -28,6 +35,7 @@ use tokio::sync::watch;
 
 use super::sweep::{CleanupError, CleanupReport, run_once};
 use crate::app::StartError;
+use crate::attachments::{Attachments, sweep_on_schedule};
 use crate::config::CleanupConfig;
 
 /// The clean-up task's handle: stopping it, or dropping it, ends the task.
@@ -37,16 +45,21 @@ pub(crate) struct CleanupJob {
 }
 
 impl CleanupJob {
-    /// Starts the task over `pool` with `config` on the current Tokio runtime.
+    /// Starts the task over `pool` with `config` on the current Tokio runtime; with
+    /// `attachments`, each run also sweeps the attachment content no row needs any more.
     ///
     /// # Errors
     /// [`StartError::NoRuntime`] outside a Tokio runtime.
-    pub(crate) fn start(pool: PgPool, config: &CleanupConfig) -> Result<Self, StartError> {
+    pub(crate) fn start(
+        pool: PgPool,
+        config: &CleanupConfig,
+        attachments: Option<Arc<Attachments>>,
+    ) -> Result<Self, StartError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(StartError::NoRuntime)?;
         let (stop, stopped) = watch::channel(false);
         // Detached: the task ends by itself on stop, when this handle is dropped, or when the
         // pool is closed.
-        drop(runtime.spawn(run(pool, config.clone(), stopped)));
+        drop(runtime.spawn(run(pool, config.clone(), (stopped, attachments))));
         Ok(Self { stop })
     }
 
@@ -56,12 +69,22 @@ impl CleanupJob {
     }
 }
 
-/// The task: the clean-up of `pool` on `config`'s schedule.
-async fn run(pool: PgPool, config: CleanupConfig, stopped: watch::Receiver<bool>) {
+/// The task: the clean-up of `pool` on `config`'s schedule, then the attachment sweep (when
+/// there is an attachment service) unless the run failed or the job was stopped meanwhile. A
+/// failed sweep is logged by `sweep_on_schedule` and does not fail the run.
+async fn run(
+    pool: PgPool,
+    config: CleanupConfig,
+    (stopped, attachments): (watch::Receiver<bool>, Option<Arc<Attachments>>),
+) {
     let closed = pool.close_event();
-    let (pool, config) = (&pool, &config);
+    let (pool, config, attachments) = (&pool, &config, attachments.as_deref());
     let sweep = move |stopped: watch::Receiver<bool>| async move {
-        run_once(pool, config, || stopping(&stopped)).await
+        let report = run_once(pool, config, || stopping(&stopped)).await;
+        if let Some(files) = attachments.filter(|_| report.is_ok() && !stopping(&stopped)) {
+            sweep_on_schedule(files, pool).await;
+        }
+        report
     };
     Schedule { interval: config.interval, stopped, closed, run: sweep }.drive().await;
 }

@@ -25,6 +25,7 @@ use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, UserType};
 use erpcraft_auth::{AuthService, Principal, TenantId};
+use erpcraft_files::ObjectContentStore;
 use erpcraft_server::{AppState, Config, PoolSettings, TENANT_HEADER, app, connect_lazy};
 use serde_json::Value;
 use sqlx::postgres::PgPool;
@@ -116,11 +117,7 @@ impl Fixture {
     /// The app reading the time from `clock`; the fixture's own sign-in service (which makes
     /// users and keys) keeps the system clock.
     pub async fn with_clock(config: Config, clock: Arc<dyn Clock>) -> Self {
-        let settings = PoolSettings {
-            max_connections: NonZeroU32::new(4).expect("4 is not zero"),
-            ..PoolSettings::default()
-        };
-        Self::build(config, clock, settings).await
+        Self::build(config, clock, test_pool_settings()).await
     }
 
     /// Like [`Fixture::with_config`], with the app's pool following `settings` (its role is
@@ -129,12 +126,26 @@ impl Fixture {
         Self::build(config, Arc::new(SystemClock), settings).await
     }
 
+    /// Like [`Fixture::with_config`], with attachments' content kept in `store` (a test's
+    /// in-memory one, shared with the test through its clone).
+    pub async fn with_content_store(config: Config, store: ObjectContentStore) -> Self {
+        let db = TestDb::new().await;
+        let pool = app_pool(&db, test_pool_settings());
+        let state =
+            AppState::with_content_store(pool.clone(), config, store).expect("build the app state");
+        Self::over(db, pool, state)
+    }
+
     async fn build(config: Config, clock: Arc<dyn Clock>, settings: PoolSettings) -> Self {
         let db = TestDb::new().await;
-        let settings = PoolSettings { role: Some(APP_ROLE.to_owned()), ..settings };
-        let pool = connect_lazy(db.admin.clone().database(&db.name), &settings);
-        let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).expect("start auth");
+        let pool = app_pool(&db, settings);
         let state = AppState::with_clock(pool.clone(), clock, config).expect("build the app state");
+        Self::over(db, pool, state)
+    }
+
+    /// The fixture of `state`, built over `pool` on `db`.
+    fn over(db: TestDb, pool: PgPool, state: AppState) -> Self {
+        let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).expect("start auth");
         let router = app(state.clone()).layer(MockConnectInfo(CLIENT));
         Self { db, pool, auth, router, state }
     }
@@ -228,6 +239,20 @@ impl Fixture {
     ) -> Reply {
         self.send(request(Some(user), (method, uri), (body, Some(key)))).await
     }
+}
+
+/// The app pool's settings in tests: four connections.
+fn test_pool_settings() -> PoolSettings {
+    PoolSettings {
+        max_connections: NonZeroU32::new(4).expect("4 is not zero"),
+        ..PoolSettings::default()
+    }
+}
+
+/// The app's pool over `db`, following `settings`, acting as the application role.
+fn app_pool(db: &TestDb, settings: PoolSettings) -> PgPool {
+    let settings = PoolSettings { role: Some(APP_ROLE.to_owned()), ..settings };
+    connect_lazy(db.admin.clone().database(&db.name), &settings)
 }
 
 /// Sends `request` through `router` and reads the reply.

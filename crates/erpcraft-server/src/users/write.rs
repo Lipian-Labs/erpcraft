@@ -10,8 +10,8 @@
 //! A new password is checked and hashed before the transaction ([`Change`] holds it hashed), so
 //! a retried transaction does not hash again and no lock is held while argon2 runs.
 //!
-//! The retry loop ([`run`]) is the twin of `crate::records`' `write.rs` `run`: a change to one is
-//! made to both.
+//! The retry loop ([`run`]) is the twin of `crate::records`' and `crate::attachments`' `write.rs`
+//! `run`: a change to one is made to all.
 
 use axum::http::StatusCode;
 use axum::response::Response;

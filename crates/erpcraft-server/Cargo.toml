@@ -28,6 +28,9 @@ erpcraft-auth = { path = "../erpcraft-auth" }
 erpcraft-core = { path = "../erpcraft-core" }
 # The migrations the binary embeds, so readiness can tell whether the database has them all.
 erpcraft-db = { path = "../erpcraft-db" }
+# Attachments: the upload checks, the content store (a shared folder or S3) and the service the
+# attachment routes and the sweep go through.
+erpcraft-files = { path = "../erpcraft-files" }
 # The route descriptions mounted here.
 erpcraft-meta = { path = "../erpcraft-meta" }
 # The change feed checks each event with the same permission calls the record store makes.
@@ -125,6 +128,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "users_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "attachments_api"
 required-features = ["postgres-tests"]
 
 [lints]

@@ -8,6 +8,8 @@ use erpcraft_api::{ApiError, ErrorCode, ErrorDetail};
 use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_auth::user::UserFieldError;
+use erpcraft_files::FileError;
+use erpcraft_files::checks::CheckError;
 use erpcraft_permissions::PermissionError;
 use erpcraft_records::RecordError;
 
@@ -81,9 +83,58 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
         ServerError::NotReady(_) | ServerError::ReadinessFailed(_) => {
             ApiError::new(ErrorCode::Unavailable, UNAVAILABLE_MESSAGE)
         }
+        ServerError::Files(error) => file_error(error),
+        ServerError::AttachmentsNotConfigured => ApiError::new(
+            ErrorCode::AttachmentsNotConfigured,
+            "This server has no file store set up, so attachments are off. Ask an \
+             administrator to set one.",
+        ),
         ServerError::Internal(_) => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
     }
 }
+
+/// What the client sees for the attachment service's error: a file that failed a check is
+/// `VALIDATION_FAILED` with the check's own message (written to be shown) and the field at fault;
+/// a refusal or a missing record as the record routes answer them (the attachment routes have
+/// already hidden what must read as missing); the store out of reach is `UNAVAILABLE`.
+fn file_error(error: &FileError) -> ApiError {
+    match error {
+        FileError::Rejected(check) => {
+            let issue = check.to_string();
+            let detail = ErrorDetail { field: rejected_field(check).to_owned(), issue };
+            let error = ApiError::new(ErrorCode::ValidationFailed, check.to_string());
+            error.with_details(vec![detail])
+        }
+        FileError::NotFound => record_error(&RecordError::NotFound),
+        FileError::Refused(refusal) => record_error(&RecordError::Refused(refusal.clone())),
+        FileError::Database(error) => database_error(error),
+        FileError::Storage(_) => ApiError::new(ErrorCode::Unavailable, STORE_UNAVAILABLE_MESSAGE),
+        _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
+    }
+}
+
+/// The text when the content store can't be reached.
+const STORE_UNAVAILABLE_MESSAGE: &str =
+    "The server can't reach its file store right now. Try again.";
+
+/// The part of an upload a failed check is about: the `file_name` in the query (its name, its
+/// extension and so its kind), or the `content` (empty, too large, or not what its name says).
+fn rejected_field(check: &CheckError) -> &'static str {
+    match check {
+        CheckError::Name(_) | CheckError::NoExtension | CheckError::TypeNotAllowed { .. } => {
+            FILE_NAME_FIELD
+        }
+        CheckError::Empty | CheckError::TooLarge { .. } | CheckError::ContentMismatch { .. } => {
+            CONTENT_FIELD
+        }
+    }
+}
+
+/// The query field of an upload that names the file.
+const FILE_NAME_FIELD: &str = "file_name";
+
+/// What a detail names when the file's bytes are at fault.
+const CONTENT_FIELD: &str = "content";
 
 /// The body over the limit, however it was noticed.
 fn too_large() -> ApiError {
@@ -323,6 +374,31 @@ mod tests {
         assert_eq!((taken.code, taken.code.status()), (ErrorCode::Conflict, 409));
         let missing = api_error(&ServerError::Auth(AuthError::NotFound));
         assert_eq!(missing, api_error(&ServerError::Records(RecordError::NotFound)));
+    }
+
+    #[test]
+    fn a_refused_file_is_a_validation_failure_with_its_message_and_field() {
+        let too_large = CheckError::TooLarge { max: 10 };
+        let shown = api_error(&ServerError::Files(FileError::Rejected(too_large.clone())));
+        assert_eq!((shown.code, shown.code.status()), (ErrorCode::ValidationFailed, 422));
+        assert_eq!(shown.message, too_large.to_string());
+        let fields: Vec<&str> = shown.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!(fields, ["content"]);
+        let kind = CheckError::TypeNotAllowed { extension: "svg".to_owned() };
+        let shown = api_error(&ServerError::Files(FileError::Rejected(kind)));
+        let fields: Vec<&str> = shown.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!(fields, ["file_name"]);
+    }
+
+    #[test]
+    fn attachments_without_a_store_are_503_and_a_missing_file_reads_as_a_missing_record() {
+        let off = api_error(&ServerError::AttachmentsNotConfigured);
+        assert_eq!((off.code, off.code.status()), (ErrorCode::AttachmentsNotConfigured, 503));
+        let missing = api_error(&ServerError::Files(FileError::NotFound));
+        assert_eq!(missing, api_error(&ServerError::Records(RecordError::NotFound)));
+        let corrupt = api_error(&ServerError::Files(FileError::ContentCorrupt));
+        let expected = (ErrorCode::Internal, INTERNAL_MESSAGE);
+        assert_eq!((corrupt.code, corrupt.message.as_str()), expected);
     }
 
     #[test]
