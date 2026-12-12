@@ -74,7 +74,10 @@ impl Sweeps {
     /// is left to the next sweep.
     pub(crate) fn abandon(&mut self) {
         self.running = None;
-        self.owed = None;
+        // The owed pass has a number its callers wait for, though it never started.
+        if self.owed.take().is_some() {
+            self.started = self.started.saturating_add(1);
+        }
         self.finished = self.started;
     }
 
