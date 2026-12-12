@@ -10,3 +10,4 @@ mod store;
 pub use email::Email;
 pub use field_error::UserFieldError;
 pub use profile::{NewUser, UserType};
+pub use store::PreparedPassword;

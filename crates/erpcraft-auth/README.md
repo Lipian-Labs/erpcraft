@@ -36,7 +36,7 @@ ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens,
 | `src/user/email.rs` | `Email`: trimmed, lower-cased, shaped like an address (ported from Frappe's `user.py`, MIT) |
 | `src/user/profile.rs` | `NewUser`, `UserType`, and the shape checks for language and time zone |
 | `src/user/field_error.rs` | `UserFieldError`: which field of a new user is refused |
-| `src/user/store.rs` | `create_user`, `set_password` (revokes sessions), `disable_user` (revokes sessions) (ported from Frappe's `user.py`, MIT) |
+| `src/user/store.rs` | `create_user`, `set_password` (revokes sessions), `disable_user` (revokes sessions), each with an `_on` variant on the caller's connection and transaction, and `prepare_password` with the `PreparedPassword` it gives (ported from Frappe's `user.py`, MIT) |
 | `src/sign_in/mod.rs` | Re-exports `SignIn` |
 | `src/sign_in/flow.rs` | `sign_in`: limits, password check against a real or dummy hash, the record, the new session (ported from Frappe's `auth.py`, MIT) |
 | `src/sign_in/attempts.rs` | The record of attempts, the advisory lock per email, and the failure counts the limits read |
@@ -55,5 +55,6 @@ ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens,
 - A token is looked up by `(tenant_id, hash)` rather than carrying its tenant: the server knows the tenant from the request before it reads the token, and a token of another tenant is simply not there.
 - The application role reads and writes password hashes only through `user_password_hash` and `user_set_password_hash` (`SECURITY DEFINER` functions), one user at a time; it cannot `SELECT` the hash column, so no single query can dump the hashes.
 - Failures are counted per tenant, as every query is. One address spraying many tenants is for the server's own rate limiting (#65).
+- User writes come in two forms: on the service's own transaction (`create_user`, `set_password`, `disable_user`) and on the caller's connection (`create_user_on`, `set_password_on`, `disable_user_on`), so erpcraft-server can claim an idempotency key, make the change and write the audit row in one transaction. A new password is checked and hashed by `prepare_password` before that transaction begins, so a retried transaction does not hash again and no lock is held while argon2 runs.
 - Language and time zone are text checked by shape until tenant settings (#92) bring `Locale` and `TimeZone`.
 - Left for later: an absolute session lifetime (a session lives as long as it keeps refreshing), rehashing passwords when the argon2 parameters rise, password strength scoring (Frappe uses zxcvbn), two-factor sign-in, and a clean-up job for expired rows (the indexes for it are in place).
