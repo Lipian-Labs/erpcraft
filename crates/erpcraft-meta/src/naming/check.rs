@@ -6,7 +6,8 @@ use super::pattern::{DATE_TEXT_LENGTH, INT_TEXT_LENGTH, SeriesPattern};
 use crate::definition::{FieldKind, RecordType};
 
 /// The series pattern parses, every field token names a field of `record_type` whose value can
-/// go into a name, and no name it writes can pass the name column.
+/// go into a name (not a personal or sensitive one: a name is shown and audited in full), and no
+/// name it writes can pass the name column.
 pub(crate) fn check_series(record_type: &RecordType, pattern: &str) -> Result<(), PatternError> {
     SeriesPattern::parse(pattern)?
         .check_name_length(|field| series_field_length(record_type, field))
@@ -19,6 +20,9 @@ fn series_field_length(record_type: &RecordType, name: &str) -> Result<usize, Pa
     let field = record_type
         .field(name)
         .ok_or_else(|| PatternError::UnknownField { field: name.to_owned() })?;
+    if field.personal || field.sensitive {
+        return Err(PatternError::PrivateField { field: name.to_owned() });
+    }
     match &field.kind {
         FieldKind::Data { max_length } => Ok(usize::from(*max_length)),
         FieldKind::Select { options } => {
@@ -81,6 +85,20 @@ mod tests {
             check_series(&record_type, "{missing}.###"),
             Err(PatternError::UnknownField { field: "missing".to_owned() })
         );
+    }
+
+    #[test]
+    fn refuses_a_personal_or_sensitive_field() {
+        let record_type = thing(vec![
+            Field::new("phone", "Phone", FieldKind::Data { max_length: 20 }).personal(),
+            Field::new("pin", "PIN", FieldKind::Data { max_length: 4 }).sensitive(),
+        ]);
+        for field in ["phone", "pin"] {
+            assert_eq!(
+                check_series(&record_type, &format!("{{{field}}}.###")),
+                Err(PatternError::PrivateField { field: field.to_owned() })
+            );
+        }
     }
 
     #[test]

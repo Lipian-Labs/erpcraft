@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Records named by a numbering series, created through the generic create against the migrated
-//! database. No platform record type is named by a series yet, so three made-up ones are added to
+//! database. No platform record type is named by a series yet, so four made-up ones are added to
 //! the platform schema with the migration `erpcraft_meta::alter_tables` writes:
 //!
 //! - `ticket`, `TKT-.#####`: a plain counter, with an optional `company` link;
 //! - `day_note`, `DAY-.YYYY.MM.DD.-.###`: today's date in the tenant's time zone;
-//! - `branch_order`, `ABBR.-.{branch}.-.####`: the company's abbreviation and a select field.
+//! - `branch_order`, `ABBR.-.{branch}.-.####`: the company's abbreviation and a select field;
+//! - `receipt`, `RCT-.###.-.ABBR`: the abbreviation after the number.
 //!
 //! Expected names are written out by hand; the date is read from the database in the create's own
 //! transaction, so the test never compares with its own clock. Built only with
@@ -29,11 +30,12 @@ use common::{COMPANY, TENANT, TestDb};
 use support::{add_user, body, grant_system_manager, platform, records, scope};
 
 /// The made-up record types, each named by its series.
-const SERIES_TYPES: [&str; 3] = ["ticket", "day_note", "branch_order"];
+const SERIES_TYPES: [&str; 4] = ["ticket", "day_note", "branch_order", "receipt"];
 
 const TICKET_SERIES: &str = "TKT-.#####";
 const DAY_SERIES: &str = "DAY-.YYYY.MM.DD.-.###";
 const BRANCH_SERIES: &str = "ABBR.-.{branch}.-.####";
+const RECEIPT_SERIES: &str = "RCT-.###.-.ABBR";
 
 /// The time zone the date test sets: UTC+14, so its date is often not UTC's.
 const KIRITIMATI: &str = "Pacific/Kiritimati";
@@ -61,8 +63,10 @@ fn schema_with_series() -> Schema {
                 Field::select("branch", "Branch", &["NORTH", "SOUTH"]),
             ],
         );
+    let receipt = RecordType::standalone("receipt", "Receipt", series(RECEIPT_SERIES))
+        .section(None, vec![Field::link("company", "Company", "company")]);
     let mut record_types = platform().record_types().to_vec();
-    record_types.extend([ticket, day_note, branch_order]);
+    record_types.extend([ticket, day_note, branch_order, receipt]);
     Schema::new(record_types).expect("the schema with series is accepted")
 }
 
@@ -72,8 +76,8 @@ async fn setup() -> (TestDb, PgConnection, Records, Principal) {
     let db = TestDb::new().await;
     let schema = schema_with_series();
     let ddl = alter_tables(&platform(), &schema, &AlterOptions::new()).expect("the migration");
-    let grant =
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ticket, day_note, branch_order TO erpcraft_app";
+    let grant = "GRANT SELECT, INSERT, UPDATE, DELETE ON ticket, day_note, branch_order, receipt \
+         TO erpcraft_app";
     sqlx::raw_sql(AssertSqlSafe(format!("{ddl}\n{grant};")))
         .execute(&db.pool)
         .await
@@ -254,6 +258,27 @@ async fn abbr_takes_the_abbreviation_of_the_company_linked_and_needs_one() {
     assert_eq!(refused_fields(refused), ["company"]);
     let next = records.create(&mut conn, orders, order("Test Co")).await.unwrap();
     assert_eq!(name_of(&next), "TC-NORTH-0003");
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_value_after_the_number_a_name_cannot_take_is_refused_before_a_number_is_taken() {
+    let (db, mut conn, records, principal) = setup().await;
+    // Eleven characters: a company may have it, a name takes at most ten from it.
+    sqlx::query("UPDATE company SET abbr = 'ABCDEFGHIJK' WHERE tenant_id = $1 AND name = $2")
+        .bind(TENANT)
+        .bind("Other Co")
+        .execute(&db.pool)
+        .await
+        .expect("lengthen the abbreviation");
+    let receipts = scope(principal, "receipt");
+    let receipt = |company: &str| body(json!({"company": company}));
+    let refused = records.create(&mut conn, receipts, receipt("Other Co")).await;
+    assert_eq!(refused_fields(refused), ["company"]);
+    assert_eq!(counters(&mut conn, RECEIPT_SERIES).await, []);
+    let first = records.create(&mut conn, receipts, receipt("Test Co")).await.unwrap();
+    assert_eq!(name_of(&first), "RCT-001-TC");
     drop(conn);
     db.drop_db().await;
 }

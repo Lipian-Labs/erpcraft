@@ -32,6 +32,8 @@ const COMPANY_FIELD: &str = "company";
 const COMPANY_TABLE: &str = "company";
 /// The token named by a [`NameError::InvalidValue`] about the company's abbreviation.
 const ABBR_TOKEN: &str = "ABBR";
+/// The first number of a counter: what the values after the number are checked with.
+const FIRST_NUMBER: u64 = 1;
 /// Postgres's SQLSTATE for a number past what its type holds: the counter at its largest.
 const NUMERIC_VALUE_OUT_OF_RANGE: &str = "22003";
 
@@ -124,6 +126,10 @@ pub(crate) async fn prepare_series(
     let date = if needs.date { today(conn, tenant).await? } else { unread_date()? };
     let values = TokenValues { date, company_abbr, fields };
     let prefix = values.with_context(|context| pattern.prefix(context)).map_err(name_error)?;
+    // The values after the number are checked now too, with the first number, so a value a name
+    // cannot take is refused before a number is taken; the real number is formatted in
+    // `take_name`, where only its width can still make the name too long.
+    values.with_context(|context| pattern.format(context, FIRST_NUMBER)).map_err(name_error)?;
     Ok(SeriesPlan { pattern, values, prefix })
 }
 

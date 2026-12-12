@@ -79,6 +79,14 @@ pub enum PatternError {
         field: String,
     },
 
+    /// A field token names a personal or sensitive field. A record's name is shown wherever the
+    /// record is linked and kept in the audit log in full, so the field's value would be too.
+    #[error("field `{field}` is personal or sensitive, so its value cannot go into a name")]
+    PrivateField {
+        /// The field named.
+        field: String,
+    },
+
     /// With every value at its longest and the number at its digit count, a name would not fit
     /// the name column.
     #[error("a name could be {length} characters long, more than the {limit} a name may have")]
