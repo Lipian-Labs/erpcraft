@@ -32,7 +32,8 @@
 //!   system's random bytes and repeated on each retry; [`Written::replayed`] says when the
 //!   server answered from an earlier try.
 //! - **Retries.** Only a failed connection, `503` and `429` are retried, waiting a doubling delay
-//!   or the server's `Retry-After` ([`RetryPolicy`]); each try has a timeout on native targets.
+//!   or the server's `Retry-After` ([`RetryPolicy`]), and none starts past the call's deadline
+//!   ([`DEFAULT_MAX_ELAPSED`], ten minutes, by default); each try has a timeout on native targets.
 //! - **Change feed.** [`Client::changes`] gives a [`ChangeFeed`] and its [`FeedDriver`], a
 //!   future the caller spawns; each [`Subscription`] is a stream of [`FeedEvent`]s (live, which
 //!   record changed, or "read again"). Subscribe, wait for [`Subscription::live`], then read the
@@ -43,6 +44,7 @@
 mod changes;
 mod client;
 mod credentials;
+mod elapsed;
 mod error;
 mod key;
 mod path;
@@ -56,11 +58,11 @@ mod wire;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{Change, FeedCursor, Operation, Record, Target};
-pub use error::ClientError;
+pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;
 pub use path::RecordRef;
 pub use records::{Page, Written};
-pub use retry::RetryPolicy;
+pub use retry::{DEFAULT_MAX_ELAPSED, RetryPolicy};
 pub use session::Revocation;
 pub use transport::DEFAULT_MAX_BODY;
 pub use typed::{ApiRecord, TypedRecords};

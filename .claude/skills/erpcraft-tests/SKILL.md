@@ -22,5 +22,5 @@ A test that fails cannot merge without the fix in the same pull request. Never `
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
-- Tests are deterministic: no wall-clock timing, no network except the reference ERPNext in differential tests, fixed seeds recorded on failure.
+- Tests are deterministic: no wall-clock timing, no network beyond the machine except the reference ERPNext in differential tests (a listener the test itself opens on loopback, on a port the system picks, is allowed), fixed seeds recorded on failure.
 - Mark tests slower than about 5 s so they can be left out of quick runs.

@@ -5,6 +5,7 @@
 //! the idempotency key it was sent with, so the same change can be sent again later.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use erpcraft_api::{ApiError, ErrorCode, FeedCursor};
 
@@ -55,6 +56,23 @@ pub enum ClientError {
         /// What failed.
         #[source]
         source: reqwest::Error,
+        /// The idempotency key the write was sent with; `None` for a read.
+        idempotency_key: Option<IdempotencyKey>,
+    },
+    /// An answer came, with this status, but its body could not be read: it was held unread
+    /// through the wait before a retry, the call's deadline passed during the wait, and by then
+    /// the body was gone (the try's timeout ran out, or the server closed the connection) or did
+    /// not arrive within a few seconds. Whether a write was applied is unknown: send it again
+    /// with the same key.
+    #[error("the server answered {status}, but its body could not be read")]
+    BodyUnread {
+        /// The HTTP status of the answer.
+        status: u16,
+        /// The request id header, if the answer carried one.
+        request_id: Option<String>,
+        /// Why the body could not be read: a failure, or no body in time.
+        #[source]
+        source: UnreadCause,
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
@@ -173,6 +191,17 @@ pub enum ClientError {
     },
 }
 
+/// Why the body of an answer held through a wait ([`ClientError::BodyUnread`]) was not read.
+#[derive(Debug, thiserror::Error)]
+pub enum UnreadCause {
+    /// Reading it failed.
+    #[error("reading the body failed")]
+    Failed(#[source] reqwest::Error),
+    /// It did not arrive within this time.
+    #[error("the body did not arrive within {0:?}")]
+    TimedOut(Duration),
+}
+
 impl ClientError {
     /// The server's error code, when the server answered with one.
     pub fn code(&self) -> Option<ErrorCode> {
@@ -197,6 +226,7 @@ impl ClientError {
             Self::Api { status, .. }
             | Self::Http { status, .. }
             | Self::Decode { status, .. }
+            | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => Some(*status),
             _ => None,
         }
@@ -205,7 +235,9 @@ impl ClientError {
     /// The request's id, when the answer carried one.
     pub fn request_id(&self) -> Option<&str> {
         match self {
-            Self::Api { request_id, .. } | Self::Http { request_id, .. } => request_id.as_deref(),
+            Self::Api { request_id, .. }
+            | Self::Http { request_id, .. }
+            | Self::BodyUnread { request_id, .. } => request_id.as_deref(),
             _ => None,
         }
     }
@@ -221,6 +253,7 @@ impl ClientError {
             Self::Api { idempotency_key, .. }
             | Self::Http { idempotency_key, .. }
             | Self::Transport { idempotency_key, .. }
+            | Self::BodyUnread { idempotency_key, .. }
             | Self::BodyTooLarge { idempotency_key, .. }
             | Self::Decode { idempotency_key, .. }
             | Self::Convert { idempotency_key, .. } => idempotency_key.as_ref(),
