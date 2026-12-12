@@ -176,7 +176,8 @@ async fn a_caller_with_create_but_not_read_gets_the_created_user() {
     assert_eq!(created.body["data"]["name"], "bea@example.com");
     assert_eq!(created.body["data"]["full_name"], "Bea Ruiz");
     let read = fixture.call(&clerk, (Method::GET, "/api/v1/users/bea%40example.com"), None).await;
-    assert_eq!(read.status, StatusCode::FORBIDDEN, "the clerk may not read users: {read:?}");
+    // A record the caller may not read is answered as a missing one.
+    assert_eq!(read.status, StatusCode::NOT_FOUND, "the clerk may not read users: {read:?}");
     let operations: Vec<String> =
         audit_rows(&fixture, "bea@example.com").await.into_iter().map(|(op, _)| op).collect();
     assert_eq!(operations, ["create"]);

@@ -50,8 +50,7 @@ impl PreparedPassword {
 
 /// Locks user `$2` of tenant `$1`'s row against a sign-in's re-check (whose `UPDATE` takes the
 /// same mode); a row means the user exists.
-const LOCK_USER: &str =
-    "SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
+const LOCK_USER: &str = "SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
 
 impl AuthService {
     /// Creates a user of `tenant`, enabled and with no password (so nobody can sign in as them

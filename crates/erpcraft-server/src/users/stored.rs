@@ -44,11 +44,7 @@ pub(crate) async fn load_user(
     (principal, id): (Principal, UserId),
 ) -> Result<Stored, ServerError> {
     let key = (USER_RECORD_TYPE, principal.tenant_id, id.0);
-    state
-        .records()
-        .load_without_permission_check(conn, key)
-        .await
-        .map_err(ServerError::Records)
+    state.records().load_without_permission_check(conn, key).await.map_err(ServerError::Records)
 }
 
 /// Writes the audit row of the creation of `created`, acted by `principal`.
