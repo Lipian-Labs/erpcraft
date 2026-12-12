@@ -172,9 +172,15 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (with the Postgres tests)
-        run: cargo clippy -p erpcraft-db --all-targets --features postgres-tests
+        run: >-
+          cargo clippy -p erpcraft-db -p erpcraft-records -p erpcraft-server --all-targets
+          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests
+      # The record store's and the server's tests need the database too; each crate has its own
+      # `postgres-tests` feature.
       - name: Test against Postgres
-        run: cargo test -p erpcraft-db --features postgres-tests
+        run: >-
+          cargo test -p erpcraft-db -p erpcraft-records -p erpcraft-server
+          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests
 
   licences:
     name: Licences and SPDX headers
