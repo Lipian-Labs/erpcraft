@@ -83,6 +83,8 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 tower = { version = "0.5.3", features = ["util"] }
 # The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+# The typed client, run against this server in `tests/client_feed.rs`.
+erpcraft-client = { path = "../erpcraft-client" }
 # A WebSocket client for the change feed's tests, over a real socket.
 tokio-tungstenite = "0.30.0"
 
@@ -104,6 +106,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "changes_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "client_feed"
 required-features = ["postgres-tests"]
 
 [lints]

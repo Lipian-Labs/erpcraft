@@ -142,6 +142,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/writes_api.rs` | Idempotency: no key, a replayed retry, a reused key, concurrent requests, a failed write, a replayed delete, keys per user |
 | `tests/auth_api.rs` | Sign-in, refresh, sign-out and their refusals |
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
+| `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |
 | `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, health and readiness |
 
 ## Running the tests

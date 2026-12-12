@@ -258,3 +258,12 @@ pub fn request(
     };
     builder.body(body).expect("build the request")
 }
+
+/// Serves `fixture`'s app on a free port of this machine and returns its address.
+pub async fn serve(fixture: &Fixture) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind a free port");
+    let address = listener.local_addr().expect("the bound address");
+    let service = fixture.router.clone().into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.expect("serve") });
+    address
+}

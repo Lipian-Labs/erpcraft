@@ -610,6 +610,7 @@ dependencies = [
  "axum",
  "erpcraft-api",
  "erpcraft-auth",
+ "erpcraft-client",
  "erpcraft-core",
  "erpcraft-db",
  "erpcraft-meta",

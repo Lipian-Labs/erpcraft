@@ -20,11 +20,11 @@ use erpcraft_api::{
 use erpcraft_server::{Config, FeedConfig};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use common::{COMPANY, Fixture, OTHER_COMPANY, TENANT, TENANT_NAME, US, User};
+use common::{COMPANY, Fixture, OTHER_COMPANY, TENANT, TENANT_NAME, US, User, serve};
 
 const COMPANIES: &str = "/api/v1/companies";
 const SYSTEM_MANAGER: &str = "System Manager";
@@ -39,15 +39,6 @@ fn company(name: &str, abbr: &str) -> Value {
 
 fn companies() -> Target {
     Target::RecordType { path: "companies".to_owned() }
-}
-
-/// Serves `fixture`'s app on a free port of this machine and returns its address.
-async fn serve(fixture: &Fixture) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a free port");
-    let address = listener.local_addr().expect("the bound address");
-    let service = fixture.router.clone().into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await.expect("serve") });
-    address
 }
 
 /// One client connection to the feed.
