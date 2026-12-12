@@ -69,6 +69,7 @@ fn with_optional_env(mut settings: Settings) -> Result<Settings, erpcraft_server
     settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
     settings.config.cleanup.read_env(|name| std::env::var(name).ok())?;
     settings.config.trusted_proxies.read_env(|name| std::env::var(name).ok())?;
+    settings.config.files.read_env(|name| std::env::var(name).ok())?;
     Ok(settings)
 }
 
