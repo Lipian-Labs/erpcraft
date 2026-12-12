@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The two calls the API server (#65) makes on every request: [`authorize`] for one record or a
-//! record type, and [`list_filter`] for a list. Each loads what the decision reads in three
+//! record type, and [`list_filter`] for a list; and [`link_restrictions`], for a reader that shows
+//! stored link values (a record's history) after [`authorize`] has let it read the record. Each loads what the decision reads in three
 //! queries (the user's roles, their user permissions, the tenant's rules for the record type),
 //! plus one for the record when one is named, and asks `erpcraft_core::permissions` for the
 //! answer. Every query names the tenant (there is no row-level security yet, #91).
@@ -10,13 +11,13 @@
 //! value not loaded refuses).
 
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::{Access, Actor, RecordFacts, Target};
+use erpcraft_core::permissions::{Access, Actor, LinkRestriction, RecordFacts, Target};
 use erpcraft_meta::{MetaError, PermissionRule, PermissionType, RecordType, Schema};
 use sqlx::PgConnection;
 
 use crate::error::PermissionError;
 use crate::filter::{FilterScope, ListFilter};
-use crate::load::{RecordKey, load_actor, load_record, load_rules};
+use crate::load::{RecordKey, load_actor, load_record, load_rules, load_user_permissions};
 
 /// What a request wants to do.
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +137,25 @@ pub async fn list_filter(
     let filter = access.list_filter()?;
     let scope = FilterScope { tenant: principal.tenant_id, record_type, links: &links };
     ListFilter::write(&filter, scope, first_param)
+}
+
+/// The link fields of `record_type` whose values `principal`'s user permissions restrict, each
+/// with the ids it may hold: the rule [`authorize`] applies to a record's links
+/// (`erpcraft_core::permissions::link_restrictions`), for one record type at once, in one query.
+/// A caller showing link values a record held once (its history) hides those this refuses; it
+/// asks [`authorize`] for the record first, since this says nothing about roles or rules.
+///
+/// # Errors
+/// [`PermissionError::Schema`] for a record type the schema lacks or a child record type, or
+/// [`PermissionError::Database`].
+pub async fn link_restrictions(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    (principal, record_type): (Principal, &str),
+) -> Result<Vec<LinkRestriction>, PermissionError> {
+    let definition = standalone(schema, record_type)?;
+    let permissions = load_user_permissions(conn, principal).await?;
+    Ok(erpcraft_core::permissions::link_restrictions(&permissions, definition))
 }
 
 /// The standalone record type `name` of `schema`.

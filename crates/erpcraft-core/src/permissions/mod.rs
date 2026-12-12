@@ -30,5 +30,6 @@ pub use decide::{Access, Actor, Target};
 pub use list::{RowCondition, RowFilter};
 pub use record::RecordFacts;
 pub use refusal::Refusal;
+pub use restrict::{LinkRestriction, link_restrictions};
 pub use roles::{ALL_ROLE, AssignedRole, STANDARD_ROLES, SYSTEM_MANAGER_ROLE, UserRoles};
 pub use user_permission::{Applicability, UserPermission};

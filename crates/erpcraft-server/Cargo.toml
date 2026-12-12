@@ -127,5 +127,9 @@ required-features = ["postgres-tests"]
 name = "users_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "failover_api"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

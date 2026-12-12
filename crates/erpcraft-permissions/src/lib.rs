@@ -12,6 +12,9 @@
 //! - [`load_policy`]: what [`authorize`] loads for one record type, once, as a [`Policy`] whose
 //!   [`Policy::decide`] answers for any record's facts in memory, for a caller that asks several
 //!   times and must make the same queries however many.
+//! - [`link_restrictions`]: the link fields of a record type the user's user permissions
+//!   restrict, with the ids each may hold, for a reader that shows link values a record held
+//!   once (its history hides the ones outside them), by the rule [`authorize`] applies.
 //!
 //! The decision lives in `erpcraft-core`, which has no database code and runs anywhere; this
 //! crate holds the queries, as `erpcraft-auth` holds sign-in's. Identifiers in the SQL come only
@@ -27,5 +30,7 @@ mod load;
 
 pub use error::PermissionError;
 pub use filter::ListFilter;
-pub use guard::{Policy, Request, Subject, authorize, list_filter, load_policy};
+pub use guard::{
+    Policy, Request, Subject, authorize, link_restrictions, list_filter, load_policy,
+};
 pub use load::RecordKey;
