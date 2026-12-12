@@ -10,6 +10,9 @@
 //!   `Subscribed`, `Event` and `Reset`). After a drop, or after a pause, it subscribes again with
 //!   `after` set to it; the server sends what follows, in order. The machine never replays its
 //!   own events, so none is seen twice.
+//! - **Live.** The first `Subscribed` of a subscription is delivered as [`FeedEvent::Live`]:
+//!   from then on no change is missed, so the caller reads the records after it. A later
+//!   `Subscribed` (after a reconnect or a pause) resumes from a cursor and is not delivered.
 //! - **Phases.** Disconnected, authenticating (until `Ready`), ready, closed. Subscriptions
 //!   added before `Ready` are sent once it comes.
 
@@ -90,6 +93,8 @@ struct Sub {
     cursor: Option<FeedCursor>,
     wire: Option<u32>,
     paused: bool,
+    /// Whether [`FeedEvent::Live`] was delivered (once, at the first `Subscribed`).
+    announced: bool,
 }
 
 /// The feed's state.
@@ -172,7 +177,8 @@ impl Machine {
             out.end(key, None);
             return;
         }
-        self.subs.insert(key, Sub { target, cursor: None, wire: None, paused: false });
+        let sub = Sub { target, cursor: None, wire: None, paused: false, announced: false };
+        self.subs.insert(key, sub);
         if self.is_ready() {
             self.send_subscribe(key, out);
         }
@@ -231,11 +237,7 @@ impl Machine {
         }
         match message {
             ServerMessage::Ready => self.on_ready(out),
-            ServerMessage::Subscribed { id, cursor } => {
-                if let Some(sub) = self.wire.get(&id).and_then(|key| self.subs.get_mut(key)) {
-                    sub.cursor = Some(cursor);
-                }
-            }
+            ServerMessage::Subscribed { id, cursor } => self.on_subscribed(id, cursor, out),
             ServerMessage::Event { subscription, cursor, change } => {
                 self.deliver((subscription, cursor), FeedEvent::Changed(change), out);
             }
@@ -275,6 +277,19 @@ impl Machine {
         }
     }
 
+    /// The server took subscription `wire`, from `cursor`: keep the cursor, and the first time
+    /// (not after a reconnect or a resume, which continue from a cursor) tell the reader it is
+    /// live.
+    fn on_subscribed(&mut self, wire: u32, cursor: FeedCursor, out: &mut impl Effects) {
+        let Some(sub) = self.wire.get(&wire).and_then(|key| self.subs.get_mut(key)) else {
+            return;
+        };
+        sub.cursor = Some(cursor.clone());
+        if !sub.announced {
+            self.deliver((wire, cursor), FeedEvent::Live, out);
+        }
+    }
+
     /// Delivers `event` of wire subscription `wire`, at `cursor`; pauses it if its buffer is
     /// full, keeping the cursor of the last event delivered.
     fn deliver(
@@ -285,8 +300,10 @@ impl Machine {
     ) {
         let Some(&key) = self.wire.get(&wire) else { return };
         let Some(sub) = self.subs.get_mut(&key) else { return };
+        let announces = event == FeedEvent::Live;
         if out.deliver(key, event) {
             sub.cursor = Some(cursor);
+            sub.announced = sub.announced || announces;
             return;
         }
         sub.paused = true;

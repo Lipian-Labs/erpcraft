@@ -39,15 +39,37 @@ pub(crate) fn connection(error: FrameError) -> ClientError {
     ClientError::FeedConnection { source: Box::new(error) }
 }
 
-/// The text frame `text` as a server message.
+/// The `type` of every [`ServerMessage`] this client knows. A frame of another type comes
+/// from a newer server and is ignored.
+const KNOWN_TYPES: [&str; 5] = ["ready", "subscribed", "event", "reset", "error"];
+
+/// The text frame `text` as a server message; `None` for a message of a type this client does
+/// not know (a JSON object whose `type` is a string not in [`KNOWN_TYPES`]), which a newer
+/// server may send and an older client ignores.
 ///
 /// # Errors
-/// [`ClientError::FeedConnection`] for a frame over `limit` bytes or not a server message.
-pub(crate) fn read_frame(text: &str, limit: usize) -> Result<ServerMessage, ClientError> {
+/// [`ClientError::FeedConnection`] for a frame over `limit` bytes, or one that is not JSON, not
+/// an object, has no string `type`, or has a known `type` with the wrong shape.
+pub(crate) fn read_frame(text: &str, limit: usize) -> Result<Option<ServerMessage>, ClientError> {
     if text.len() > limit {
         return Err(connection(FrameError::TooLarge { length: text.len(), limit }));
     }
-    serde_json::from_str(text).map_err(|error| connection(FrameError::Unreadable(error)))
+    match serde_json::from_str(text) {
+        Ok(message) => Ok(Some(message)),
+        Err(_) if is_unknown_type(text) => Ok(None),
+        Err(error) => Err(connection(FrameError::Unreadable(error))),
+    }
+}
+
+/// Whether `text` is a JSON object whose `type` is a string this client does not know.
+fn is_unknown_type(text: &str) -> bool {
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(text) else {
+        return false;
+    };
+    match object.get("type") {
+        Some(serde_json::Value::String(kind)) => !KNOWN_TYPES.contains(&kind.as_str()),
+        _ => false,
+    }
 }
 
 /// `message` as a text frame.
@@ -61,7 +83,7 @@ pub(crate) fn write_frame(message: &ClientMessage) -> Result<String, ClientError
 
 #[cfg(test)]
 mod tests {
-    use erpcraft_api::FeedCursor;
+    use erpcraft_api::{ApiError, Change, ErrorCode, FeedCursor, Operation};
 
     use super::*;
 
@@ -70,14 +92,14 @@ mod tests {
         let frame = r#"{"type":"reset","subscription":4,"cursor":"9.1"}"#;
         let read = read_frame(frame, 1_024).unwrap();
         let cursor = FeedCursor("9.1".to_owned());
-        assert_eq!(read, ServerMessage::Reset { subscription: 4, cursor });
+        assert_eq!(read, Some(ServerMessage::Reset { subscription: 4, cursor }));
     }
 
     #[test]
     fn a_frame_over_the_limit_is_refused_before_it_is_read() {
         let frame = r#"{"type":"ready"}"#;
         assert_eq!(frame.len(), 16);
-        assert!(read_frame(frame, 16).is_ok());
+        assert_eq!(read_frame(frame, 16).unwrap(), Some(ServerMessage::Ready));
         let ClientError::FeedConnection { source } = read_frame(frame, 15).unwrap_err() else {
             panic!("an oversized frame is a connection failure");
         };
@@ -85,11 +107,58 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_is_not_a_message_is_a_connection_failure() {
-        for frame in ["not json", r#"{"type":"gossip"}"#, "[]"] {
-            let refused = read_frame(frame, 1_024);
-            assert!(matches!(refused, Err(ClientError::FeedConnection { .. })), "{frame}");
+    fn a_message_of_a_type_this_client_does_not_know_is_ignored() {
+        for frame in [r#"{"type":"gossip"}"#, r#"{"type":"presence","users":[1,2]}"#] {
+            assert_eq!(read_frame(frame, 1_024).unwrap(), None, "{frame}");
         }
+    }
+
+    #[test]
+    fn a_frame_that_is_not_a_message_is_a_connection_failure() {
+        let refused = [
+            "not json",
+            r#"{"type":"ready""#,
+            "[]",
+            r#""ready""#,
+            r#"{"kind":"ready"}"#,
+            r#"{"type":7}"#,
+            r#"{"type":null}"#,
+            // Known types with the wrong shape.
+            r#"{"type":"event","subscription":"one"}"#,
+            r#"{"type":"subscribed","id":1}"#,
+        ];
+        for frame in refused {
+            let read = read_frame(frame, 1_024);
+            assert!(matches!(read, Err(ClientError::FeedConnection { .. })), "{frame}");
+        }
+    }
+
+    #[test]
+    fn the_known_types_are_exactly_those_of_the_server_messages() {
+        let cursor = || FeedCursor("1".to_owned());
+        let change = Change {
+            path: "companies".to_owned(),
+            record_id: 1,
+            operation: Operation::Create,
+            fields: Vec::new(),
+            at: "2026-12-11T10:00:00Z".to_owned(),
+        };
+        let messages = [
+            ServerMessage::Ready,
+            ServerMessage::Subscribed { id: 1, cursor: cursor() },
+            ServerMessage::Event { subscription: 1, cursor: cursor(), change },
+            ServerMessage::Reset { subscription: 1, cursor: cursor() },
+            ServerMessage::Error {
+                subscription: None,
+                error: ApiError::new(ErrorCode::Unauthenticated, "Sign in again."),
+            },
+        ];
+        let type_of = |message: &ServerMessage| {
+            let value = serde_json::to_value(message).unwrap();
+            value["type"].as_str().unwrap().to_owned()
+        };
+        let types: Vec<String> = messages.iter().map(type_of).collect();
+        assert_eq!(types, KNOWN_TYPES);
     }
 
     #[test]

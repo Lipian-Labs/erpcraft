@@ -34,8 +34,9 @@
 //! - **Retries.** Only a failed connection, `503` and `429` are retried, waiting a doubling delay
 //!   or the server's `Retry-After` ([`RetryPolicy`]); each try has a timeout on native targets.
 //! - **Change feed.** [`Client::changes`] gives a [`ChangeFeed`] and its [`FeedDriver`], a
-//!   future the caller spawns; each [`Subscription`] is a stream of [`FeedEvent`]s (which record
-//!   changed, or "read again"). It reconnects and re-authenticates by itself, missing nothing.
+//!   future the caller spawns; each [`Subscription`] is a stream of [`FeedEvent`]s (live, which
+//!   record changed, or "read again"). Subscribe, wait for [`Subscription::live`], then read the
+//!   records. It reconnects and re-authenticates by itself, missing nothing.
 //! - **Errors.** [`ClientError`] keeps the server's error (code, message, fields, HTTP status and
 //!   request id) apart from transport, decoding and the client's own refusals.
 

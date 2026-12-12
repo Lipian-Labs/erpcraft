@@ -138,11 +138,58 @@ fn an_event_is_delivered_once_and_moves_the_cursor() {
     machine.on_message(subscribed(1, "5.0"), &mut out);
     let directive = machine.on_message(event(1, "5.1", 3), &mut out);
     assert!(matches!(directive, Directive::Continue));
-    assert_eq!(out.delivered, [(10, FeedEvent::Changed(change(3)))]);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live), (10, FeedEvent::Changed(change(3)))]);
     // The cursor moved to 5.1: a reconnect resumes after it, under a fresh id.
     let frames = reconnect(&mut machine, &mut out);
     assert_eq!(frames, [auth_message("t1"), subscribe_message(2, Some("5.1"))]);
-    assert_eq!(out.delivered.len(), 1, "the machine replays nothing of its own");
+    assert_eq!(out.delivered.len(), 2, "the machine replays nothing of its own");
+}
+
+#[test]
+fn live_is_delivered_at_the_first_subscribed_only() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, companies(), &mut out);
+    assert!(out.delivered.is_empty(), "not live before the server takes it");
+    machine.on_message(subscribed(1, "5.0"), &mut out);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live)]);
+    // After a reconnect the subscription resumes from 5.0, and is not announced again.
+    let frames = reconnect(&mut machine, &mut out);
+    assert_eq!(frames, [auth_message("t1"), subscribe_message(2, Some("5.0"))]);
+    machine.on_message(subscribed(2, "5.0"), &mut out);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live)]);
+}
+
+#[test]
+fn live_is_not_announced_again_after_a_pause() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, companies(), &mut out);
+    machine.on_message(subscribed(1, "5.0"), &mut out);
+    out.full.insert(10);
+    machine.on_message(event(1, "5.1", 3), &mut out);
+    out.full.clear();
+    machine.resume(10, &mut out);
+    machine.on_message(subscribed(2, "5.0"), &mut out);
+    machine.on_message(event(2, "5.1", 3), &mut out);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live), (10, FeedEvent::Changed(change(3)))]);
+}
+
+#[test]
+fn a_full_buffer_at_the_first_subscribed_pauses_and_announces_on_resume() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, companies(), &mut out);
+    out.full.insert(10);
+    machine.on_message(subscribed(1, "5.0"), &mut out);
+    assert_eq!(out.sent, [subscribe_message(1, None), ClientMessage::Unsubscribe { id: 1 }]);
+    out.full.clear();
+    out.sent.clear();
+    machine.resume(10, &mut out);
+    // It resumes from the position the server gave, so nothing is missed meanwhile.
+    assert_eq!(out.sent, [subscribe_message(2, Some("5.0"))]);
+    machine.on_message(subscribed(2, "5.0"), &mut out);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live)]);
 }
 
 #[test]

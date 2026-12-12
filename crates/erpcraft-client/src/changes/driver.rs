@@ -212,8 +212,10 @@ impl FeedDriver {
         if !self.machine.owns(stamp) {
             return Err(SessionEnd::Fatal(self.stop(&Fatal::CredentialsChanged)));
         }
-        let message = read_frame(text, self.settings.frame_limit)
+        let read = read_frame(text, self.settings.frame_limit)
             .map_err(|cause| SessionEnd::Dropped { cause, was_ready: self.machine.is_ready() })?;
+        // A message of a type this client does not know (from a newer server) is ignored.
+        let Some(message) = read else { return Ok(Directive::Continue) };
         Ok(self.machine.on_message(message, &mut self.outbox))
     }
 

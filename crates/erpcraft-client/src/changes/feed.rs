@@ -27,6 +27,12 @@ use crate::typed::ApiRecord;
 /// What a subscription yields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedEvent {
+    /// The server took the subscription: every change from here on will be delivered. Yielded
+    /// once, first; read the records the subscription watches after it (see
+    /// [`Subscription::live`]), so no change falls between the read and the first event. Not
+    /// yielded again after a reconnect or a pause, which resume from where the subscription was
+    /// and miss nothing.
+    Live,
     /// A record the subscription watches changed: which record, what happened and which
     /// fields. Read the record through the record calls for its new values.
     Changed(Change),
@@ -50,6 +56,13 @@ impl FeedShared {
     /// Sends `command` to the driver; `false` once the driver has stopped.
     pub(crate) fn send(&self, command: Command) -> bool {
         self.commands.unbounded_send(command).is_ok()
+    }
+
+    /// Shared state whose driver is already gone, for the tests of a lone subscription.
+    #[cfg(test)]
+    pub(crate) fn detached() -> Arc<Self> {
+        let (commands, _) = unbounded();
+        Arc::new(Self { commands, live: AtomicUsize::new(1), next_key: AtomicU64::new(0) })
     }
 }
 
@@ -88,7 +101,11 @@ impl Client {
 }
 
 impl ChangeFeed {
-    /// Watches `target`. Events come from the moment the server takes the subscription.
+    /// Watches `target`. Events come from the moment the server takes the subscription, which
+    /// the subscription signals with [`FeedEvent::Live`]. To show records and keep them
+    /// current: subscribe, wait for [`Subscription::live`], then read the records through the
+    /// record calls, then apply the events that follow; a change made before the read is in
+    /// the read, one made after it comes as an event.
     ///
     /// # Errors
     /// [`ClientError::InvalidPath`] for a record type path the server cannot route;
