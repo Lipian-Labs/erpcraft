@@ -82,9 +82,9 @@ What that means for ERPCraft, to be settled by a spike before phase 10 starts an
 - **Files, clipboard, printing.** Each goes behind a small capability trait with a native and a browser implementation, so screens do not name the platform.
 - **Browsers.** Which versions of Chrome, Firefox and Safari work, on desktop and phone, is not stated upstream and has to be measured.
 
-Rules from now on, so the browser stays possible: screens depend on `erpcraft-client` and `erpcraft-core`, never on a native-only crate; anything that touches the file system, the clipboard, printing or windows goes through the capability traits; and the UI crates are built for `wasm32-unknown-unknown` in CI as soon as the first screen exists, as `erpcraft-client` already is.
+Rules from now on, so the browser stays possible: screens depend on `erpcraft-client` and `erpcraft-core`, never on a native-only crate; anything that touches the file system, the clipboard, printing or windows goes through the capability traits; and the UI crates are built for `wasm32-unknown-unknown` in CI as soon as the first screen exists (today CI builds only the kernel for that target; `erpcraft-client` is checked for it by hand).
 
-Where the page is served decides whether the API needs CORS: served by the API server itself it is same-origin and needs none; served from another origin, the server allows exactly that origin (#45).
+Where the page is served decides whether the API needs CORS: served by the API server itself it is same-origin and needs none; served from another origin, the server will allow exactly that origin once CORS is built (#45).
 
 ### Platforms (the user, 2026-12-09)
 
