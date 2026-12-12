@@ -16,6 +16,13 @@
 //! can reach it, and a later upload of the same content reuses it. It never leaves a row without
 //! content. Such content is not queued for the sweep (the queue row would roll back with the
 //! rest); finding it needs a listing of the store, which is left for later.
+//!
+//! The content is stored while the caller's transaction sits idle, so a pool that ends sessions
+//! idle in a transaction (`idle_in_transaction_session_timeout`) can end it during a slow
+//! `put`. Unlike the sweep (which exempts its transaction, `sweep.rs`), the upload keeps the
+//! time-out: a session ended there only fails the upload, its row rolls back, and the content
+//! the `put` still writes is content no row names, the harmless case above. An upload of the
+//! same content that takes the lock meanwhile stores it itself if it is not there yet.
 
 use erpcraft_meta::PermissionType;
 use sqlx::{PgConnection, Postgres, Transaction};

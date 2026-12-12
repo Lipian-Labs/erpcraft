@@ -7,10 +7,12 @@
 //! - A run that fails is logged and the next one comes an interval later; the task never
 //!   panics.
 //! - It ends when [`CleanupJob::stop`] is called, when the job (and so the app state) is
-//!   dropped, or when the pool is closed. A stop during a run lets the statement in progress
-//!   finish and starts no other: the run asks before each statement after its first. A run in
-//!   progress when the runtime shuts down is dropped where it waits: each batch is its own
-//!   statement, so at most that batch is undone.
+//!   dropped, or when the pool is closed. [`CleanupJob::stop_and_wait`] asks it to stop and
+//!   waits until its task has ended (the binary does so at shutdown, so a sweep is not cut off
+//!   in the middle of a content when the runtime ends). A stop during a run lets the statement
+//!   in progress finish and starts no other: the run asks before each statement after its
+//!   first. A run in progress when the runtime shuts down without that wait is dropped where it
+//!   waits: each batch is its own statement, so at most that batch is undone.
 //!
 //! The schedule ([`Schedule`]) knows nothing of the database: it is given the run to repeat and
 //! the pool's close event, so its tests drive it with a stand-in run on Tokio's paused clock.
@@ -33,7 +35,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgPool;
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
 
 use super::sweep::{CleanupError, CleanupReport, run_once};
 use crate::app::StartError;
@@ -44,6 +47,8 @@ use crate::config::CleanupConfig;
 #[derive(Debug)]
 pub(crate) struct CleanupJob {
     stop: watch::Sender<bool>,
+    /// The task, until someone has waited for it to end.
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl CleanupJob {
@@ -59,16 +64,31 @@ impl CleanupJob {
     ) -> Result<Self, StartError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(StartError::NoRuntime)?;
         let (stop, stopped) = watch::channel(false);
-        // Detached: the task ends by itself on stop, when this handle is dropped, or when the
-        // pool is closed.
-        drop(runtime.spawn(run(pool, config.clone(), (stopped, attachments))));
-        Ok(Self { stop })
+        // The task ends by itself on stop, when this handle is dropped, or when the pool is
+        // closed; its handle is kept only to wait for that.
+        let task = runtime.spawn(run(pool, config.clone(), (stopped, attachments)));
+        Ok(Self { stop, task: Mutex::new(Some(task)) })
     }
 
     /// Asks the task to end and returns at once: a run in progress finishes its current
     /// statement (in the sweep, its current content), and no run follows.
     pub(crate) fn stop(&self) {
         self.stop.send_replace(true);
+    }
+
+    /// Asks the task to end, as [`CleanupJob::stop`], and waits until it has: a run in progress
+    /// finishes its current statement or, in the sweep, its current content. A second caller
+    /// waits for the first, then returns. If the caller stops waiting (its future dropped), the
+    /// task goes on and a later call waits for it again.
+    pub(crate) async fn stop_and_wait(&self) {
+        self.stop();
+        let mut task = self.task.lock().await;
+        let Some(running) = task.as_mut() else { return };
+        if let Err(error) = running.await {
+            let error: &(dyn std::error::Error + 'static) = &error;
+            tracing::warn!(error, "the clean-up job's task ended abnormally");
+        }
+        *task = None;
     }
 }
 

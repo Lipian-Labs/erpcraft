@@ -10,13 +10,14 @@
 //!   key, one `SERIALIZABLE` transaction holding the claim, erpcraft-files with the same
 //!   transaction, the stored response, retried on a serialization failure, replayed on a retry.
 //! - A refusal never tells the caller about a record or file they may not read (`refusal.rs`).
-//! - The content no row needs any more is swept after each delete and by the clean-up job
-//!   (`sweep.rs`).
+//! - The content no row needs any more is swept after deletes, by one task at a time
+//!   (`sweep.rs`, its single-flight state in `flight.rs`), and by the clean-up job.
 //! - The service and its content store come from the configuration (`service.rs`); with no
 //!   store, every route answers `503 ATTACHMENTS_NOT_CONFIGURED` (`context.rs`).
 
 mod context;
 mod download;
+mod flight;
 mod paths;
 mod read;
 mod refusal;
@@ -29,4 +30,4 @@ mod write;
 
 pub(crate) use routes::attachment_routes;
 pub(crate) use service::{Attachments, attachment_service, open_content_store};
-pub(crate) use sweep::{DetachedSweeps, sweep_after_write, sweep_on_schedule};
+pub(crate) use sweep::{DetachedSweeps, sweep_after_write, sweep_now, sweep_on_schedule};

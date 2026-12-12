@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
 use crate::attachments::{
-    Attachments, DetachedSweeps, attachment_service, open_content_store, sweep_on_schedule,
+    Attachments, DetachedSweeps, attachment_service, open_content_store, sweep_now,
 };
 use crate::changes::ChangeFeed;
 use crate::cleanup::{CleanupError, CleanupJob, CleanupReport, run_cleanup};
@@ -152,26 +152,36 @@ impl AppState {
         self.inner.cleanup.stop();
     }
 
+    /// Asks the clean-up job to stop, as [`AppState::stop_cleanup`], and waits until its task
+    /// has ended: a run in progress finishes the statement it is in or, in the attachment sweep,
+    /// the content it is sweeping. Call it at shutdown, after the requests have drained, and then
+    /// [`AppState::attachment_sweeps_settled`] for the sweeps handed off after deletes,
+    /// so that no sweep is cut off in the middle of a removal when the runtime ends.
+    pub async fn stop_cleanup_and_wait(&self) {
+        self.inner.cleanup.stop_and_wait().await;
+    }
+
     /// Runs one clean-up now, as the background job runs it on its interval: the expired keys
     /// and old rate-limit windows ([`run_cleanup`] with this state's pool and configuration),
     /// then, when a content store is configured and the clean-up succeeded, the attachment sweep
-    /// (whose failures are logged at WARN, not returned). For an embedding application's own
-    /// scheduler.
+    /// (whose failures are logged at WARN, not returned). The sweep runs on a task of its own,
+    /// which this waits for: a caller that times this out or drops it stops waiting, but the
+    /// sweep runs to its end (counted by [`AppState::attachment_sweeps_settled`]). For an
+    /// embedding application's own scheduler.
     ///
     /// # Errors
     /// [`CleanupError`] naming the table whose delete failed.
     pub async fn run_cleanup_once(&self) -> Result<CleanupReport, CleanupError> {
         let report = run_cleanup(self.pool(), &self.inner.config.cleanup).await?;
-        if let Some(files) = self.attachments() {
-            sweep_on_schedule(files, self.pool(), &|| false).await;
-        }
+        sweep_now(self).await;
         Ok(report)
     }
 
-    /// Resolves once every attachment sweep the server handed to a task of its own after a
-    /// delete has ended (at once if none is running). Requests do not wait for those sweeps; a
-    /// test waits here before it looks at the queue or the store, and a shutdown may wait here
-    /// so that no sweep is cut short when the runtime ends.
+    /// Resolves once no attachment sweep this server runs on a task of its own is running or
+    /// owed (at once if none is): the sweep after deletes, including a further pass a later delete
+    /// asked for, and those [`AppState::run_cleanup_once`] started. Requests do not wait for those
+    /// sweeps; a test waits here before it looks at the queue or the store, and the binary waits
+    /// here at shutdown so that no sweep is cut short when the runtime ends.
     pub async fn attachment_sweeps_settled(&self) {
         self.inner.sweeps.settled().await;
     }

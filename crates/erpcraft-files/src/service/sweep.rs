@@ -42,6 +42,12 @@
 //!    after the removal but before the commit, the next sweep removes nothing again, which is
 //!    harmless (a removal of missing content succeeds).
 //!
+//! The content's lock lives only as long as the transaction, so nothing may end the transaction
+//! while the store is removing the content: the transaction is exempt from
+//! `idle_in_transaction_session_timeout` (`SET LOCAL ... = 0`), and erpcraft-server never drops a
+//! sweep part way (it runs sweeps on tasks of their own and waits for them at shutdown). What is
+//! left is a process killed outright while a removal request is in flight (see the README).
+//!
 //! A failure on one pair does not stop the sweep: it is counted, the first one is kept for the
 //! caller to log, and the sweep goes on to the next pair. The sweep asks its stop predicate
 //! before each pair, never inside one, so a pair whose removal has begun is finished.
@@ -176,6 +182,13 @@ impl<S: ContentStore> AttachmentService<S> {
     async fn sweep_one(&self, pool: &PgPool, key: &ContentKey) -> Result<Swept, FileError> {
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+        // The transaction sits idle while the store removes the content, and the content's lock
+        // lives only as long as the transaction. A pool that ends sessions idle in a transaction
+        // (`idle_in_transaction_session_timeout`, set by erpcraft-server's pool) would end it
+        // during a slow removal, release the lock while the removal still runs, and let an
+        // upload of the same content find it, skip storing it, commit, and lose it. So this
+        // transaction, and only this one, is exempt; it still ends when the sweep does.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0").execute(&mut *tx).await?;
         if !try_lock_content(&mut tx, key).await? {
             tx.rollback().await?;
             return Ok(Swept::Busy);
