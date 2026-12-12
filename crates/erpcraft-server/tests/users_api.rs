@@ -2,11 +2,10 @@
 //! The user administration routes against a real Postgres: create (201 with `Location` and the
 //! user as the record routes read them, signing in with the password given, a bad email, a
 //! taken email, a caller without Create, a caller with Create but not Read, a replay by
-//! idempotency key), set a password (one's own
-//! with the current one, a wrong or missing current one, an administrator's reset without one,
-//! someone else's without the right), disable (sessions revoked, twice is fine), and no password
-//! in a response, the audit log or the idempotency table. Built only with
-//! `--features postgres-tests`.
+//! idempotency key), set a password (one's own with the current one, a wrong or missing current
+//! one, an administrator's reset without one, someone else's without the right), disable
+//! (sessions revoked, twice is fine, a manager disabling themself), and no password in a
+//! response, the audit log or the idempotency table. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -308,6 +307,27 @@ async fn disabling_revokes_the_users_sessions_and_disabling_again_is_fine() {
     let operations: Vec<String> =
         audit_rows(&fixture, "bea@example.com").await.into_iter().map(|(op, _)| op).collect();
     assert_eq!(operations, ["change"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_manager_disables_themself_and_is_signed_out() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let session = sign_in(&fixture, ("admin@example.com", PASSWORD)).await;
+    let access = session.body["data"]["access_token"].as_str().unwrap().to_owned();
+    let admin_by_token = with_token(&admin, &access);
+    let path = "/api/v1/users/admin@example.com/disable";
+
+    let disabled = fixture.write(&admin_by_token, (Method::POST, path), (None, "self-off")).await;
+
+    assert_eq!(disabled.status, StatusCode::NO_CONTENT, "{disabled:?}");
+    let after = fixture.call(&admin_by_token, (Method::GET, USD), None).await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED, "{after:?}");
+    let rows = audit_rows(&fixture, "admin@example.com").await;
+    let operations: Vec<&str> = rows.iter().map(|(op, _)| op.as_str()).collect();
+    assert_eq!(operations, ["change"]);
+    assert!(rows[0].1.contains("enabled"), "{rows:?}");
     fixture.finish().await;
 }
 

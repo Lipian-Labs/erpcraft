@@ -15,7 +15,7 @@
 use erpcraft_audit::{Actor, Entry};
 use erpcraft_auth::{Principal, UserId};
 use erpcraft_core::audit::{Event, Record as AuditRecord};
-use erpcraft_records::{Key, RecordError, Scope, Stored};
+use erpcraft_records::{RecordError, Scope, Stored};
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -47,23 +47,6 @@ pub(crate) async fn load_user(
     state
         .records()
         .load_without_permission_check(conn, key)
-        .await
-        .map_err(ServerError::Records)
-}
-
-/// User `id` of `principal`'s tenant, read through the record store as `principal`.
-///
-/// # Errors
-/// [`ServerError::Records`]: a refusal (403) when the caller may not read users, or the failure
-/// underneath.
-pub(crate) async fn read_user(
-    state: &AppState,
-    conn: &mut PgConnection,
-    (principal, id): (Principal, UserId),
-) -> Result<Stored, ServerError> {
-    state
-        .records()
-        .read(conn, user_scope(principal), Key::Id(id.0))
         .await
         .map_err(ServerError::Records)
 }

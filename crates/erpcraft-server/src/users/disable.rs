@@ -9,6 +9,10 @@
 //! server never writes user rows itself, so `PATCH /api/v1/users/{name}` stays refused until it
 //! does. The body is ignored, and the idempotency hash covers the method and the path. The audit
 //! row records `enabled` going from true to false (none when the user was disabled already).
+//!
+//! A user with Write on their own record may disable themself. The user is read back for the
+//! audit row with no second permission check: the check has passed, and a disabled user has no
+//! roles left, so reading back as the caller would refuse the very change just made.
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -18,7 +22,7 @@ use sqlx::PgConnection;
 
 use super::access::{SelfAllowed, find_for_write};
 use super::context::{UserContext, user_name};
-use super::stored::{audit_change, read_user};
+use super::stored::{audit_change, load_user};
 use super::write::{Change, Plan, from_auth, no_content, respond};
 use crate::app::AppState;
 use crate::idempotency::{IdempotencyKey, Reply, request_hash};
@@ -56,7 +60,7 @@ pub(crate) async fn disable_user(
     let tenant = principal.tenant_id;
     let disabled = state.auth().disable_user_on(conn, (tenant, target.id)).await;
     disabled.map_err(|error| from_auth(state, error))?;
-    let after = read_user(state, conn, (principal, target.id)).await?;
+    let after = load_user(state, conn, (principal, target.id)).await?;
     audit_change(state, conn, (principal, &before, &after)).await?;
     Ok(no_content())
 }
