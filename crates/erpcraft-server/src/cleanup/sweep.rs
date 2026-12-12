@@ -9,37 +9,22 @@
 //! lets the statement in progress finish and no other start, the first statement of the second
 //! table included.
 //!
-//! Postgres has no `DELETE ... LIMIT`, so each statement picks its rows in a sub-select ordered
-//! by the clean-up index and limited, and deletes them by primary key. A key that a new request
-//! takes over between the pick and the delete (its `expires_at` moved forward) is kept: the
-//! delete checks `expires_at` again on the row it locks.
+//! Each statement calls one of the two functions of erpcraft-db's
+//! `20261218090000_api_cleanup_functions.sql`, the application role's only way to delete from
+//! these tables: they delete only expired keys and only windows older than the retention (and
+//! never younger than a window), at most a batch per call, and return how many rows went.
 
 use sqlx::postgres::PgPool;
 use thiserror::Error;
 
 use crate::config::CleanupConfig;
 
-/// Deletes up to `$1` expired idempotency keys, oldest expiry first.
-const DELETE_EXPIRED_KEYS: &str = "DELETE FROM api_idempotency_keys AS k \
-     USING (SELECT tenant_id, user_id, idempotency_key \
-              FROM api_idempotency_keys \
-             WHERE expires_at <= now() \
-             ORDER BY expires_at \
-             LIMIT $1) AS old \
-     WHERE k.tenant_id = old.tenant_id \
-       AND k.user_id = old.user_id \
-       AND k.idempotency_key = old.idempotency_key \
-       AND k.expires_at <= now()";
+/// Deletes up to `$1` expired idempotency keys, oldest expiry first; returns how many.
+const DELETE_EXPIRED_KEYS: &str = "SELECT api_delete_expired_idempotency_keys($1)";
 
-/// Deletes up to `$1` rate-limit windows that started more than `$2` seconds ago, oldest first.
-const DELETE_OLD_WINDOWS: &str = "DELETE FROM api_rate_limits AS r \
-     USING (SELECT bucket, window_start \
-              FROM api_rate_limits \
-             WHERE window_start < now() - $2::bigint * interval '1 second' \
-             ORDER BY window_start \
-             LIMIT $1) AS old \
-     WHERE r.bucket = old.bucket \
-       AND r.window_start = old.window_start";
+/// Deletes up to `$1` rate-limit windows that started more than `$2` seconds ago (the function
+/// uses at least a window's length), oldest first; returns how many.
+const DELETE_OLD_WINDOWS: &str = "SELECT api_delete_old_rate_limit_windows($1, $2)";
 
 /// Which table a statement cleans, in the order a run cleans them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,14 +181,20 @@ async fn delete_batch(
     table: Table,
     config: &CleanupConfig,
 ) -> Result<u64, sqlx::Error> {
-    let limit = i64::from(config.batch_size.max(1));
+    let limit = batch_limit(config);
     let query = match table {
-        Table::IdempotencyKeys => sqlx::query(DELETE_EXPIRED_KEYS).bind(limit),
+        Table::IdempotencyKeys => sqlx::query_scalar(DELETE_EXPIRED_KEYS).bind(limit),
         Table::RateLimitWindows => {
-            sqlx::query(DELETE_OLD_WINDOWS).bind(limit).bind(retention_secs(config))
+            sqlx::query_scalar(DELETE_OLD_WINDOWS).bind(limit).bind(retention_secs(config))
         }
     };
-    Ok(query.execute(pool).await?.rows_affected())
+    let deleted: i64 = query.fetch_one(pool).await?;
+    Ok(u64::try_from(deleted).unwrap_or(0))
+}
+
+/// The batch size as the functions take it: at least 1, at most `i32::MAX`.
+fn batch_limit(config: &CleanupConfig) -> i32 {
+    i32::try_from(config.batch_size.max(1)).unwrap_or(i32::MAX)
 }
 
 /// The rate-limit retention in whole seconds, as the statement binds it.
@@ -268,6 +259,14 @@ mod tests {
         report.add(Table::RateLimitWindows, u64::MAX);
         report.add(Table::RateLimitWindows, 1);
         assert_eq!(report, CleanupReport { keys: 3, windows: u64::MAX });
+    }
+
+    #[test]
+    fn the_batch_size_is_bound_as_a_positive_integer() {
+        let config = |batch_size| CleanupConfig { batch_size, ..CleanupConfig::default() };
+        assert_eq!(batch_limit(&config(0)), 1);
+        assert_eq!(batch_limit(&config(1000)), 1000);
+        assert_eq!(batch_limit(&config(u32::MAX)), i32::MAX);
     }
 
     #[test]

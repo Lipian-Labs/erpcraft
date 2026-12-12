@@ -3,7 +3,8 @@
 //! with no timer (the schedule around it is tested in `src/cleanup/job.rs`): expired idempotency
 //! keys and old rate-limit windows are deleted, in batches smaller than the backlog and no more
 //! batches than the run may have, and live keys and recent windows stay. Built only with
-//! `--features postgres-tests`.
+//! `--features postgres-tests`. The application role can delete only through the two bounded
+//! functions, which keep a window still counting whatever retention they are given.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -85,5 +86,45 @@ async fn expired_keys_and_old_windows_go_and_live_ones_stay() {
     let kept = "SELECT bucket FROM api_rate_limits WHERE bucket LIKE 'address:192.0.2.7%'";
     let buckets: Vec<String> = sqlx::query_scalar(kept).fetch_all(pool).await.unwrap();
     assert_eq!(buckets, ["address:192.0.2.78"]);
+    fixture.finish().await;
+}
+
+/// Postgres' `insufficient_privilege`.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
+
+#[tokio::test]
+async fn the_application_role_deletes_only_through_the_bounded_functions() {
+    let fixture = Fixture::new().await;
+    fixture.state.stop_cleanup();
+    // Windows that started 30 seconds and 2 minutes ago, not rounded to the minute.
+    let windows = [("address:192.0.2.80", "30 seconds"), ("address:192.0.2.81", "2 minutes")];
+    for (bucket, ago) in windows {
+        sqlx::query(
+            "INSERT INTO api_rate_limits (bucket, window_start, hits) \
+             VALUES ($1, now() - $2::interval, 1)",
+        )
+        .bind(bucket)
+        .bind(ago)
+        .execute(&fixture.db.pool)
+        .await
+        .unwrap();
+    }
+
+    for table in ["DELETE FROM api_rate_limits", "DELETE FROM api_idempotency_keys"] {
+        let error = sqlx::query(table).execute(&fixture.pool).await.unwrap_err();
+        let code = error.as_database_error().and_then(|error| error.code());
+        assert_eq!(code.as_deref(), Some(INSUFFICIENT_PRIVILEGE), "{table}");
+    }
+
+    // A retention of none is raised to a window's length (60 seconds) by the function itself:
+    // the window still counting stays.
+    let deleted: i64 = sqlx::query_scalar("SELECT api_delete_old_rate_limit_windows(100, 0)")
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let kept = "SELECT bucket FROM api_rate_limits WHERE bucket LIKE 'address:192.0.2.8%'";
+    let buckets: Vec<String> = sqlx::query_scalar(kept).fetch_all(&fixture.pool).await.unwrap();
+    assert_eq!(buckets, ["address:192.0.2.80"]);
     fixture.finish().await;
 }
