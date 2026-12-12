@@ -41,10 +41,16 @@ pub const MAX_NAME_LENGTH: usize = DEFAULT_DATA_LENGTH as usize;
 /// The most bytes a pattern's text may have.
 pub const MAX_PATTERN_LENGTH: usize = DEFAULT_DATA_LENGTH as usize;
 
+/// The most characters a company abbreviation may have, as a data field's length: Company's
+/// `abbr` field is defined with it (`erpcraft-core`), so every abbreviation a company can be
+/// saved with fits [`MAX_ABBR_LENGTH`]. ERPNext's abbreviations are a company's initials; ten
+/// leaves room.
+pub const ABBR_FIELD_LENGTH: u16 = 10;
+
 /// The most characters a company abbreviation may put into a name. A definition is checked as
 /// if the abbreviation were this long, and writing a name refuses a longer one, so the check
-/// holds. ERPNext's abbreviations are a company's initials; ten leaves room.
-pub const MAX_ABBR_LENGTH: usize = 10;
+/// holds. The same number as [`ABBR_FIELD_LENGTH`], the length Company's `abbr` field has.
+pub const MAX_ABBR_LENGTH: usize = ABBR_FIELD_LENGTH as usize;
 
 /// The most characters an int field's value has as text: `-9223372036854775808`.
 pub const INT_TEXT_LENGTH: usize = 20;

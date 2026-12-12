@@ -9,6 +9,9 @@
 //! - `abbr` is required and unique per tenant because `company.py` (`validate_abbr`) refuses an
 //!   empty or repeated abbreviation; account and warehouse names carry it. ERPNext's default (the
 //!   company name's initials) is the server's job, with the API.
+//! - `abbr` is at most [`ABBR_FIELD_LENGTH`] (10) characters, the most a numbering series takes
+//!   from it (`erpcraft_meta::naming`), so every company can be named by an `ABBR` series.
+//!   ERPNext sets no limit; its abbreviations are a company's initials.
 //! - `country` links to Country, as ERPNext's links to its Country DocType (#74).
 //! - Left out until the phases that add what they point at: default accounts, warehouses,
 //!   departments, the chart-of-accounts template, and the buying and selling settings.
@@ -17,7 +20,8 @@
 //!   roles (Sales, Purchase, Stock, Projects, HR) come with those modules.
 
 use erpcraft_meta::PermissionType::{Create, Delete, Export, Read, Report, Write};
-use erpcraft_meta::{Field, NamingRule, PermissionRule, RecordType};
+use erpcraft_meta::naming::ABBR_FIELD_LENGTH;
+use erpcraft_meta::{Field, FieldKind, NamingRule, PermissionRule, RecordType};
 
 use crate::permissions::SYSTEM_MANAGER_ROLE;
 
@@ -30,7 +34,10 @@ pub fn company() -> RecordType {
             None,
             vec![
                 Field::data("company_name", "Company").required().unique().in_list_view(),
-                Field::data("abbr", "Abbr").required().unique().in_list_view(),
+                Field::new("abbr", "Abbr", FieldKind::Data { max_length: ABBR_FIELD_LENGTH })
+                    .required()
+                    .unique()
+                    .in_list_view(),
                 Field::link("country", "Country", "country").required(),
                 Field::link("default_currency", "Default Currency", "currency").required(),
                 Field::check("is_group", "Is Group", false),
