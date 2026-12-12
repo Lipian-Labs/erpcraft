@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::env::SettingsError;
+use crate::rate_limit::WINDOW_SECS;
 
 /// How long the clean-up job waits between runs (and before its first).
 pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
@@ -19,8 +20,14 @@ pub const DEFAULT_CLEANUP_BATCH_SIZE: u32 = 1000;
 pub const DEFAULT_CLEANUP_MAX_BATCHES: u32 = 100;
 
 /// How long a rate-limit window's counter is kept after the window starts. A window lasts a
-/// minute; the hour is the margin the migration's clean-up query names.
+/// minute; the hour is a margin.
 pub const DEFAULT_RATE_LIMIT_RETENTION: Duration = Duration::from_hours(1);
+
+/// The shortest rate-limit retention the clean-up uses: one window's length, so a window still
+/// counting requests is never deleted. A shorter [`CleanupConfig::rate_limit_retention`] is
+/// raised to it, and erpcraft-db's `api_delete_old_rate_limit_windows` raises what it is passed
+/// to the same 60 seconds.
+pub const MIN_RATE_LIMIT_RETENTION: Duration = Duration::from_secs(WINDOW_SECS.unsigned_abs());
 
 /// The interval, in whole seconds.
 const INTERVAL_SECS: &str = "ERPCRAFT_CLEANUP_INTERVAL_SECS";
@@ -37,7 +44,8 @@ pub struct CleanupConfig {
     pub batch_size: u32,
     /// See [`DEFAULT_CLEANUP_MAX_BATCHES`]; at least 1 is used.
     pub max_batches: u32,
-    /// See [`DEFAULT_RATE_LIMIT_RETENTION`].
+    /// See [`DEFAULT_RATE_LIMIT_RETENTION`]; at least [`MIN_RATE_LIMIT_RETENTION`] is used
+    /// ([`CleanupConfig::effective_rate_limit_retention`]).
     pub rate_limit_retention: Duration,
 }
 
@@ -53,6 +61,14 @@ impl Default for CleanupConfig {
 }
 
 impl CleanupConfig {
+    /// The rate-limit retention the clean-up uses: [`CleanupConfig::rate_limit_retention`], or
+    /// [`MIN_RATE_LIMIT_RETENTION`] if that is shorter, so no setting deletes a window still
+    /// counting requests.
+    #[must_use]
+    pub fn effective_rate_limit_retention(&self) -> Duration {
+        self.rate_limit_retention.max(MIN_RATE_LIMIT_RETENTION)
+    }
+
     /// Sets the fields the environment names (`ERPCRAFT_CLEANUP_*`, read through `lookup`,
     /// which gives a variable's value by name); the rest stay as they are.
     ///
@@ -107,6 +123,31 @@ mod tests {
         assert_eq!(config.interval, Duration::from_secs(300));
         assert_eq!((config.batch_size, config.max_batches), (1000, 100));
         assert_eq!(config.rate_limit_retention, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn a_retention_shorter_than_a_window_is_raised_to_one() {
+        let with = |rate_limit_retention| CleanupConfig {
+            rate_limit_retention,
+            ..CleanupConfig::default()
+        };
+        let minute = Duration::from_secs(60);
+        assert_eq!(MIN_RATE_LIMIT_RETENTION, minute);
+        for short in [Duration::ZERO, Duration::from_secs(59), Duration::from_millis(59_999)] {
+            assert_eq!(with(short).effective_rate_limit_retention(), minute);
+        }
+        let hour = Duration::from_secs(3600);
+        assert_eq!(with(minute).effective_rate_limit_retention(), minute);
+        assert_eq!(with(hour).effective_rate_limit_retention(), hour);
+    }
+
+    #[test]
+    fn the_database_function_raises_a_short_retention_to_the_same_window() {
+        let migration = include_str!(
+            "../../../erpcraft-db/migrations/20261218090000_api_cleanup_functions.sql"
+        );
+        let floor = format!("greatest(retention_secs, {WINDOW_SECS})");
+        assert!(migration.contains(&floor), "the migration's floor is not {WINDOW_SECS} s");
     }
 
     #[test]

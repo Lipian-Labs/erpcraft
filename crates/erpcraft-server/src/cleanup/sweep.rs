@@ -197,9 +197,10 @@ fn batch_limit(config: &CleanupConfig) -> i32 {
     i32::try_from(config.batch_size.max(1)).unwrap_or(i32::MAX)
 }
 
-/// The rate-limit retention in whole seconds, as the statement binds it.
+/// The rate-limit retention in whole seconds, as the statement binds it: never less than a
+/// window ([`CleanupConfig::effective_rate_limit_retention`]).
 fn retention_secs(config: &CleanupConfig) -> i64 {
-    i64::try_from(config.rate_limit_retention.as_secs()).unwrap_or(i64::MAX)
+    i64::try_from(config.effective_rate_limit_retention().as_secs()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -273,6 +274,8 @@ mod tests {
     fn the_retention_is_bound_in_seconds_and_never_overflows() {
         let config = CleanupConfig::default();
         assert_eq!(retention_secs(&config), 3600);
+        let none = CleanupConfig { rate_limit_retention: Duration::ZERO, ..config.clone() };
+        assert_eq!(retention_secs(&none), 60);
         let forever = CleanupConfig { rate_limit_retention: Duration::MAX, ..config };
         assert_eq!(retention_secs(&forever), i64::MAX);
     }

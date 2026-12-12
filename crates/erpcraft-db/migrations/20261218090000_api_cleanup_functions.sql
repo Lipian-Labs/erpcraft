@@ -11,7 +11,9 @@
 -- - `api_delete_old_rate_limit_windows(batch_size, retention_secs)` deletes windows whose
 --   `window_start` is more than `retention_secs` old, and never less than 60 seconds, the
 --   length of a window (erpcraft-server's `rate_limit::counter::WINDOW_SECS`): a window still
---   counting requests is never deleted, whatever the caller passes. At most 100 years
+--   counting requests is never deleted, whatever the caller passes. The server raises its own
+--   setting to the same floor (`MIN_RATE_LIMIT_RETENTION`), and a unit test there checks this
+--   file names it. At most 100 years
 --   (3,155,760,000 seconds) are used, so the interval stays in Postgres' range.
 --
 -- Each takes a batch size (at least 1 is used) and returns how many rows it deleted. A call is
