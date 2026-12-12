@@ -112,6 +112,10 @@ impl FilesConfig {
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<(), SettingsError> {
         let folder = present(&lookup, FILES_DIR)?;
+        // Two stores are one mistake, said before anything the S3 settings lack.
+        if folder.is_some() && lookup(S3_BUCKET).is_some() {
+            return Err(SettingsError::Invalid(FILES_DIR));
+        }
         let s3 = read_s3(&lookup)?;
         match (folder, s3) {
             (Some(_), Some(_)) => Err(SettingsError::Invalid(FILES_DIR)),
