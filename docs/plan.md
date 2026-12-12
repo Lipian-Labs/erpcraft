@@ -9,7 +9,7 @@ Written 2026-12-09. Supersedes the "adopt ERPNext" part of the Dashboard reposit
 ## Decisions already made (the user, 2026-12-09)
 
 - **A complete ERP suite, ported from ERPNext to Rust** (changed 2026-12-09, see rule 1): accounting, buying, selling, inventory, manufacturing, HR and time, projects, quality, assets. We are not running ERPNext itself; we translate its logic into our own architecture.
-- **Stack:** Rust, PostgreSQL, GPUI with GPUI Kit for the desktop UI (the Dashboard), WASM for the browser.
+- **Stack:** Rust, PostgreSQL, GPUI with GPUI Kit for every UI: the desktop (the Dashboard) and, compiled to WebAssembly, the browser. One UI library (the user, 2026-12-12).
 - **Used first in a sheet-metal shop, built from day one for other companies.** It is open source and no licences are sold. **Public from 2026-12-11** (the user), earlier than first planned, as a fresh repository with no earlier history.
 - **Long and slow is fine.** Correctness comes before speed of delivery.
 - **The books are backed by machine-checked proofs**, not only by tests.
@@ -57,10 +57,34 @@ A separate private repository on GitHub (a Cargo workspace), not part of the Das
 | `erpcraft-db` | `sqlx` queries (checked against the schema at compile time), migrations, constraints | native |
 | `erpcraft-server` | Axum HTTP + WebSocket API, auth, audit, background jobs | native (Linux and Windows) |
 | `erpcraft-client` | Typed API client used by the Dashboard, station exes, phone | native, wasm32 |
-| `erpcraft-web` | Browser UI (Leptos or Dioxus over `erpcraft-core`; GPUI does not run in the browser yet) | wasm32 |
+| `erpcraft-web` | Browser UI: the same GPUI screens as the desktop, compiled to WebAssembly (see "The browser UI" below) | wasm32 |
 | modules (`erpcraft-accounts`, `erpcraft-stock`, `erpcraft-mfg`, …) | One crate per module, feature folders inside | native, wasm32 where useful |
 
 Desktop UI: GPUI with GPUI Kit (the user, 2026-12-09), its licence checked by `cargo deny` like any dependency. GPUI pages in the Dashboard (an "ERP" environment), generic list/form screens drawn from `erpcraft-meta` descriptions, hand-built screens where it matters (job entry, nest view, bank reconciliation).
+
+### The browser UI (the user, 2026-12-12)
+
+The browser UI is GPUI too, so there is one UI library and one set of screens. This replaces the earlier line, which had Leptos or Dioxus in the browser because GPUI did not run there.
+
+What was checked on 2026-12-12, by reading and not by building:
+
+- GPUI has a web platform for `wasm32-unknown-unknown`: Zed's pull request 50228, "GPUI on the web", merged into Zed's `main` on 2026-02-26. It describes itself as "a basic web platform".
+- GPUI Kit builds for it and documents how (its WebAssembly guide, version 0.13.0): a nightly Rust toolchain, the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` at the locked version, and Bun with Vite to serve. It draws with WebGPU and falls back to WebGL2.
+- GPUI Kit calls its own web build "showcase only", not yet validated as a way to ship full applications.
+
+What that means for ERPCraft, to be settled by a spike before phase 10 starts and not assumed:
+
+- **Accessibility.** The page is painted into a canvas, so a screen reader sees nothing unless GPUI's web platform exposes an accessibility tree. WCAG 2.2 is in "Standards to design for"; if the canvas cannot meet it by phase 10, the customer and supplier portal needs an answer (GPUI's own accessibility work, or plain HTML for the portal's few pages) and the user decides which.
+- **Text entry.** Keyboard and composition go through a hidden HTML input; input methods and on-screen keyboards have to be tested per browser and on phones.
+- **Fonts.** The browser has no installed font database: fonts are embedded as subsets, and CJK coverage is partial.
+- **Toolchain.** The web build needs nightly Rust today. ERPCraft's other crates stay on stable; only `erpcraft-web`'s build may use nightly, pinned by date, until GPUI's web platform builds on stable.
+- **One window.** The web platform has one top-level window; dialogs are drawn inside it.
+- **Files, clipboard, printing.** Each goes behind a small capability trait with a native and a browser implementation, so screens do not name the platform.
+- **Browsers.** Which versions of Chrome, Firefox and Safari work, on desktop and phone, is not stated upstream and has to be measured.
+
+Rules from now on, so the browser stays possible: screens depend on `erpcraft-client` and `erpcraft-core`, never on a native-only crate; anything that touches the file system, the clipboard, printing or windows goes through the capability traits; and the UI crates are built for `wasm32-unknown-unknown` in CI as soon as the first screen exists, as `erpcraft-client` already is.
+
+Where the page is served decides whether the API needs CORS: served by the API server itself it is same-origin and needs none; served from another origin, the server allows exactly that origin (#45).
 
 ### Platforms (the user, 2026-12-09)
 
@@ -69,7 +93,7 @@ Desktop UI: GPUI with GPUI Kit (the user, 2026-12-09), its licence checked by `c
 | **Linux** | **The main server platform**: container image (LXC or Docker) + systemd unit; Postgres on Linux in its own VM | GPUI on Wayland and X11 (Zed's GPUI already runs there) | From phase 0 |
 | **Windows** | Supported (service) for small shops | GPUI, the Dashboard's ERP environment | From phase 0 |
 | **macOS / iOS** | — | GPUI runs on macOS; the phone app on iOS | Later: no Apple device yet. Keep the code free of anything that would block it |
-| Browser | — | WASM (`erpcraft-web`) | Phase 10 |
+| Browser | — | GPUI compiled to WebAssembly (`erpcraft-web`) | Phase 10 |
 
 Rules so Linux works from the first commit:
 - **CI builds and tests on Linux and Windows** for every pull request. Linux is also where Kani runs and where the server's integration tests run against a real Postgres.
@@ -329,6 +353,7 @@ Not ported: `bench`, `press` and `frappe_docker` (deployment of the Python stack
 - **Licence bookkeeping.** A ported file without its GPL-3.0 header and Frappe notice breaks ERPNext's licence. The header rules go in `CONTRIBUTING.md` from day one, and CI checks that every source file has an SPDX header.
 - **Porting the architecture.** ERPNext is built on Frappe's dynamic, metadata-driven Python. Translating it line by line would carry that into Rust; port the logic and the rules, and fit them to ERPCraft's typed crates and the proven kernel.
 - **Recorded traffic.** Sign-in traffic recorded today can be decrypted once a large quantum computer exists. Hybrid key exchange comes with the HTTP API, before any outside user signs in ("Post-quantum authentication").
+- **GPUI in the browser.** GPUI's web platform is young: nightly Rust, a canvas with no accessibility tree yet, upstream calls it showcase only. A spike before phase 10 measures it, and the capability traits keep screens portable meanwhile ("The browser UI").
 - **Compliance for outside customers.** Sales tax, e-invoicing and audit trails differ by country and state. Release first for the US, design the tax engine for more.
 
 ## Next action
