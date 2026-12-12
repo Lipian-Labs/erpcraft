@@ -10,7 +10,11 @@
 //! - Text frames only, each at most `FeedConfig::max_frame_bytes` (the library refuses
 //!   anything over twice that outright). Pings from the client are answered by the library;
 //!   the server pings every `FeedConfig::ping_interval` and closes a connection silent for two.
-//! - On shutdown every connection is sent a close frame ("going away").
+//! - On shutdown every connection is sent a close frame ("going away"), even one opened just as
+//!   shutdown began (the signal is read as it stands, not only waited for), and even while a
+//!   handler waits on the database: each handler is raced against the signal and dropped where
+//!   it waits. That is safe because the session is dropped right after, and at every await a
+//!   subscription's cursor names only what was already queued for the client.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,24 +144,42 @@ async fn drive(session: &mut Session, mut channels: Channels, config: &FeedConfi
     let mut last_heard = Instant::now();
     loop {
         let step = tokio::select! {
-            changed = channels.shutdown.changed() => {
-                if changed.is_err() || *channels.shutdown.borrow() {
-                    Err(Ending::Shutdown)
-                } else {
-                    Ok(())
-                }
-            }
+            () = shutdown_begun(&mut channels.shutdown) => Err(Ending::Shutdown),
             frame = channels.frames.next() => {
                 last_heard = Instant::now();
-                on_frame(session, frame, config.max_frame_bytes).await
+                let handler = on_frame(session, frame, config.max_frame_bytes);
+                until_shutdown(&mut channels.shutdown, handler).await
             }
-            received = channels.rows.recv() => session.on_received(received).await,
+            received = channels.rows.recv() => {
+                until_shutdown(&mut channels.shutdown, session.on_received(received)).await
+            }
             () = &mut auth_timer, if session.is_waiting() => session.refuse(),
             _ = ping.tick() => on_ping(session, last_heard.elapsed(), interval),
         };
         if let Err(ending) = step {
             return ending;
         }
+    }
+}
+
+/// Resolves once shutdown has begun: at once if it already has, since a receiver made after
+/// the signal counts it as seen and `changed` alone would wait for ever; also when the feed is
+/// gone (its sender dropped), which ends the connection the same way.
+async fn shutdown_begun(shutdown: &mut watch::Receiver<bool>) {
+    if shutdown.wait_for(|stopping| *stopping).await.is_err() {
+        tracing::trace!("the change feed is gone");
+    }
+}
+
+/// Runs `handler` unless shutdown begins first, in which case it is dropped where it waits
+/// (a query, a catch-up) and the connection ends.
+async fn until_shutdown(
+    shutdown: &mut watch::Receiver<bool>,
+    handler: impl Future<Output = Step>,
+) -> Step {
+    tokio::select! {
+        step = handler => step,
+        () = shutdown_begun(shutdown) => Err(Ending::Shutdown),
     }
 }
 
@@ -199,4 +221,54 @@ fn on_ping(session: &Session, silence: Duration, interval: Duration) -> Step {
         return Err(Ending::Silent);
     }
     session.outbox.frame(Message::Ping(Vec::new().into())).map_err(|error| error.ending())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use super::*;
+
+    /// Long enough for anything that is ready to finish; short for a test that would hang.
+    const PROMPTLY: Duration = Duration::from_secs(2);
+
+    #[tokio::test]
+    async fn a_receiver_made_after_shutdown_began_sees_it_at_once() {
+        let (stop, _first) = watch::channel(false);
+        stop.send_replace(true);
+        let mut late = stop.subscribe();
+        let seen = tokio::time::timeout(PROMPTLY, shutdown_begun(&mut late)).await;
+        assert!(seen.is_ok(), "a connection opened during shutdown would never close");
+    }
+
+    #[tokio::test]
+    async fn shutdown_later_and_a_dropped_feed_are_seen_too() {
+        let (stop, mut receiver) = watch::channel(false);
+        let waiting = tokio::spawn(async move { shutdown_begun(&mut receiver).await });
+        // Lets the task start waiting first.
+        tokio::task::yield_now().await;
+        stop.send_replace(true);
+        assert!(tokio::time::timeout(PROMPTLY, waiting).await.is_ok());
+
+        let (gone, mut receiver) = watch::channel(false);
+        drop(gone);
+        assert!(tokio::time::timeout(PROMPTLY, shutdown_begun(&mut receiver)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_handler_still_waiting_is_dropped_when_shutdown_begins() {
+        let (stop, mut receiver) = watch::channel(false);
+        let handler = pending::<Step>();
+        let racing = tokio::spawn(async move { until_shutdown(&mut receiver, handler).await });
+        stop.send_replace(true);
+        let step = tokio::time::timeout(PROMPTLY, racing).await.unwrap().unwrap();
+        assert!(matches!(step, Err(Ending::Shutdown)));
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_finishes_gives_its_own_step() {
+        let (_stop, mut receiver) = watch::channel(false);
+        let step = until_shutdown(&mut receiver, async { Err(Ending::Silent) }).await;
+        assert!(matches!(step, Err(Ending::Silent)));
+    }
 }

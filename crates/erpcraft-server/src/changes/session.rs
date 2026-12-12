@@ -5,8 +5,9 @@
 //!   is refused with `UNAUTHENTICATED` and the connection closed. The tenant and token are
 //!   checked by the same code as a bearer request (`auth::authenticate_token`). Success admits
 //!   the connection against its principal's limit and answers `ready`.
-//! - **Expiry.** The token is checked again before an event is sent once the last check is
-//!   older than [`crate::FeedConfig::auth_recheck`]. A refused token lapses the session: one
+//! - **Expiry.** The token is checked again before a subscription is accepted, before a
+//!   catch-up, and before each event (live or replayed), once the last check is older than
+//!   [`crate::FeedConfig::auth_recheck`]. A refused token lapses the session: one
 //!   `UNAUTHENTICATED` error, then nothing until an `auth` for the same tenant and user, after
 //!   which every subscription is caught up from its own cursor, so nothing is missed. An `auth`
 //!   for anyone else is refused and the connection closed.

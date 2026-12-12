@@ -11,13 +11,14 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use erpcraft_api::{
     CHANGES_PATH, ClientMessage, ErrorCode, FeedCursor, Operation, ServerMessage, Target,
 };
-use erpcraft_server::{Config, FeedConfig};
+use erpcraft_server::{Config, FeedConfig, PoolSettings};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -32,6 +33,9 @@ const ACCOUNTS_USER: &str = "Accounts User";
 
 /// The longest any one message may take to arrive.
 const WAIT: Duration = Duration::from_secs(15);
+
+/// Well within the binary's ten-second wait for the feed to close on shutdown.
+const PROMPTLY: Duration = Duration::from_secs(5);
 
 fn company(name: &str, abbr: &str) -> Value {
     json!({ "company_name": name, "abbr": abbr, "country": US, "default_currency": "USD" })
@@ -375,5 +379,98 @@ async fn another_tenants_changes_are_never_delivered() {
     let (_, _, change) = feed.event().await;
     assert_eq!(what(&change), ("companies", COMPANY, Operation::Change, vec!["tax_id"]));
     feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_revoked_key_is_sent_no_history_and_a_renewed_sign_in_resumes_from_the_cursor() {
+    // Every event and subscription rechecks the token.
+    let change_feed = FeedConfig { auth_recheck: Duration::ZERO, ..FeedConfig::default() };
+    let fixture = Fixture::with_config(Config { change_feed, ..Config::default() }).await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let mut feed = Feed::connect(serve(&fixture).await).await;
+    feed.sign_in(&manager).await;
+    // A cursor from now, from a subscription the company change does not match (so no live
+    // event, and no token check, comes from it).
+    let currencies = Target::RecordType { path: "currencies".to_owned() };
+    let before = feed.subscribe(1, currencies, None).await;
+    patch_company(&fixture, &manager, (COMPANY, json!({ "tax_id": "H-1" })), "k-1").await;
+
+    sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2")
+        .bind(TENANT)
+        .bind(manager.principal.user_id.0)
+        .execute(&fixture.db.pool)
+        .await
+        .expect("revoke the key");
+    let resume = ClientMessage::Subscribe { id: 2, target: companies(), after: Some(before) };
+    feed.send(&resume).await;
+    // The lapse, said once for the connection, then the refused subscription: no `subscribed`,
+    // no event.
+    assert_eq!(feed.error().await.1, ErrorCode::Unauthenticated);
+    let (subscription, code, _) = feed.error().await;
+    assert_eq!((subscription, code), (Some(2), ErrorCode::Unauthenticated));
+
+    let renewed = fixture
+        .auth
+        .create_api_key(manager.principal.tenant_id, manager.principal.user_id, "renewed")
+        .await
+        .expect("make a new key");
+    feed.sign_in(&User { api_key: renewed.key.expose().to_owned(), ..manager.clone() }).await;
+    feed.send(&resume).await;
+    assert!(matches!(feed.next().await, ServerMessage::Subscribed { id: 2, .. }));
+    let (subscription, _, change) = feed.event().await;
+    assert_eq!(subscription, 2);
+    assert_eq!(what(&change), ("companies", COMPANY, Operation::Change, vec!["tax_id"]));
+    feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_pool_of_one_connection_still_serves_requests_and_the_feed() {
+    let settings = PoolSettings {
+        max_connections: NonZeroU32::MIN,
+        acquire_timeout: Duration::from_secs(3),
+        ..PoolSettings::default()
+    };
+    let fixture = Fixture::with_pool(Config::default(), settings).await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let mut feed = Feed::connect(serve(&fixture).await).await;
+    feed.sign_in(&manager).await;
+    feed.subscribe(1, companies(), None).await;
+    // The listener holds a connection of its own, not the pool's only one.
+    patch_company(&fixture, &manager, (COMPANY, json!({ "tax_id": "ONE" })), "p-1").await;
+    let (_, _, change) = feed.event().await;
+    assert_eq!(what(&change), ("companies", COMPANY, Operation::Change, vec!["tax_id"]));
+    let ready = fixture.send(common::request(None, (Method::GET, "/readyz"), (None, None))).await;
+    assert_eq!(ready.status, StatusCode::OK, "{ready:?}");
+    feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn shutdown_closes_a_connection_whose_catch_up_waits_on_the_database() {
+    let fixture = Fixture::new().await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let mut feed = Feed::connect(serve(&fixture).await).await;
+    feed.sign_in(&manager).await;
+    let from = feed.subscribe(1, companies(), None).await;
+
+    // The catch-up's first read waits on this lock until the transaction ends.
+    let mut lock = fixture.db.pool.begin().await.expect("begin the locking transaction");
+    sqlx::query("LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("lock the audit log");
+    feed.subscribe(2, companies(), Some(from)).await;
+    fixture.state.stop_change_feed();
+    tokio::time::timeout(PROMPTLY, feed.expect_closed())
+        .await
+        .expect("closed while the catch-up still waits");
+    drop(feed);
+    // Within the statement timeout (20 s), so the query was not left to time out first.
+    tokio::time::timeout(WAIT, fixture.state.change_feed_closed())
+        .await
+        .expect("every connection is closed");
+    lock.rollback().await.expect("release the lock");
     fixture.finish().await;
 }

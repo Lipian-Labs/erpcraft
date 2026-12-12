@@ -7,6 +7,9 @@
 //!   A row is dealt with whether it was sent or refused.
 //! - A live row is checked once per connection, not once per subscription: the token (if its
 //!   last check is old), then whether the user may read the record now.
+//! - A catch-up checks the token (when due) before it sends anything, and again before each
+//!   row it replays; a lapsed token stops it with the cursor where it got to, and a renewed
+//!   `auth` resumes from there.
 //! - A catch-up reads at most the catch-up limit plus one rows of the subscription's tenant,
 //!   record type and record; more than the limit, or an `after` beyond the feed, answers
 //!   `reset` with the current position instead.
@@ -16,6 +19,7 @@
 use std::sync::Arc;
 
 use erpcraft_api::{Change, ServerMessage};
+use erpcraft_auth::Principal;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::access::may_see;
@@ -85,17 +89,27 @@ impl Session {
             return Ok(());
         };
         let single = first.watch.single;
-        match self.freshness().await? {
-            Freshness::Valid => {}
-            Freshness::Lapsed => return Ok(()),
-            Freshness::Failed(error) => return self.end_subscriptions(&ids, &error),
-        }
-        let Some(principal) = self.live_principal() else { return Ok(()) };
+        let Some(principal) = self.fresh_for(&ids).await? else { return Ok(()) };
         match may_see(&self.state, principal, (row, single)).await {
             Ok(visible) => self.deal_with(row, (&ids, visible)),
             Err(error) => {
                 self.log_failure("a change-feed event could not be checked", &error);
                 self.end_subscriptions(&ids, &error.for_client())
+            }
+        }
+    }
+
+    /// The principal, once its token is checked again if the check is due, before anything is
+    /// sent to subscriptions `ids`. `None` when nothing may be sent: the session is lapsed (the
+    /// cursors stay, so a renewed `auth` resumes from them) or the check failed (`ids` are
+    /// ended, the client told why).
+    async fn fresh_for(&mut self, ids: &[u32]) -> Result<Option<Principal>, Ending> {
+        match self.freshness().await? {
+            Freshness::Valid => Ok(self.live_principal()),
+            Freshness::Lapsed => Ok(None),
+            Freshness::Failed(error) => {
+                self.end_subscriptions(ids, &error)?;
+                Ok(None)
             }
         }
     }
@@ -130,18 +144,9 @@ impl Session {
 
     /// After the receiver fell behind: every subscription catches up from its own cursor.
     async fn on_lag(&mut self) -> Step {
-        if self.live_principal().is_none() {
-            // Waiting or lapsed: nothing was due; a renewed sign-in catches up anyway.
-            return Ok(());
-        }
-        match self.freshness().await? {
-            Freshness::Valid => self.recover_all().await,
-            Freshness::Lapsed => Ok(()),
-            Freshness::Failed(error) => {
-                let ids: Vec<u32> = self.subscriptions.keys().copied().collect();
-                self.end_subscriptions(&ids, &error)
-            }
-        }
+        // Waiting or lapsed: nothing was due; a renewed sign-in catches up anyway. Live: each
+        // catch-up checks the token itself.
+        if self.live_principal().is_none() { Ok(()) } else { self.recover_all().await }
     }
 
     /// Catches every subscription up from its own cursor.
@@ -153,12 +158,15 @@ impl Session {
         Ok(())
     }
 
-    /// Catches subscription `id` up from its cursor, from the audit log.
+    /// Catches subscription `id` up from its cursor, from the audit log. The token is checked
+    /// first (when due), so a revoked one is sent nothing, not even a reset; and again before
+    /// each replayed row.
     pub(super) async fn catch_up(&mut self, id: u32) -> Step {
-        let (Some(held), Some(principal)) = (self.subscriptions.get(&id), self.live_principal())
-        else {
+        if !self.subscriptions.contains_key(&id) {
             return Ok(());
-        };
+        }
+        let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
+        let Some(held) = self.subscriptions.get(&id) else { return Ok(()) };
         let (watch, after) = (held.watch.clone(), held.cursor);
         let slice = Slice {
             after,
@@ -199,10 +207,12 @@ impl Session {
         Ok(Missed::Rows(rows))
     }
 
-    /// Sends the rows a catch-up found to subscription `id`, each checked as a live row is.
+    /// Sends the rows a catch-up found to subscription `id`, each checked as a live row is: the
+    /// token too, so a long replay is cut short once the token lapses, its cursor left at the
+    /// last row dealt with.
     async fn replay(&mut self, id: u32, watch: &Watch, rows: Vec<RawRow>) -> Step {
         for raw in rows {
-            let Some(principal) = self.live_principal() else { return Ok(()) };
+            let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
             let position = position_of(&raw);
             let row = match parse_row(raw) {
                 Ok(row) => row,

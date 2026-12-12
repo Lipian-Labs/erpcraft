@@ -23,7 +23,7 @@ use super::protocol::{
     bad_cursor, duplicate_subscription, not_ready, single_record, subscription_error,
     too_many_subscriptions, unauthenticated,
 };
-use super::session::{Session, Step, Subscription};
+use super::session::{Freshness, Session, Step, Subscription};
 use super::targets::{FeedRoutes, Unwatchable, Watch};
 use crate::respond::{ServerError, api_error};
 
@@ -78,6 +78,16 @@ impl Session {
         id: u32,
         (target, after): (Target, Option<FeedCursor>),
     ) -> Step {
+        // The token first (when its check is due): a revoked one learns nothing, not even
+        // whether the record exists. The client keeps its cursor and subscribes again after a
+        // renewed `auth`.
+        match self.freshness().await? {
+            Freshness::Valid => {}
+            Freshness::Lapsed => return self.send(&subscription_error(id, unauthenticated())),
+            Freshness::Failed(error) => {
+                return self.send(&subscription_error(id, api_error(&error)));
+            }
+        }
         let Some(principal) = self.live_principal() else {
             return self.send(&subscription_error(id, unauthenticated()));
         };

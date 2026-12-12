@@ -4,7 +4,9 @@
 //!
 //! - It wakes on a notification on `erpcraft_changes`, which a statement trigger on `audit_log`
 //!   sends when an inserting transaction commits, through a connection of its own
-//!   (`PgListener`, taken from the pool and held).
+//!   (`PgListener`). That connection comes from a pool of one beside the application's, never
+//!   from the application's pool: held for good, it would take one of the requests'
+//!   connections, and with `ERPCRAFT_DATABASE_MAX_CONNECTIONS=1` the only one.
 //! - It also reads every [`FeedConfig::fallback_poll`] (a notification lost while the listening
 //!   connection was down), and every [`FeedConfig::held_back_poll`] while rows are held back by
 //!   an older transaction still running (that transaction's end sends no notification unless
@@ -12,7 +14,8 @@
 //! - A lost listening connection is opened again with a growing wait, and the audit log is read
 //!   at once, so nothing that committed meanwhile is missed. The reader never panics; a query
 //!   that fails is logged and tried again after the same wait.
-//! - It ends on shutdown, when the feed is dropped, or when the pool is closed.
+//! - It ends on shutdown, when the feed is dropped, or when the application's pool is closed;
+//!   then it closes the listener's pool.
 //!
 //! Every server process runs its own reader over the same table, so a change made through any
 //! process reaches the connections of every process.
@@ -20,7 +23,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::postgres::{PgListener, PgPool};
+use sqlx::postgres::{PgListener, PgPool, PgPoolOptions};
 use tokio::sync::{broadcast, watch};
 
 use super::cursor::Position;
@@ -43,6 +46,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// Everything the reader task owns.
 pub(crate) struct Reader {
     pool: PgPool,
+    /// The listener's own pool of one connection (see the module docs).
+    listen_pool: PgPool,
     events: broadcast::Sender<Arc<FeedRow>>,
     position: watch::Sender<Option<Position>>,
     stop: watch::Receiver<bool>,
@@ -101,6 +106,7 @@ impl Reader {
         (stop, config): (watch::Receiver<bool>, &FeedConfig),
     ) -> Self {
         Self {
+            listen_pool: listener_pool(&pool),
             pool,
             events,
             position,
@@ -114,32 +120,53 @@ impl Reader {
         *self.stop.borrow()
     }
 
-    /// Waits `delay`, or less on shutdown; `false` on shutdown.
+    /// Waits `delay`, or less on shutdown or when the application's pool closes; `false` then.
     async fn pause(&mut self, delay: Duration) -> bool {
         tokio::select! {
             changed = self.stop.changed() => changed.is_ok() && !self.stopping(),
+            () = self.pool.close_event() => false,
             () = tokio::time::sleep(delay) => true,
         }
     }
 }
 
-/// The reader task: the starting position, then rounds of reading and waiting until it ends.
+/// A pool of one connection for the listener, to the same database as `pool`, as the same
+/// user, with the same settings, opened when first used. No lifetime or idle limit: the
+/// listener holds its connection for good, and a lost one is replaced by the reader.
+fn listener_pool(pool: &PgPool) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .min_connections(0)
+        .acquire_timeout(pool.options().get_acquire_timeout())
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .connect_lazy_with((*pool.connect_options()).clone())
+}
+
+/// The reader task: reads until it ends, then closes the listener's pool.
 pub(crate) async fn run(mut reader: Reader) {
-    let Some(mut position) = start_position(&mut reader).await else { return };
+    read_until_stopped(&mut reader).await;
+    // The listener was dropped on the way out, so its connection is back in the pool.
+    reader.listen_pool.close().await;
+}
+
+/// The starting position, then rounds of reading and waiting until the reader must end.
+async fn read_until_stopped(reader: &mut Reader) {
+    let Some(mut position) = start_position(reader).await else { return };
     let mut listener: Option<PgListener> = None;
     let mut backoff = Backoff::new();
     while !reader.stopping() {
         if listener.is_none() {
-            listener = listen(&reader.pool).await;
+            listener = listen(&reader.listen_pool).await;
         }
-        let delay = match read_round(&reader, &mut position).await {
+        let delay = match read_round(reader, &mut position).await {
             Round::Closed => return,
             Round::Failed => backoff.next(),
             Round::HeldBack => reader.held_back_poll,
             Round::Done => reader.fallback_poll,
         };
         let delay = if listener.is_some() { delay } else { delay.min(backoff.next()) };
-        match wait(&mut reader, listener.as_mut(), delay).await {
+        match wait(reader, listener.as_mut(), delay).await {
             Wake::Stop => return,
             Wake::Lost => listener = None,
             Wake::Read => {
@@ -174,7 +201,8 @@ async fn start_position(reader: &mut Reader) -> Option<Position> {
     }
 }
 
-/// A listening connection on [`CHANNEL`], or `None` (logged) if it can't be opened now.
+/// A listening connection on [`CHANNEL`] from `pool` (the listener's own), or `None` (logged)
+/// if it can't be opened now.
 async fn listen(pool: &PgPool) -> Option<PgListener> {
     let opened = async {
         let mut listener = PgListener::connect_with(pool).await?;
@@ -245,7 +273,8 @@ fn failed(error: &sqlx::Error) -> Round {
     Round::Failed
 }
 
-/// Waits for a notification, `delay`, or shutdown, whichever comes first.
+/// Waits for a notification, `delay`, shutdown or the application's pool closing, whichever
+/// comes first.
 async fn wait(reader: &mut Reader, listener: Option<&mut PgListener>, delay: Duration) -> Wake {
     let Some(listener) = listener else {
         return if reader.pause(delay).await { Wake::Read } else { Wake::Stop };
@@ -254,6 +283,7 @@ async fn wait(reader: &mut Reader, listener: Option<&mut PgListener>, delay: Dur
         changed = reader.stop.changed() => {
             if changed.is_ok() && !*reader.stop.borrow() { Wake::Read } else { Wake::Stop }
         }
+        () = reader.pool.close_event() => Wake::Stop,
         () = tokio::time::sleep(delay) => Wake::Read,
         received = listener.try_recv() => match received {
             Ok(Some(_)) => Wake::Read,
