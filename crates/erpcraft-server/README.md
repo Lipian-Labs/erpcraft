@@ -153,7 +153,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/health/handlers.rs` | `/healthz` and `/readyz` |
 | `tests/common/mod.rs` | The fixture: a migrated database (erpcraft-db's helper, included unchanged), the app as the application role, users with roles and API keys, requests through the router in-process |
 | `tests/records_api.rs` | Every operation end to end on Company, Currency and Tenant Settings, a refused request for each kind of default rule, and refused writes answered as missing records (no read) or 403 (read allowed) |
-| `tests/writes_api.rs` | Idempotency: no key, a replayed retry, a reused key, concurrent requests, a failed write, a replayed delete, keys per user |
+| `tests/writes_api.rs` | Idempotency: no key, a replayed retry, a reused key, concurrent requests (sent together, and a second held waiting on the first's uncommitted key by a table lock, which then replays), a failed write, a replayed delete, keys per user |
 | `tests/auth_api.rs` | Sign-in, refresh, sign-out and their refusals |
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
 | `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |
