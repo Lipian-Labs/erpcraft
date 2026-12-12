@@ -24,9 +24,13 @@
 //!
 //! Generic refusals, for any record type: create, delete and list of a single record type (its
 //! one record always exists), a key that does not fit the record type's kind, and create for a
-//! record type named by a numbering series (the series needs the record's date and company,
-//! which no generic rule gives yet) or by its own module's code (`NamingRule::Custom`), or whose
-//! required fields are all ERPCraft's to set (a required read-only field).
+//! record type named by its own module's code (`NamingRule::Custom`), or whose required fields
+//! are all ERPCraft's to set (a required read-only field).
+//!
+//! A record type named by a numbering series (`NamingRule::Series`) is created generically: its
+//! name is taken from the series' counter in the create's own transaction (`store::series`), the
+//! date tokens filled from today in the tenant's time zone, `ABBR` from the company the record's
+//! `company` link names, and `{field}` tokens from the checked body.
 
 use erpcraft_meta::{FieldKind, NamingRule, RecordKind};
 
@@ -49,11 +53,13 @@ pub(crate) enum Operation {
 
 /// How a new record is named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Naming {
+pub(crate) enum Naming<'s> {
     /// By the value of a field, known from the body.
     Field,
     /// By the database, with a random UUID.
     Random,
+    /// By this numbering series pattern and the next number of its counter.
+    Series(&'s str),
     /// Not at all: a single record type's record has no name.
     None,
 }
@@ -80,8 +86,6 @@ const SINGLE: &str = "A single record type has one record per tenant, which alwa
      and replace it.";
 const KEY_ON_SINGLE: &str = "A single record type's record is addressed without a name or an id.";
 const NO_KEY: &str = "This record type's records are addressed by name or by id.";
-const SERIES: &str =
-    "Records named by a numbering series cannot be created through the record API yet.";
 const CUSTOM: &str = "This record type's records are named by its own module, so they cannot be \
      created through the record API.";
 const READ_ONLY: &str = "This record type has required fields only ERPCraft sets, so its records \
@@ -188,14 +192,13 @@ pub(crate) fn check_key(shape: &Shape<'_>, key: Key<'_>) -> Result<(), RecordErr
 /// How a new record of `shape`'s record type is named.
 ///
 /// # Errors
-/// [`RecordError::NotAllowedHere`] for a numbering series, or a custom rule this crate does not
-/// know how to follow.
-pub(crate) fn naming(shape: &Shape<'_>) -> Result<Naming, RecordError> {
+/// [`RecordError::NotAllowedHere`] for a custom rule this crate does not know how to follow.
+pub(crate) fn naming<'s>(shape: &Shape<'s>) -> Result<Naming<'s>, RecordError> {
     match &shape.record_type.kind {
         RecordKind::Single | RecordKind::Child => Ok(Naming::None),
         RecordKind::Standalone { naming: NamingRule::Field { .. } } => Ok(Naming::Field),
-        RecordKind::Standalone { naming: NamingRule::Series { .. } } => {
-            Err(RecordError::NotAllowedHere(SERIES))
+        RecordKind::Standalone { naming: NamingRule::Series { prefix } } => {
+            Ok(Naming::Series(prefix))
         }
         RecordKind::Standalone { naming: NamingRule::Custom } => {
             if policy_of(shape.name()).is_some_and(|policy| policy.random_name) {
@@ -221,7 +224,7 @@ mod tests {
     use erpcraft_meta::Schema;
 
     use super::*;
-    use crate::shape::tests::sample_schema;
+    use crate::shape::tests::{sample_schema, series_schema};
 
     fn refused(schema: &Schema, record_type: &str, operation: Operation) -> bool {
         let shape = Shape::of(schema, record_type).unwrap();
@@ -270,12 +273,20 @@ mod tests {
     #[test]
     fn naming_follows_the_rule_or_refuses() {
         let platform = platform_schema().unwrap();
-        let naming_of = |schema: &Schema, name: &str| naming(&Shape::of(schema, name).unwrap());
+        fn naming_of<'s>(schema: &'s Schema, name: &str) -> Result<Naming<'s>, RecordError> {
+            naming(&Shape::of(schema, name).unwrap())
+        }
         assert_eq!(naming_of(&platform, "company").unwrap(), Naming::Field);
         assert_eq!(naming_of(&platform, "permission_rule").unwrap(), Naming::Random);
         assert_eq!(naming_of(&platform, "tenant_settings").unwrap(), Naming::None);
         let sample = sample_schema();
         assert!(matches!(naming_of(&sample, "order"), Err(RecordError::NotAllowedHere(_))));
+        let series = series_schema();
+        assert_eq!(
+            naming_of(&series, "voucher").unwrap(),
+            Naming::Series("ABBR.-.{code}.-.{line}.-.{due}.-.####")
+        );
+        assert!(!refused(&series, "voucher", Operation::Create));
     }
 
     #[test]

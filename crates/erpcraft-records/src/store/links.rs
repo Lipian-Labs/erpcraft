@@ -32,6 +32,12 @@ impl Resolved {
     pub(crate) fn facts(&self, base: RecordFacts) -> RecordFacts {
         self.links.iter().fold(base, |facts, (field, id)| facts.link(field, *id))
     }
+
+    /// The id the record's own link field `field` holds; `None` when it is empty or the record
+    /// type has no such link.
+    pub(crate) fn link_id(&self, field: &str) -> Option<i64> {
+        self.links.iter().find(|(name, _)| name == field).and_then(|(_, id)| *id)
+    }
 }
 
 /// Turns the links of `checked`, a body of `shape`, into ids within `tenant`.

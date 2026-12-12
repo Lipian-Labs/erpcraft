@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! A record's history: `GET <item path>/history`, for a record named by name or by id. The rows
-//! come from `erpcraft_audit::history`, which asks `erpcraft_permissions::authorize` for read on
-//! the record first, so a user sees the history of exactly the records they may read.
+//! A record's history: `GET <item path>/history`, for a record named by name or by id, and for a
+//! single record type's one record (`/api/v1/tenant-settings/history`). The rows come from
+//! `erpcraft_audit::history`, which asks `erpcraft_permissions::authorize` for read on the record
+//! first, so a user sees the history of exactly the records they may read. A single record's rows
+//! carry its tenant's id as the record id, and come from `erpcraft_audit::single_history`, which
+//! decides read on the record's link values, as reading the record does.
 //!
 //! Everything runs in one read-only transaction (one snapshot): a name turned into its id
 //! through the record store (whose refusal reads as a missing record, as a read's does), the
@@ -80,8 +83,9 @@ async fn history_page(
     Ok(envelope_response(HISTORY_STATUS, &Envelope::ok(entries, meta)))
 }
 
-/// The id of the record the path names: as given, or the id of the record by that name (a
-/// record the user may not read is answered as missing).
+/// The id of the record the path names: as given, the id of the record by that name (a record
+/// the user may not read is answered as missing), or for a single record type the tenant's id,
+/// which its audit rows carry (`single_history` checks read on it).
 async fn record_id(
     state: &AppState,
     conn: &mut PgConnection,
@@ -97,21 +101,28 @@ async fn record_id(
                 .map_err(hide_refusal)?;
             stored.id.ok_or(ServerError::Internal("a record read by name has no id"))
         }
-        RecordKey::Collection | RecordKey::Single => {
-            Err(ServerError::Internal("a history was mounted on a path without a record id"))
+        RecordKey::Single => Ok(context.principal.tenant_id.0),
+        RecordKey::Collection => {
+            Err(ServerError::Internal("a history was mounted on a collection path"))
         }
     }
 }
 
-/// The rows `request` asks for, through erpcraft-audit's permission-checked read.
+/// The rows `request` asks for, through erpcraft-audit's permission-checked read: the single
+/// record's for a single record type, the record's by id otherwise.
 async fn read_rows(
     state: &AppState,
     conn: &mut PgConnection,
     request: &HistoryRequest<'_>,
 ) -> Result<Vec<erpcraft_audit::HistoryEntry>, ServerError> {
-    erpcraft_audit::history(conn, state.records().schema(), request)
-        .await
-        .map_err(ServerError::History)
+    let schema = state.records().schema();
+    let is_single = schema.get(request.record_type).is_some_and(|found| found.is_single());
+    let rows = if is_single {
+        erpcraft_audit::single_history(conn, schema, request).await
+    } else {
+        erpcraft_audit::history(conn, schema, request).await
+    };
+    rows.map_err(ServerError::History)
 }
 
 /// The cursor of the next page: the last row's id when the page is full and an older row

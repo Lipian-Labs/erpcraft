@@ -35,13 +35,15 @@ impl Records {
     }
 
     /// Creates a record from `body`: every required field given, links by the target's name.
-    /// Returns it as stored (`id`, `name` and every field).
+    /// Returns it as stored (`id`, `name` and every field). A record type named by a numbering
+    /// series takes the series' next number in the caller's transaction, once nothing else can
+    /// refuse the create before the insert; the body may not carry `name` then.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record type,
-    /// a record type this crate cannot create), [`RecordError::Invalid`],
-    /// [`RecordError::Refused`], [`RecordError::Conflict`] (a unique value taken),
-    /// [`RecordError::Database`], [`RecordError::Audit`].
+    /// a record type this crate cannot create), [`RecordError::Invalid`] (a series value missing
+    /// among them), [`RecordError::Refused`], [`RecordError::Conflict`] (a unique value taken, a
+    /// series with no next number), [`RecordError::Database`], [`RecordError::Audit`].
     pub async fn create(
         &self,
         conn: &mut PgConnection,

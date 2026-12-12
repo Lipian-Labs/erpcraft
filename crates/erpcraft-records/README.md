@@ -13,6 +13,7 @@ Create, read, replace, update, delete and list for any record type of a checked 
 - **The database's refusals are mapped.** A unique key taken is `Conflict` naming the field; a delete refused by a foreign key (other records link to it) is `Conflict`; a check constraint tied to a field is `Invalid` naming it; other checks (a trigger refusing a time zone) are `Invalid` with no details. Each comes as `RecordError::RefusedByDatabase`, which keeps the database error (SQLSTATE, table, constraint) as its source for the log; `RecordError::for_client` gives the `Conflict` or `Invalid` inside.
 - **Audited.** Every create, change and delete writes its `erpcraft_audit` row (`Actor::User`) on the same connection, from the record as read back after the write. A single record type's record is keyed by its tenant alone, so its rows carry the tenant's id as `record_id`.
 - **Lists.** Keyset pages in id order: one row more than the limit is fetched to know whether more follow, and the cursor is opaque (today `i` and the last id). A limit of 0 or above `MAX_LIMIT` is `InvalidLimit`, a cursor this crate did not make `BadCursor`.
+- **Numbering series.** A record type named by a series (`NamingRule::Series`) is created like any other, and its name comes from the series in the create's own transaction. Before the second permission check the pattern is filled in: `{field}` tokens from the checked body (a data or select value as it stands, an int in decimal, a date as `YYYY-MM-DD`), `ABBR` from the abbreviation of the company the record's `company` link names, and date tokens from today in the tenant's time zone (Tenant Settings' `time_zone`), read from the database (`now()` is the transaction's start), never from the server's clock; only the values the pattern uses are read. A value missing is `Invalid` naming its field (`company` for `ABBR`). Once the permission is granted, `numbering_series_next` (`erpcraft-db`) takes the next number on the same connection, immediately before the insert, so a refused create takes no number and a rolled-back one gives it back. A body may not carry `name`. A counter past its largest or a name too long for the name column is `Conflict`. Two creates on one prefix wait for each other at `READ COMMITTED`; at `SERIALIZABLE` the second fails with `40001` and the caller retries.
 - **Server defaults.** A Company without an abbreviation gets the initials of its name, as ERPNext does (`erpcraft_core::default_company_abbr`); a given one is trimmed.
 - **Safe SQL.** Identifiers come only from the checked schema (`erpcraft_meta::SqlIdent`, through `Schema::table_ident`, `column_ident` and `child_table_ident`); every value is a bound parameter.
 
@@ -27,7 +28,7 @@ Some platform record types are written by their own crates, or the database does
 | User | create, replace, update | `erpcraft-auth` normalizes the email, keeps the name equal to it and revokes sessions when a user is disabled |
 | Attachment | create, replace, update, delete | `erpcraft-files` writes the stored file with its row, asks for Write on the record it is attached to before a delete, and sweeps the stored content after; the role has no `UPDATE` on the table |
 | Every single record type | create, delete, list | one record per tenant, made with the tenant |
-| A Series naming rule | create | the series counter is not wired in yet |
+| A Series naming rule with `ABBR` | create | only when the record type has no `company` link to Company to take the abbreviation from |
 | A Custom naming rule | create | only User Permission and Permission Rule, named by a random UUID as Frappe names them by a random hash |
 
 ## Files
@@ -47,6 +48,7 @@ Some platform record types are written by their own crates, or the database does
 | `src/body/value.rs` | `Checked` and `check_value`: one field's value against its kind |
 | `src/body/date.rs` | `is_iso_date` |
 | `src/body/identity.rs` | `id` and `name` in a body, the name the naming rule gives, merging an update |
+| `src/body/series.rs` | What a numbering series takes from a checked body: which database values its tokens need, and the text of its `{field}` tokens |
 | `src/sql/mod.rs` | Re-exports of the statement builders |
 | `src/sql/select.rs` | The statements that read records, rows, names and locks |
 | `src/sql/write.rs` | The statements that insert, update and delete records and rows |
@@ -56,6 +58,7 @@ Some platform record types are written by their own crates, or the database does
 | `src/store/load.rs` | Finding, locking and loading records with their rows |
 | `src/store/links.rs` | `resolve`: link names into ids |
 | `src/store/write.rs` | Executing inserts, updates, row rewrites and deletes |
+| `src/store/series.rs` | A numbering series' name: its tokens filled from the body, the company and today in the tenant's time zone, and the next number taken just before the insert |
 | `src/store/db_error.rs` | The database's refusals as `RecordError`s |
 | `src/store/guard.rs` | The permission check and the audit row |
 | `src/ops/mod.rs` | Re-exports of the operations |
@@ -67,6 +70,7 @@ Some platform record types are written by their own crates, or the database does
 | `src/ops/support.rs` | What the operations share |
 | `tests/records.rs` | Postgres tests on the platform's Company, Currency and Tenant Settings |
 | `tests/child_rows.rs` | Postgres tests on a made-up record type with money, dates and child rows |
+| `tests/series_names.rs` | Postgres tests on made-up record types named by numbering series: consecutive names, refused and rolled-back creates, date, `ABBR` and field tokens |
 | `tests/support/mod.rs` | Helpers the Postgres tests share |
 
 The Postgres tests are built only with `--features postgres-tests` and need `ERPCRAFT_TEST_DATABASE_URL`, as `erpcraft-db`'s do; they include its `tests/common` helpers by path.
@@ -81,7 +85,8 @@ The Postgres tests are built only with `--features postgres-tests` and need `ERP
 
 ## Not yet
 
-- Series naming (the counter in `erpcraft-db`'s numbering series) and record types named in code.
+- Record types named in code (`NamingRule::Custom`) other than by a random UUID.
+- A series date taken from a field of the record (a posting date) instead of today: ERPNext fills date tokens from today unless the pattern names a field, and `{field}` tokens already take a date field's value as text.
 - Owner-only permission rules: records have no owner column yet.
 - Submit, cancel and amend.
 - Filters, sorting and field selection on lists.
