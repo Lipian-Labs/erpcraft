@@ -217,13 +217,15 @@ fn timer_step(remaining: Duration) -> Duration {
     remaining.min(MAX_TIMER_STEP)
 }
 
+/// Waits `wait`: tokio's timer natively (the caller's runtime drives it).
 #[cfg(not(target_arch = "wasm32"))]
-async fn sleep(wait: Duration) {
+pub(crate) async fn sleep(wait: Duration) {
     tokio::time::sleep(wait).await;
 }
 
+/// Waits `wait`: browser timers, each within the range one timer takes.
 #[cfg(target_arch = "wasm32")]
-async fn sleep(wait: Duration) {
+pub(crate) async fn sleep(wait: Duration) {
     let mut remaining = wait;
     while !remaining.is_zero() {
         let step = timer_step(remaining);

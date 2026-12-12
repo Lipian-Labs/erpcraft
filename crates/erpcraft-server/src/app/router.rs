@@ -3,8 +3,9 @@
 //!
 //! From the outside in: the edge layer (request id, timeout, envelope for everything, response
 //! headers), the panic catcher, the body limit; then the routes: the record routes behind the
-//! record gate (authentication and rate limits), the sign-in routes behind the address gate,
-//! and the health routes with no gate. A path no route has, and a method a path does not take,
+//! record gate (authentication and rate limits), the sign-in routes and the change feed's
+//! WebSocket behind the address gate (the feed authenticates with its first message), and the
+//! health routes with no gate. A path no route has, and a method a path does not take,
 //! get Axum's bare 404 and 405, which the edge layer turns into envelopes.
 
 use axum::Router;
@@ -14,6 +15,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use super::state::AppState;
 use crate::auth::auth_routes;
+use crate::changes::change_routes;
 use crate::edge::{edge, panic_response};
 use crate::health::health_routes;
 use crate::rate_limit::{address_gate, record_gate};
@@ -26,9 +28,11 @@ pub fn app(state: AppState) -> Router {
     let records =
         record_routes(state.routes()).route_layer(from_fn_with_state(state.clone(), record_gate));
     let auth = auth_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
+    let changes = change_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
     Router::new()
         .merge(records)
         .merge(auth)
+        .merge(changes)
         .merge(health_routes())
         .layer(DefaultBodyLimit::max(state.config().body_limit))
         .layer(CatchPanicLayer::custom(panic_response))

@@ -6,11 +6,16 @@
 //! always present (`null` when absent). This crate is data only: no I/O, no HTTP library, and it
 //! builds for native targets and `wasm32`.
 
+mod changes;
 mod envelope;
 mod error;
 mod list;
 mod session;
 
+pub use changes::{
+    CHANGES_PATH, Change, ClientMessage, FeedCursor, MAX_SUBSCRIPTIONS, Operation, ServerMessage,
+    Target,
+};
 pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};

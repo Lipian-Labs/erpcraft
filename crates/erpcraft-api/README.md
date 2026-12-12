@@ -17,6 +17,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | File | What it holds |
 |---|---|
 | `src/lib.rs` | Crate root: `Record`, the header names, re-exports |
+| `src/changes.rs` | The change feed's WebSocket messages: `ClientMessage`, `ServerMessage`, `Target`, `Change`, `Operation`, `FeedCursor` |
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` and its HTTP status |
 | `src/list.rs` | `ListQuery`, `DEFAULT_LIMIT`, `MAX_LIMIT` |

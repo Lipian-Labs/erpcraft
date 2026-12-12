@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Sending events: live rows from the reader, and catching a subscription up from the audit log
+//! (after `after`, after the receiver fell behind, after a lapsed token was renewed).
+//!
+//! - Each subscription keeps the last position it dealt with; a row at or before it is never
+//!   sent to it again, which is what makes a catch-up and the live rows meet with no duplicate.
+//!   A row is dealt with whether it was sent or refused.
+//! - A live row is checked once per connection, not once per subscription: the token (if its
+//!   last check is old), then whether the user may read the record now.
+//! - A catch-up checks the token (when due) before it sends anything, and again before each
+//!   row it replays; a lapsed token stops it with the cursor where it got to, and a renewed
+//!   `auth` resumes from there.
+//! - A catch-up reads at most the catch-up limit plus one rows of the subscription's tenant,
+//!   record type and record; more than the limit, or an `after` beyond the feed, answers
+//!   `reset` with the current position instead.
+//! - A check or read that fails ends the subscriptions it was for with an `error` naming
+//!   each; the client subscribes again from its last cursor and misses nothing.
+
+use std::sync::Arc;
+
+use erpcraft_api::{Change, ServerMessage};
+use erpcraft_auth::Principal;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::access::may_see;
+use super::cursor::Position;
+use super::error::FeedError;
+use super::protocol::{Ending, subscription_error};
+use super::row::{FeedRow, RawRow, parse_row, position_of};
+use super::session::{Freshness, Session, Step};
+use super::source::{Slice, frontier, released};
+use super::targets::Watch;
+use crate::respond::{ServerError, api_error};
+
+/// What a catch-up found in the audit log.
+enum Missed {
+    /// The rows to replay, all of them.
+    Rows(Vec<RawRow>),
+    /// Too many, or `after` beyond the feed: start again from this position.
+    Reset(Position),
+}
+
+/// The event of `row` for subscription `id`, which watches `watch`.
+fn event(id: u32, watch: &Watch, row: &FeedRow) -> ServerMessage {
+    ServerMessage::Event {
+        subscription: id,
+        cursor: row.position.cursor(),
+        change: Change {
+            path: watch.path.clone(),
+            record_id: row.record_id,
+            operation: row.operation,
+            fields: row.fields.clone(),
+            at: row.at.clone(),
+        },
+    }
+}
+
+impl Session {
+    /// Handles what the reader's receiver gave.
+    pub(crate) async fn on_received(&mut self, received: Result<Arc<FeedRow>, RecvError>) -> Step {
+        match received {
+            Ok(row) => self.on_row(&row).await,
+            Err(RecvError::Lagged(missed)) => {
+                tracing::debug!(
+                    request_id = self.request_id.as_str(),
+                    missed,
+                    "change feed lagged"
+                );
+                self.on_lag().await
+            }
+            Err(RecvError::Closed) => Err(Ending::Shutdown),
+        }
+    }
+
+    /// The ids of the subscriptions `row` is new to, for a live session's tenant.
+    fn matching(&self, row: &FeedRow) -> Vec<u32> {
+        let Some(principal) = self.live_principal() else { return Vec::new() };
+        let tenant = principal.tenant_id.0;
+        self.subscriptions
+            .iter()
+            .filter(|(_, held)| row.position > held.cursor && held.watch.matches(tenant, row))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    async fn on_row(&mut self, row: &FeedRow) -> Step {
+        let ids = self.matching(row);
+        let Some(first) = ids.first().and_then(|id| self.subscriptions.get(id)) else {
+            return Ok(());
+        };
+        let single = first.watch.single;
+        let Some(principal) = self.fresh_for(&ids).await? else { return Ok(()) };
+        match may_see(&self.state, principal, (row, single)).await {
+            Ok(visible) => self.deal_with(row, (&ids, visible)),
+            Err(error) => {
+                self.log_failure("a change-feed event could not be checked", &error);
+                self.end_subscriptions(&ids, &error.for_client())
+            }
+        }
+    }
+
+    /// The principal, once its token is checked again if the check is due, before anything is
+    /// sent to subscriptions `ids`. `None` when nothing may be sent: the session is lapsed (the
+    /// cursors stay, so a renewed `auth` resumes from them) or the check failed (`ids` are
+    /// ended, the client told why).
+    async fn fresh_for(&mut self, ids: &[u32]) -> Result<Option<Principal>, Ending> {
+        match self.freshness().await? {
+            Freshness::Valid => Ok(self.live_principal()),
+            Freshness::Lapsed => Ok(None),
+            Freshness::Failed(error) => {
+                self.end_subscriptions(ids, &error)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Moves subscriptions `ids` past `row`, and sends it to each if `visible`.
+    fn deal_with(&mut self, row: &FeedRow, (ids, visible): (&[u32], bool)) -> Step {
+        for id in ids {
+            let message = match self.subscriptions.get_mut(id) {
+                Some(held) => {
+                    held.cursor = row.position;
+                    visible.then(|| event(*id, &held.watch, row))
+                }
+                None => None,
+            };
+            if let Some(message) = message {
+                self.send(&message)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends subscriptions `ids`, telling the client `error` for each.
+    fn end_subscriptions(&mut self, ids: &[u32], error: &ServerError) -> Step {
+        let shown = api_error(error);
+        for id in ids {
+            if self.subscriptions.remove(id).is_some() {
+                self.send(&subscription_error(*id, shown.clone()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// After the receiver fell behind: every subscription catches up from its own cursor.
+    async fn on_lag(&mut self) -> Step {
+        // Waiting or lapsed: nothing was due; a renewed sign-in catches up anyway. Live: each
+        // catch-up checks the token itself.
+        if self.live_principal().is_none() { Ok(()) } else { self.recover_all().await }
+    }
+
+    /// Catches every subscription up from its own cursor.
+    pub(super) async fn recover_all(&mut self) -> Step {
+        let ids: Vec<u32> = self.subscriptions.keys().copied().collect();
+        for id in ids {
+            self.catch_up(id).await?;
+        }
+        Ok(())
+    }
+
+    /// Catches subscription `id` up from its cursor, from the audit log. The token is checked
+    /// first (when due), so a revoked one is sent nothing, not even a reset; and again before
+    /// each replayed row.
+    pub(super) async fn catch_up(&mut self, id: u32) -> Step {
+        if !self.subscriptions.contains_key(&id) {
+            return Ok(());
+        }
+        let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
+        let Some(held) = self.subscriptions.get(&id) else { return Ok(()) };
+        let (watch, after) = (held.watch.clone(), held.cursor);
+        let slice = Slice {
+            after,
+            tenant: Some(principal.tenant_id.0),
+            record_type: Some(&watch.record_type),
+            record_id: watch.record_id,
+            limit: self.state.config().change_feed.catch_up_limit.saturating_add(1),
+        };
+        match self.read_missed(slice).await {
+            Ok(Missed::Rows(rows)) => self.replay(id, &watch, rows).await,
+            Ok(Missed::Reset(position)) => {
+                if let Some(held) = self.subscriptions.get_mut(&id) {
+                    held.cursor = position;
+                }
+                self.send(&ServerMessage::Reset { subscription: id, cursor: position.cursor() })
+            }
+            Err(error) => {
+                self.log_failure("a change-feed catch-up could not be read", &error);
+                self.end_subscriptions(&[id], &error.for_client())
+            }
+        }
+    }
+
+    /// The rows `slice` names, or a reset when there are too many or `after` is beyond the
+    /// feed.
+    async fn read_missed(&self, slice: Slice<'_>) -> Result<Missed, FeedError> {
+        let pool = self.state.pool();
+        let newest = frontier(pool).await.map_err(FeedError::Database)?;
+        if slice.after > newest {
+            return Ok(Missed::Reset(newest));
+        }
+        let rows = released(pool, slice).await.map_err(FeedError::Database)?;
+        let limit = self.state.config().change_feed.catch_up_limit;
+        if rows.len() > usize::try_from(limit).unwrap_or(usize::MAX) {
+            let last = rows.last().map_or(newest, position_of);
+            return Ok(Missed::Reset(newest.max(last)));
+        }
+        Ok(Missed::Rows(rows))
+    }
+
+    /// Sends the rows a catch-up found to subscription `id`, each checked as a live row is: the
+    /// token too, so a long replay is cut short once the token lapses, its cursor left at the
+    /// last row dealt with.
+    async fn replay(&mut self, id: u32, watch: &Watch, rows: Vec<RawRow>) -> Step {
+        for raw in rows {
+            let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
+            let position = position_of(&raw);
+            let row = match parse_row(raw) {
+                Ok(row) => row,
+                Err(error) => {
+                    self.log_failure("an audit row could not be read; skipped", &error);
+                    self.step_past(id, position);
+                    continue;
+                }
+            };
+            match may_see(&self.state, principal, (&row, watch.single)).await {
+                Ok(visible) => self.deal_with(&row, (&[id], visible))?,
+                Err(error) => {
+                    self.log_failure("a change-feed event could not be checked", &error);
+                    return self.end_subscriptions(&[id], &error.for_client());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves subscription `id` past `position` without sending anything.
+    fn step_past(&mut self, id: u32, position: Position) {
+        if let Some(held) = self.subscriptions.get_mut(&id) {
+            held.cursor = held.cursor.max(position);
+        }
+    }
+}

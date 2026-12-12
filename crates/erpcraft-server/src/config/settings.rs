@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use super::feed::FeedConfig;
 use super::limits::{RateLimits, RetryPolicy};
 
 /// How long one request may take, from the first byte read to the response, before it is
@@ -60,6 +61,8 @@ pub struct Config {
     pub rate_limits: RateLimits,
     /// The retry of writes that lose a serialization race.
     pub retry: RetryPolicy,
+    /// The change feed's timings and limits.
+    pub change_feed: FeedConfig,
 }
 
 impl Default for Config {
@@ -71,6 +74,7 @@ impl Default for Config {
             readiness_timeout: DEFAULT_READINESS_TIMEOUT,
             rate_limits: RateLimits::default(),
             retry: RetryPolicy::default(),
+            change_feed: FeedConfig::default(),
         }
     }
 }

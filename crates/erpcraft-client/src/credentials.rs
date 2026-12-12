@@ -82,6 +82,15 @@ pub(crate) struct RefreshTicket {
     pub(crate) refresh_token: String,
 }
 
+/// Which credentials the store held at one moment, without the credentials themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    /// Changes with every change of the credentials, a refresh's rotation included.
+    pub(crate) generation: u64,
+    /// Changes only when sign-in, sign-out or an API key replaces the credentials.
+    pub(crate) lineage: u64,
+}
+
 /// What a waiting refresh does once its turn comes.
 #[derive(Debug)]
 pub(crate) enum AfterWait {
@@ -114,6 +123,12 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The generation and lineage the credentials have now: what the change feed compares to
+    /// tell a refreshed token (same lineage) from another session (a new lineage).
+    pub(crate) fn stamp(&self) -> Stamp {
+        Stamp { generation: self.generation, lineage: self.lineage }
     }
 
     /// Replaces the credentials (sign-in, an API key, sign-out): a new generation and lineage.

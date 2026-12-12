@@ -4,7 +4,9 @@
 //! the transport, and the client's own refusals before anything is sent. A failed write carries
 //! the idempotency key it was sent with, so the same change can be sent again later.
 
-use erpcraft_api::{ApiError, ErrorCode};
+use std::sync::Arc;
+
+use erpcraft_api::{ApiError, ErrorCode, FeedCursor};
 
 use crate::key::IdempotencyKey;
 use crate::session::Revocation;
@@ -119,13 +121,72 @@ pub enum ClientError {
     /// The system gave no random bytes for an idempotency key.
     #[error("no random bytes for an idempotency key")]
     Random(#[source] getrandom::Error),
+    /// The change feed's server refused a subscription (`NOT_FOUND` for an unknown record type
+    /// or a record the user may not read, `BAD_REQUEST` for a refused subscription) or the
+    /// connection (`UNAUTHENTICATED` with an API key, or after a refresh did not help).
+    #[error("the change feed refused ({:?}): {}", error.code, error.message)]
+    FeedRefused {
+        /// The server's error.
+        error: ApiError,
+        /// When the refusal ended a subscription that had a position, that position: pass it to
+        /// [`crate::ChangeFeed::subscribe_after`] to watch again without missing anything (after
+        /// `UNAVAILABLE` or `INTERNAL`, which may pass). `None` for a refusal of the connection
+        /// or of a subscription the server never took.
+        cursor: Option<FeedCursor>,
+    },
+    /// The change feed stopped for good, for the reason in `source`; every subscription it held
+    /// ends with this error.
+    #[error("the change feed stopped")]
+    FeedClosed {
+        /// Why it stopped; shared by the errors of all its subscriptions.
+        #[source]
+        source: Arc<ClientError>,
+    },
+    /// The change feed's driver ([`crate::FeedDriver::run`]) has stopped or was dropped, so it
+    /// takes no new subscription.
+    #[error("the change feed is not running")]
+    FeedEnded,
+    /// A subscription whose subscribe message would be `length` bytes, more than the `limit` the
+    /// server reads (a record type path far longer than any real one); nothing was sent.
+    #[error("a subscribe message of {length} bytes is over the server's limit of {limit}")]
+    SubscriptionTooLarge {
+        /// The message's length in bytes.
+        length: usize,
+        /// The server's limit in bytes.
+        limit: usize,
+    },
+    /// A feed holds at most `limit` subscriptions ([`erpcraft_api::MAX_SUBSCRIPTIONS`]); drop
+    /// one before adding another.
+    #[error("a change feed holds at most {limit} subscriptions")]
+    TooManySubscriptions {
+        /// The most subscriptions one feed holds.
+        limit: usize,
+    },
+    /// The change feed's WebSocket failed: no connection, TLS, the upgrade refused, or a frame
+    /// that is binary, over the size limit or not a message of the feed. The feed reconnects by
+    /// itself; this reaches a subscription only inside [`ClientError::FeedClosed`].
+    #[error("the change feed's connection failed")]
+    FeedConnection {
+        /// What failed.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
 }
 
 impl ClientError {
     /// The server's error code, when the server answered with one.
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
-            Self::Api { error, .. } => Some(error.code),
+            Self::Api { error, .. } | Self::FeedRefused { error, .. } => Some(error.code),
+            _ => None,
+        }
+    }
+
+    /// Where a subscription the change feed's server ended can be watched again from, with
+    /// [`crate::ChangeFeed::subscribe_after`]; `None` for any other error.
+    pub fn resume_cursor(&self) -> Option<&FeedCursor> {
+        match self {
+            Self::FeedRefused { cursor, .. } => cursor.as_ref(),
             _ => None,
         }
     }

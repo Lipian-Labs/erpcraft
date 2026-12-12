@@ -51,6 +51,8 @@ pub struct Fixture {
     pub pool: PgPool,
     pub auth: AuthService,
     pub router: Router,
+    /// The app's state, for what a test drives directly (the change feed's shutdown).
+    pub state: AppState,
 }
 
 /// The system clock moved forward by a fixed amount, so a time measured against the wrong
@@ -114,17 +116,27 @@ impl Fixture {
     /// The app reading the time from `clock`; the fixture's own sign-in service (which makes
     /// users and keys) keeps the system clock.
     pub async fn with_clock(config: Config, clock: Arc<dyn Clock>) -> Self {
-        let db = TestDb::new().await;
         let settings = PoolSettings {
             max_connections: NonZeroU32::new(4).expect("4 is not zero"),
-            role: Some(APP_ROLE.to_owned()),
             ..PoolSettings::default()
         };
+        Self::build(config, clock, settings).await
+    }
+
+    /// Like [`Fixture::with_config`], with the app's pool following `settings` (its role is
+    /// always the application role).
+    pub async fn with_pool(config: Config, settings: PoolSettings) -> Self {
+        Self::build(config, Arc::new(SystemClock), settings).await
+    }
+
+    async fn build(config: Config, clock: Arc<dyn Clock>, settings: PoolSettings) -> Self {
+        let db = TestDb::new().await;
+        let settings = PoolSettings { role: Some(APP_ROLE.to_owned()), ..settings };
         let pool = connect_lazy(db.admin.clone().database(&db.name), &settings);
         let auth = AuthService::new(pool.clone(), Arc::new(SystemClock)).expect("start auth");
         let state = AppState::with_clock(pool.clone(), clock, config).expect("build the app state");
-        let router = app(state).layer(MockConnectInfo(CLIENT));
-        Self { db, pool, auth, router }
+        let router = app(state.clone()).layer(MockConnectInfo(CLIENT));
+        Self { db, pool, auth, router, state }
     }
 
     pub async fn finish(self) {
@@ -257,4 +269,13 @@ pub fn request(
         None => Body::empty(),
     };
     builder.body(body).expect("build the request")
+}
+
+/// Serves `fixture`'s app on a free port of this machine and returns its address.
+pub async fn serve(fixture: &Fixture) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind a free port");
+    let address = listener.local_addr().expect("the bound address");
+    let service = fixture.router.clone().into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.expect("serve") });
+    address
 }

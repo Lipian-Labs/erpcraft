@@ -7,4 +7,5 @@ mod map;
 mod reply;
 
 pub(crate) use error::ServerError;
+pub(crate) use map::api_error;
 pub(crate) use reply::{Enveloped, empty_response, envelope_response, error_response, ok_response};

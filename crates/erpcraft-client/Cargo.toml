@@ -19,7 +19,12 @@ serde_json = "1"
 thiserror = "2"
 # Refreshes across clones run one at a time on its async mutex, which needs no runtime and so
 # builds for wasm32 too; already in the workspace through reqwest.
-futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+# `sink` writes the change feed's frames natively (tokio-tungstenite's socket is a `Sink`).
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+# The change feed: its handles talk to its driver over a channel, and in a browser the
+# WebSocket's callbacks reach the driver through one. Needs no runtime; already in the
+# workspace through futures-util.
+futures-channel = "0.3.34"
 
 # Native: HTTPS over the platform's TLS, the same reqwest and TLS as erpcraft-files. No `json`
 # or `query` feature: bodies and query strings are written here, so the client builds the same
@@ -28,7 +33,10 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
-tokio = { version = "1.54.1", features = ["time"] }
+tokio = { version = "1.54.1", features = ["net", "time"] }
+# The change feed's WebSocket, over the same platform TLS (`native-tls`; no rustls). `connect`
+# is what opens a socket by URL (it adds tokio's `net`); the caller's runtime drives it.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "native-tls"] }
 
 # The browser: reqwest goes through `fetch`, whose TLS is the browser's; random bytes come from
 # the Web Crypto API (`wasm_js`); the wait between retries is a `setTimeout` future.
@@ -36,6 +44,10 @@ tokio = { version = "1.54.1", features = ["time"] }
 getrandom = { version = "0.4.4", features = ["wasm_js"] }
 gloo-timers = { version = "0.3.0", features = ["futures"] }
 reqwest = { version = "0.13.5", default-features = false }
+# The change feed: the browser's own WebSocket, its callbacks as Rust closures.
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"
+web-sys = { version = "0.3.107", features = ["BinaryType", "CloseEvent", "Event", "MessageEvent", "WebSocket"] }
 
 [dev-dependencies]
 # The tests' typed record derives its JSON form.
