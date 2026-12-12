@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from the Frappe framework (frappe/core/doctype/file/file.py,
+// frappe/utils/file_manager.py),
+// Copyright (c) 2022, Frappe Technologies Pvt. Ltd. and Contributors, MIT;
+// Copyright (c) 2021, Frappe Technologies Pvt. Ltd. and Contributors, MIT (file_manager.py).
+// Modified by the ERPCraft contributors: translated to Rust, 2026-12-10.
+//! [`AttachmentService::sweep`]: removing content no attachment row needs any more.
+//!
+//! Deleting an attachment, or the record it belongs to, deletes rows only; a statement trigger
+//! queues each deleted row's tenant and digest (`attachment_sweep_queue`,
+//! `20261215100000_attachments.sql`) with `INSERT ... SELECT ... ON CONFLICT DO NOTHING`. The
+//! sweep removes the content of each queued pair if no row of that tenant has that digest any
+//! more, as Frappe's `File._delete_file_on_disk` keeps a file while another File row has its
+//! hash. Content is never removed inside the transaction that deleted the rows, because that
+//! transaction may still roll back.
+//!
+//! Each pair is swept in a transaction of its own at `READ COMMITTED`, in this order:
+//!
+//! 1. **The content's advisory lock**, the one an upload of the same content takes, tried
+//!    without waiting: an upload in progress leaves the pair queued (`busy`), so no upload can
+//!    slip in between the check and the removal.
+//! 2. **The queue entry is deleted first.** A delete of a row with this digest that runs from
+//!    now on queues the pair again: its trigger's `ON CONFLICT DO NOTHING` meets the entry this
+//!    transaction is deleting, waits for this transaction to end (an insert that conflicts with
+//!    a row an open transaction deletes waits for it), and once this one commits finds no
+//!    conflict and inserts a fresh entry for the next sweep. If this transaction rolls back, the
+//!    entry is back and the trigger's insert does nothing.
+//! 3. **Then the rows are counted**, in a statement of its own, so with a snapshot taken after
+//!    the entry's delete: a delete that committed before it is seen (no row: the content goes).
+//!    A row with this digest that another transaction has deleted but not committed is still
+//!    seen; its trigger may have run before step 2 and done nothing (the entry was there then),
+//!    so if this sweep cleared the entry and kept the content, the content would be orphaned for
+//!    good once that delete commits. So such a row makes the pair `busy`: the transaction rolls
+//!    back and the entry stays for the next sweep. Which rows are being deleted is read from
+//!    the row's `xmax` (the deleting transaction's id; 0 when none) and that transaction's
+//!    status (`pg_xact_status`): in progress, or committed since the snapshot, counts as being
+//!    deleted; aborted counts as a row that stays. Nothing else locks or updates attachment rows
+//!    (the application may not update them, and no foreign key points at them), so a non-zero
+//!    `xmax` is always a delete.
+//! 4. **No row left: the content is removed from the store, then the transaction commits.** If
+//!    the removal fails, the transaction rolls back and the entry stays. If the process stops
+//!    after the removal but before the commit, the next sweep removes nothing again, which is
+//!    harmless (a removal of missing content succeeds).
+//!
+//! A failure on one pair does not stop the sweep: it is counted, the first one is kept for the
+//! caller to log, and the sweep goes on to the next pair. The sweep asks its stop predicate
+//! before each pair, never inside one, so a pair whose removal has begun is finished.
+
+use erpcraft_auth::TenantId;
+use sqlx::postgres::PgPool;
+
+use crate::digest::{ContentKey, Sha256Digest};
+use crate::error::FileError;
+use crate::service::AttachmentService;
+use crate::service::row::try_lock_content;
+use crate::store::ContentStore;
+
+/// What one sweep did.
+#[derive(Debug, Default)]
+pub struct SweepReport {
+    /// Contents removed from the store: no row of their tenant had their digest.
+    pub removed: u64,
+    /// Contents kept, because a row of their tenant still had their digest.
+    pub kept: u64,
+    /// Contents left queued: an upload of the same content held their lock, or a row with their
+    /// digest was being deleted by a transaction not yet ended.
+    pub busy: u64,
+    /// Contents left queued because sweeping them failed (the store or the database).
+    pub failed: u64,
+    /// The first failure, for the caller to log; the others are only counted.
+    pub first_error: Option<FileError>,
+    /// `true` if the stop predicate ended the sweep before every queued content it read.
+    pub stopped: bool,
+}
+
+impl SweepReport {
+    /// Counts one content's outcome.
+    fn count(&mut self, outcome: Result<Swept, FileError>) {
+        let counter = match outcome {
+            Ok(Swept::Removed) => &mut self.removed,
+            Ok(Swept::Kept) => &mut self.kept,
+            Ok(Swept::Busy) => &mut self.busy,
+            Ok(Swept::Gone) => return,
+            Err(error) => {
+                self.first_error.get_or_insert(error);
+                &mut self.failed
+            }
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
+/// What happened to one queued content.
+enum Swept {
+    Removed,
+    Kept,
+    Busy,
+    /// Another sweep took the entry after this one read the queue.
+    Gone,
+}
+
+/// Rows of `$1`'s with digest `$2`, as staying (no delete, or an aborted one) and going (a
+/// delete in progress, or committed after this statement's snapshot). `xmax` is a 32-bit
+/// transaction id; `pg_xact_status` takes a 64-bit one, so the epoch is taken from the
+/// snapshot's horizon (the next id to be handed out): an `xmax` below the horizon's low 32 bits
+/// is of the horizon's epoch. One at or above them is either newer than the snapshot or more than
+/// 2^32 transactions old (long since frozen away by vacuum); it counts as going, which only
+/// leaves the pair queued for the next sweep.
+const COUNT_ROWS: &str = "\
+    WITH horizon AS ( \
+        SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next \
+    ), deleters AS ( \
+        SELECT a.xmax::text::bigint AS xid FROM attachment AS a \
+         WHERE a.tenant_id = $1 AND a.sha256 = $2 \
+    ), statuses AS ( \
+        SELECT CASE \
+                 WHEN d.xid = 0 THEN 'none' \
+                 WHEN d.xid >= (h.next & 4294967295) THEN 'in progress' \
+                 ELSE pg_xact_status((((h.next >> 32) << 32) + d.xid)::text::xid8) \
+               END AS status \
+          FROM deleters AS d CROSS JOIN horizon AS h \
+    ) \
+    SELECT count(*) FILTER (WHERE status IS NULL OR status IN ('none', 'aborted')), \
+           count(*) FILTER (WHERE status IN ('in progress', 'committed')) \
+      FROM statuses";
+
+impl<S: ContentStore> AttachmentService<S> {
+    /// Sweeps up to `limit` queued contents, oldest first, to the end. Call it after a
+    /// transaction that deleted attachments or records commits, and from a periodic job.
+    ///
+    /// # Errors
+    /// [`FileError::Database`] only if the queue can't be read; a failure on one content (its
+    /// digest malformed, the store or the database) is counted in the report (`failed`,
+    /// `first_error`) and the sweep goes on.
+    pub async fn sweep(&self, pool: &PgPool, limit: i64) -> Result<SweepReport, FileError> {
+        self.sweep_until(pool, limit, &|| false).await
+    }
+
+    /// As [`AttachmentService::sweep`], asking `stop` before each content and ending when it
+    /// says so (`stopped` in the report). A content whose sweep has begun is finished first.
+    ///
+    /// # Errors
+    /// As [`AttachmentService::sweep`].
+    pub async fn sweep_until(
+        &self,
+        pool: &PgPool,
+        limit: i64,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<SweepReport, FileError> {
+        let queued: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT tenant_id, sha256 FROM attachment_sweep_queue ORDER BY queued_at LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+        let mut report = SweepReport::default();
+        for (tenant, digest) in queued {
+            if stop() {
+                report.stopped = true;
+                break;
+            }
+            let outcome = match Sha256Digest::parse(&digest) {
+                Ok(digest) => {
+                    self.sweep_one(pool, &ContentKey::new(TenantId(tenant), digest)).await
+                }
+                Err(_) => Err(FileError::MalformedRow("queued digest is not a SHA-256 digest")),
+            };
+            report.count(outcome);
+        }
+        Ok(report)
+    }
+
+    /// Sweeps one queued content in a transaction of its own, in the order the module
+    /// documentation gives. Every way out but the commit rolls the transaction back (an error
+    /// drops it, which rolls it back), so the entry stays queued.
+    async fn sweep_one(&self, pool: &PgPool, key: &ContentKey) -> Result<Swept, FileError> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+        if !try_lock_content(&mut tx, key).await? {
+            tx.rollback().await?;
+            return Ok(Swept::Busy);
+        }
+        let taken =
+            sqlx::query("DELETE FROM attachment_sweep_queue WHERE tenant_id = $1 AND sha256 = $2")
+                .bind(key.tenant.0)
+                .bind(key.digest.as_str())
+                .execute(&mut *tx)
+                .await?;
+        if taken.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(Swept::Gone);
+        }
+        let (staying, going): (i64, i64) = sqlx::query_as(COUNT_ROWS)
+            .bind(key.tenant.0)
+            .bind(key.digest.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+        if going > 0 {
+            // Puts the entry back: the delete in progress may have found it and queued nothing.
+            tx.rollback().await?;
+            return Ok(Swept::Busy);
+        }
+        if staying == 0 {
+            self.store.delete(key).await?;
+        }
+        tx.commit().await?;
+        Ok(if staying == 0 { Swept::Removed } else { Swept::Kept })
+    }
+}

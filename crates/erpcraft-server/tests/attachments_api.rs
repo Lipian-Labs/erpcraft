@@ -17,7 +17,6 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use erpcraft_api::IDEMPOTENCY_KEY_HEADER;
 use erpcraft_auth::TenantId;
-use erpcraft_files::checks::FileKind;
 use erpcraft_files::{ContentKey, ContentStore, ObjectContentStore, Sha256Digest};
 use erpcraft_server::{Config, FilesConfig, REPLAYED_HEADER, TENANT_HEADER};
 use serde_json::{Value, json};
@@ -31,6 +30,10 @@ const TEST_CO: &str = "/api/v1/companies/Test%20Co";
 const NO_SUCH_CO: &str = "/api/v1/companies/No%20Such%20Co";
 /// A plain text file's content.
 const TEXT: &[u8] = b"Bracket drawing, revision B.\n";
+/// `TEXT`'s SHA-256, worked out outside the code under test (`sha256sum`).
+const TEXT_SHA256: &str = "d457ac47906415969bc50cbcaf57f0abeb87b935a77148135dc1c9859168ccda";
+/// The media type a `.txt` file is stored and sent with.
+const TEXT_PLAIN: &str = "text/plain";
 /// What the server must send as the text file's `Content-Disposition` (RFC 6266, RFC 8187).
 const NOTES_DISPOSITION: &str = "attachment; filename=\"notes.txt\"; filename*=UTF-8''notes.txt";
 const SYSTEM_MANAGER: &str = "System Manager";
@@ -106,9 +109,15 @@ fn location(reply: &common::Reply) -> String {
     reply.header(header::LOCATION.as_str()).unwrap().to_owned()
 }
 
-/// Where the store keeps `content` for the seeded tenant.
-fn key_of(content: &[u8]) -> ContentKey {
-    ContentKey::new(TenantId(TENANT), Sha256Digest::of(content))
+/// Where the store keeps `TEXT` for the seeded tenant.
+fn text_key() -> ContentKey {
+    ContentKey::new(TenantId(TENANT), Sha256Digest::parse(TEXT_SHA256).unwrap())
+}
+
+/// Waits until the sweeps the app handed off after deletes have ended: they run on tasks of
+/// their own, which the responses do not wait for.
+async fn swept(fixture: &Fixture) {
+    fixture.state.attachment_sweeps_settled().await;
 }
 
 /// The error's status, code and message, for comparing two answers.
@@ -131,11 +140,11 @@ async fn an_upload_answers_201_with_its_location_and_is_listed() {
     assert_eq!(location(&created), format!("/api/v1/files/{id}"));
     assert_eq!(data["file_name"], json!("notes.txt"));
     assert_eq!(data["size"], json!(TEXT.len()));
-    assert_eq!(data["content_type"], json!(FileKind::Text.content_type()));
-    assert_eq!(data["sha256"], json!(Sha256Digest::of(TEXT).as_str()));
+    assert_eq!(data["content_type"], json!(TEXT_PLAIN));
+    assert_eq!(data["sha256"], json!(TEXT_SHA256));
     assert_eq!(data["record_type"], json!("company"));
     assert_eq!(data["record_id"], json!(COMPANY));
-    assert!(store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(store.exists(&text_key()).await.unwrap());
     let by_id = attachments_of(&format!("/api/v1/companies/by-id/{COMPANY}"));
     let listed = fixture.call(&user, (Method::GET, &by_id), None).await;
     assert_eq!(listed.status, StatusCode::OK, "{listed:?}");
@@ -157,7 +166,7 @@ async fn a_file_reads_back_as_metadata_and_downloads_with_its_headers() {
     let download = get_raw(&fixture, &user, &format!("{file}/content")).await;
     assert_eq!(download.status, StatusCode::OK);
     assert_eq!(download.body.as_ref(), TEXT);
-    assert_eq!(download.header(header::CONTENT_TYPE), Some(FileKind::Text.content_type()));
+    assert_eq!(download.header(header::CONTENT_TYPE), Some(TEXT_PLAIN));
     let length = TEXT.len().to_string();
     assert_eq!(download.header(header::CONTENT_LENGTH), Some(length.as_str()));
     assert_eq!(download.header(header::CONTENT_DISPOSITION), Some(NOTES_DISPOSITION));
@@ -178,7 +187,7 @@ async fn a_kind_not_allowed_and_a_bad_name_are_refused_with_the_field_at_fault()
         assert_eq!(refused.body["error"]["details"][0]["field"], json!("file_name"));
     }
     assert_eq!(fixture.db.count("attachment").await, 0);
-    assert!(!store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(!store.exists(&text_key()).await.unwrap());
     fixture.finish().await;
 }
 
@@ -247,12 +256,13 @@ async fn a_deleted_file_is_gone_and_the_generic_route_still_refuses_deletes() {
     assert_eq!(refused.status, StatusCode::METHOD_NOT_ALLOWED, "{refused:?}");
     let deleted = fixture.write(&user, (Method::DELETE, &file), (None, "del-1")).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    swept(&fixture).await;
     let read = fixture.call(&user, (Method::GET, &file), None).await;
     assert_eq!((read.status, read.code()), (StatusCode::NOT_FOUND, Some("NOT_FOUND")));
     let content = fixture.call(&user, (Method::GET, &format!("{file}/content")), None).await;
     assert_eq!(content.status, StatusCode::NOT_FOUND);
     assert_eq!(queued(&fixture).await, 0);
-    assert!(!store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(!store.exists(&text_key()).await.unwrap());
     fixture.finish().await;
 }
 
@@ -287,12 +297,13 @@ async fn deleting_a_record_through_the_api_sweeps_its_attachments_content() {
     let record = "/api/v1/companies/Sweep%20Co";
     let created = upload(&fixture, (&user, record, "notes.txt"), (TEXT, "up-1")).await;
     assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
-    assert!(store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(store.exists(&text_key()).await.unwrap());
     let deleted = fixture.write(&user, (Method::DELETE, record), (None, "del-co")).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    swept(&fixture).await;
     assert_eq!(fixture.db.count("attachment").await, 0);
     assert_eq!(queued(&fixture).await, 0);
-    assert!(!store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(!store.exists(&text_key()).await.unwrap());
     fixture.finish().await;
 }
 
@@ -306,8 +317,9 @@ async fn content_two_files_share_survives_the_delete_of_one() {
     let first_file = location(&first);
     let deleted = fixture.write(&user, (Method::DELETE, &first_file), (None, "del-1")).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    swept(&fixture).await;
     assert_eq!(queued(&fixture).await, 0);
-    assert!(store.exists(&key_of(TEXT)).await.unwrap());
+    assert!(store.exists(&text_key()).await.unwrap());
     let download = get_raw(&fixture, &user, &format!("{}/content", location(&second))).await;
     assert_eq!((download.status, download.body.as_ref()), (StatusCode::OK, TEXT));
     fixture.finish().await;

@@ -21,9 +21,11 @@
 //!
 //! When the server has an attachment service, each successful run that was not stopped also
 //! sweeps up to `crate::attachments`' sweep limit of queued attachment contents (erpcraft-files'
-//! `AttachmentService::sweep`), the consumer of the queue a deleted record or attachment fills;
-//! the server also sweeps after each request that deleted one. Two sweeps at once take
-//! different contents or skip a busy one (its advisory lock), which the next sweep takes.
+//! `AttachmentService::sweep_until`), the consumer of the queue a deleted record or attachment
+//! fills; the server also sweeps after each request that deleted one. The sweep asks the stop
+//! signal before each content, never inside one, so a stop lets the content being swept finish
+//! and starts no other. Two sweeps at once take different contents or skip a busy one (its
+//! advisory lock), which the next sweep takes.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -63,7 +65,8 @@ impl CleanupJob {
         Ok(Self { stop })
     }
 
-    /// Ends the task: a run in progress finishes its current statement, and no run follows.
+    /// Asks the task to end and returns at once: a run in progress finishes its current
+    /// statement (in the sweep, its current content), and no run follows.
     pub(crate) fn stop(&self) {
         self.stop.send_replace(true);
     }
@@ -82,7 +85,7 @@ async fn run(
     let sweep = move |stopped: watch::Receiver<bool>| async move {
         let report = run_once(pool, config, || stopping(&stopped)).await;
         if let Some(files) = attachments.filter(|_| report.is_ok() && !stopping(&stopped)) {
-            sweep_on_schedule(files, pool).await;
+            sweep_on_schedule(files, pool, &|| stopping(&stopped)).await;
         }
         report
     };

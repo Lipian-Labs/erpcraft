@@ -8,7 +8,8 @@
 //! with the same key and request replays the stored response.
 //!
 //! After a delete commits (not after a replay, which changed nothing), the content no row needs
-//! any more is swept, outside the transaction (`super::sweep`).
+//! any more is swept by a task of its own, outside the transaction, which the response does not
+//! wait for (`super::sweep`).
 //!
 //! The retry loop ([`run`]) is the twin of `crate::records`' and `crate::users`' `write.rs`
 //! `run`: a change to one is made to all.
@@ -62,7 +63,7 @@ pub(crate) async fn respond(
     match run(state, context, &plan).await {
         Ok((reply, replayed)) => {
             if !replayed && matches!(plan.change, Change::Delete { .. }) {
-                sweep_after_write(state, &context.request_id).await;
+                sweep_after_write(state, &context.request_id);
             }
             reply.respond(&context.request_id, replayed)
         }

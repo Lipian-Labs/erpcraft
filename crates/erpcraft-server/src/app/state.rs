@@ -16,9 +16,11 @@ use sqlx::postgres::PgPool;
 use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
-use crate::attachments::{Attachments, attachment_service, open_content_store};
+use crate::attachments::{
+    Attachments, DetachedSweeps, attachment_service, open_content_store, sweep_on_schedule,
+};
 use crate::changes::ChangeFeed;
-use crate::cleanup::CleanupJob;
+use crate::cleanup::{CleanupError, CleanupJob, CleanupReport, run_cleanup};
 use crate::config::Config;
 use crate::records::RouteTable;
 
@@ -59,6 +61,7 @@ struct Inner {
     routes: RouteTable,
     config: Config,
     attachments: Option<Arc<Attachments>>,
+    sweeps: DetachedSweeps,
     feed: ChangeFeed,
     cleanup: CleanupJob,
 }
@@ -122,17 +125,55 @@ impl AppState {
         let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
         let cleanup = CleanupJob::start(pool.clone(), &config.cleanup, attachments.clone())?;
         let records = Records::new(schema);
-        let inner =
-            Inner { pool, auth, clock, records, routes, config, attachments, feed, cleanup };
+        let sweeps = DetachedSweeps::new();
+        let inner = Inner {
+            pool,
+            auth,
+            clock,
+            records,
+            routes,
+            config,
+            attachments,
+            sweeps,
+            feed,
+            cleanup,
+        };
         Ok(Self { inner: Arc::new(inner) })
     }
 
-    /// Stops the clean-up job (expired idempotency keys, old rate-limit windows, the attachment
-    /// sweep): a run in progress finishes its current statement and none follows. Call it when
-    /// the server starts shutting down; the job also ends when the state is dropped or the pool
-    /// closed.
+    /// Asks the clean-up job (expired idempotency keys, old rate-limit windows, the attachment
+    /// sweep) to stop, and returns at once: it does not wait for the job to end. A run in
+    /// progress finishes the statement it is in, or in the sweep the content it is sweeping,
+    /// starts nothing more, and the job's task then ends. Call it when the server starts
+    /// shutting down; the job also ends when the state is dropped or the pool closed. Sweeps
+    /// handed off after a delete are not the job's: wait for them with
+    /// [`AppState::attachment_sweeps_settled`].
     pub fn stop_cleanup(&self) {
         self.inner.cleanup.stop();
+    }
+
+    /// Runs one clean-up now, as the background job runs it on its interval: the expired keys
+    /// and old rate-limit windows ([`run_cleanup`] with this state's pool and configuration),
+    /// then, when a content store is configured and the clean-up succeeded, the attachment sweep
+    /// (whose failures are logged at WARN, not returned). For an embedding application's own
+    /// scheduler.
+    ///
+    /// # Errors
+    /// [`CleanupError`] naming the table whose delete failed.
+    pub async fn run_cleanup_once(&self) -> Result<CleanupReport, CleanupError> {
+        let report = run_cleanup(self.pool(), &self.inner.config.cleanup).await?;
+        if let Some(files) = self.attachments() {
+            sweep_on_schedule(files, self.pool(), &|| false).await;
+        }
+        Ok(report)
+    }
+
+    /// Resolves once every attachment sweep the server handed to a task of its own after a
+    /// delete has ended (at once if none is running). Requests do not wait for those sweeps; a
+    /// test waits here before it looks at the queue or the store, and a shutdown may wait here
+    /// so that no sweep is cut short when the runtime ends.
+    pub async fn attachment_sweeps_settled(&self) {
+        self.inner.sweeps.settled().await;
     }
 
     /// Begins the change feed's shutdown: its reader stops, every connection is sent a close
@@ -180,5 +221,15 @@ impl AppState {
     /// The attachment service, or `None` when no content store is configured.
     pub(crate) fn attachments(&self) -> Option<&Attachments> {
         self.inner.attachments.as_deref()
+    }
+
+    /// The attachment service, shared, for a task that outlives the request.
+    pub(crate) fn shared_attachments(&self) -> Option<Arc<Attachments>> {
+        self.inner.attachments.clone()
+    }
+
+    /// The sweeps handed to tasks of their own after deletes, still running.
+    pub(crate) fn detached_sweeps(&self) -> &DetachedSweeps {
+        &self.inner.sweeps
     }
 }

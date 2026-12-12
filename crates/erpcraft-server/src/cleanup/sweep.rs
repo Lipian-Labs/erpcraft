@@ -143,9 +143,11 @@ impl RunPlan {
 }
 
 /// Runs one clean-up now on `pool`, which must act as the application role, with `config`'s
-/// batch sizes and retention (its interval plays no part), and returns what it deleted. The
-/// background job started with the app state runs the same, on its interval; this is for a
-/// scheduler of an embedding application's own, and for tests.
+/// batch sizes and retention (its interval plays no part), and returns what it deleted. It does
+/// not sweep attachment content: it has no content store. The background job runs this and then
+/// the attachment sweep; an embedding application's scheduler that wants both calls
+/// `AppState::run_cleanup_once`, which does the same. This one is for tests and for a server
+/// with no content store.
 ///
 /// # Errors
 /// [`CleanupError`] naming the table whose delete failed.

@@ -11,8 +11,9 @@
 //! not read the record either (`super::refusal`), asked in the same transaction.
 //!
 //! Deleting a record deletes its attachment rows with it (a database trigger), which queues
-//! their content for erpcraft-files' sweep; after a delete commits, the attachment sweep runs
-//! (`crate::attachments`), outside the transaction, and never fails the request.
+//! their content for erpcraft-files' sweep; after a delete commits, the attachment sweep is
+//! handed to a task of its own (`crate::attachments`), outside the transaction: the response
+//! does not wait for it, and it never fails the request.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -105,7 +106,7 @@ async fn write(state: &AppState, context: &RecordContext, input: Input) -> Respo
     match outcome {
         Ok((reply, replayed)) => {
             if operation == Operation::Delete && !replayed {
-                sweep_after_write(state, &context.request_id).await;
+                sweep_after_write(state, &context.request_id);
             }
             reply.respond(&context.request_id, replayed)
         }

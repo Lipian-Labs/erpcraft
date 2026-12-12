@@ -29,4 +29,4 @@ mod write;
 
 pub(crate) use routes::attachment_routes;
 pub(crate) use service::{Attachments, attachment_service, open_content_store};
-pub(crate) use sweep::{sweep_after_write, sweep_on_schedule};
+pub(crate) use sweep::{DetachedSweeps, sweep_after_write, sweep_on_schedule};
