@@ -14,12 +14,15 @@
 //! - The change feed (#14) is a WebSocket at `erpcraft_api::CHANGES_PATH`: signed-in users
 //!   subscribe to record types or records and are told, as JSON text frames, which records
 //!   they may read changed. It reads the audit log, so it keeps no state of its own either.
+//! - A background job started with the [`AppState`] deletes expired idempotency keys and old
+//!   rate-limit windows on an interval ([`CleanupConfig`]).
 //! - The binary (`main.rs`) reads its [`Settings`] from the environment, builds the pool and
 //!   serves; it never runs migrations.
 
 mod app;
 mod auth;
 mod changes;
+mod cleanup;
 mod config;
 mod db;
 mod edge;
@@ -32,8 +35,8 @@ mod respond;
 pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
 pub use config::{
-    Config, DEFAULT_LISTEN, FeedConfig, PoolSettings, RateLimits, RetryPolicy, Settings,
-    SettingsError,
+    CleanupConfig, Config, DEFAULT_LISTEN, FeedConfig, PoolSettings, RateLimits, RetryPolicy,
+    Settings, SettingsError,
 };
 pub use db::connect_lazy;
 pub use idempotency::REPLAYED_HEADER;

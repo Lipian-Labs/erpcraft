@@ -118,5 +118,9 @@ required-features = ["postgres-tests"]
 name = "history_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "cleanup_job"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

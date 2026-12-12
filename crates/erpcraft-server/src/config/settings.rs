@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use super::cleanup::CleanupConfig;
 use super::feed::FeedConfig;
 use super::limits::{RateLimits, RetryPolicy};
 
@@ -63,6 +64,8 @@ pub struct Config {
     pub retry: RetryPolicy,
     /// The change feed's timings and limits.
     pub change_feed: FeedConfig,
+    /// The clean-up job's interval and batch sizes.
+    pub cleanup: CleanupConfig,
 }
 
 impl Default for Config {
@@ -75,6 +78,7 @@ impl Default for Config {
             rate_limits: RateLimits::default(),
             retry: RetryPolicy::default(),
             change_feed: FeedConfig::default(),
+            cleanup: CleanupConfig::default(),
         }
     }
 }

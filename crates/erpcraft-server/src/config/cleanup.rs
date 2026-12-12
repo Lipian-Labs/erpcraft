@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`CleanupConfig`]: how often the clean-up job deletes expired idempotency keys and old
+//! rate-limit windows, and how much one statement deletes; and the environment variables that
+//! set them.
+
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use super::env::SettingsError;
+
+/// How long the clean-up job waits between runs (and before its first).
+pub const DEFAULT_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
+
+/// Rows one delete statement removes at most, so no statement holds many row locks for long.
+pub const DEFAULT_CLEANUP_BATCH_SIZE: u32 = 1000;
+
+/// Delete statements per table in one run at most; what is left waits for the next run, so a
+/// run that finds a large backlog ends instead of holding a connection.
+pub const DEFAULT_CLEANUP_MAX_BATCHES: u32 = 100;
+
+/// How long a rate-limit window's counter is kept after the window starts. A window lasts a
+/// minute; the hour is the margin the migration's clean-up query names.
+pub const DEFAULT_RATE_LIMIT_RETENTION: Duration = Duration::from_hours(1);
+
+/// The interval, in whole seconds.
+const INTERVAL_SECS: &str = "ERPCRAFT_CLEANUP_INTERVAL_SECS";
+/// The batch size, in rows.
+const BATCH_SIZE: &str = "ERPCRAFT_CLEANUP_BATCH_SIZE";
+
+/// The clean-up job's timings and sizes. `CleanupConfig::default()` is what production runs;
+/// tests shorten the interval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupConfig {
+    /// See [`DEFAULT_CLEANUP_INTERVAL`].
+    pub interval: Duration,
+    /// See [`DEFAULT_CLEANUP_BATCH_SIZE`]; at least 1 is used.
+    pub batch_size: u32,
+    /// See [`DEFAULT_CLEANUP_MAX_BATCHES`]; at least 1 is used.
+    pub max_batches: u32,
+    /// See [`DEFAULT_RATE_LIMIT_RETENTION`].
+    pub rate_limit_retention: Duration,
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_CLEANUP_INTERVAL,
+            batch_size: DEFAULT_CLEANUP_BATCH_SIZE,
+            max_batches: DEFAULT_CLEANUP_MAX_BATCHES,
+            rate_limit_retention: DEFAULT_RATE_LIMIT_RETENTION,
+        }
+    }
+}
+
+impl CleanupConfig {
+    /// Sets the fields the environment names (`ERPCRAFT_CLEANUP_*`, read through `lookup`,
+    /// which gives a variable's value by name); the rest stay as they are.
+    ///
+    /// # Errors
+    /// [`SettingsError::Invalid`] naming the variable at fault (every value must be a whole
+    /// number above zero). The value is never repeated.
+    pub fn read_env(
+        &mut self,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<(), SettingsError> {
+        if let Some(secs) = positive(&lookup, INTERVAL_SECS)? {
+            self.interval = Duration::from_secs(u64::from(secs));
+        }
+        if let Some(rows) = positive(&lookup, BATCH_SIZE)? {
+            self.batch_size = rows;
+        }
+        Ok(())
+    }
+}
+
+/// The variable `name` as a whole number above zero, if it is set.
+fn positive(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+) -> Result<Option<u32>, SettingsError> {
+    lookup(name)
+        .map(|text| {
+            let parsed = text.trim().parse::<NonZeroU32>().ok();
+            parsed.map(NonZeroU32::get).ok_or(SettingsError::Invalid(name))
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn read(pairs: &[(&str, &str)]) -> Result<CleanupConfig, SettingsError> {
+        let map: HashMap<String, String> =
+            pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+        let mut config = CleanupConfig::default();
+        config.read_env(|name: &str| map.get(name).cloned())?;
+        Ok(config)
+    }
+
+    #[test]
+    fn the_defaults_hold_without_variables() {
+        let config = read(&[]).unwrap();
+        assert_eq!(config, CleanupConfig::default());
+        assert_eq!(config.interval, Duration::from_secs(300));
+        assert_eq!((config.batch_size, config.max_batches), (1000, 100));
+        assert_eq!(config.rate_limit_retention, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn each_variable_is_read_and_checked() {
+        let config = read(&[(INTERVAL_SECS, "60"), (BATCH_SIZE, "50")]).unwrap();
+        assert_eq!((config.interval, config.batch_size), (Duration::from_secs(60), 50));
+        for name in [INTERVAL_SECS, BATCH_SIZE] {
+            assert_eq!(read(&[(name, "0")]).unwrap_err(), SettingsError::Invalid(name));
+            assert_eq!(read(&[(name, "soon")]).unwrap_err(), SettingsError::Invalid(name));
+        }
+    }
+}

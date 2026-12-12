@@ -12,6 +12,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 - **A record's history** (`src/records/history.rs`) is `erpcraft_audit::history` behind the record gate, in one read-only transaction: a name is turned into the id through the record store (`read`), then erpcraft-audit checks read on the record (`erpcraft_permissions::authorize`) and reads one page of its rows by id, newest first. The cursor is the last row's id; when a page is full, one more row is looked for, so `has_more` is exact. Each row carries its id, the record's name then, the operation, the actor (`user` with an id, or `system` with a name), the time in ISO 8601 and the audit log's `changes` as stored (sensitive fields are never in it; personal ones are named without values).
 - **Writes** need an `idempotency-key` header (1 to 128 bytes of visible ASCII), or are refused with `IDEMPOTENCY_KEY_REQUIRED`. Each runs in one transaction whose first statement is `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: claim the key (insert its row with the SHA-256 of method, path and query, and body, per tenant and user), make the change through the store (which checks permissions and writes the audit row on the same connection), store the response (status, `data`, `Location`) on the key's row, commit. A retry with the same key and request gets the stored response, marked `idempotency-replayed: true`, with nothing run again; the same key with another request is `IDEMPOTENCY_KEY_REUSED`. Two requests with one key at once: the second waits on the first's row, then fails its serializable insert, and its retry replays. A serialization failure or deadlock, from the store or from the commit, runs the whole transaction again: 5 attempts in all, waiting 10, 20, 40 and 80 ms plus up to as much again of random jitter (`RetryPolicy`), then `UNAVAILABLE`.
 - **Rate limits** are counters in Postgres (`api_rate_limits`), one per bucket and fixed one-minute window, stepped by one `INSERT ... ON CONFLICT ... DO UPDATE SET hits = hits + 1 RETURNING` outside any write's transaction, so refused and rolled-back requests count. 60 a minute per client address for the sign-in routes and for requests with refused credentials, 600 per principal, 30 writes per principal (the defaults in `src/config/limits.rs`; `Config::rate_limits` overrides them). Over the limit is `RATE_LIMITED` with `Retry-After`. Every gated response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until the window ends) of its tightest bucket. erpcraft-auth's own sign-in limits (per account, per address) apply too.
+- **The clean-up job** (`src/cleanup/`), a background task started with the app state, deletes expired idempotency keys (`expires_at <= now()`) and rate-limit windows that started more than an hour ago, every 5 minutes (the first run one interval after start), as the application role (erpcraft-db's `20261218090000_api_cleanup_grants.sql` grants it `DELETE` on the two tables). Each table is cleaned in batches: one statement per batch of at most 1000 rows, picked by the clean-up index (`ORDER BY ... LIMIT`) and deleted by primary key, until a batch comes back short or 100 batches have run, so no statement holds many row locks for long and a backlog is worked off over several runs. A key a new request takes over between the pick and the delete is kept (the delete checks `expires_at` again on the row it locks). A failed run is logged and the next comes an interval later; the job never panics, and ends when `AppState::stop_cleanup` is called, when the state is dropped, or when the pool closes. Every server runs its own; two at once never delete a row wrongly.
 - **Security headers** on every response: `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Frame-Options: DENY`.
 - **The change feed** (`src/changes/`) is described in its own section below.
 - **Limits on everything:** the request timeout (30 s; the request's work is dropped, and whether a write was kept is unknown, since the timeout may fire while `COMMIT`'s reply is awaited: the caller retries it with the same idempotency key, which is safe because the change and its stored response commit together), the body limit (1 MiB, `PAYLOAD_TOO_LARGE`), the pool's acquire timeout (5 s), Postgres's `statement_timeout` (20 s) and `idle_in_transaction_session_timeout` (60 s).
@@ -68,8 +69,10 @@ The binary reads the environment. The database URL holds a password: it is never
 | `ERPCRAFT_FEED_CATCH_UP_LIMIT` | `1000` | The most events one subscription is caught up with from the audit log before it gets a `reset` |
 | `ERPCRAFT_FEED_MAX_FRAME_BYTES` | `16384` | The largest frame a change-feed client may send |
 | `ERPCRAFT_FEED_CONNECTIONS_PER_USER` | `8` | Change-feed connections one user of one tenant may hold at once |
+| `ERPCRAFT_CLEANUP_INTERVAL_SECS` | `300` | How long the clean-up job waits between runs |
+| `ERPCRAFT_CLEANUP_BATCH_SIZE` | `1000` | The most rows one clean-up statement deletes |
 
-The change feed's other limits (outgoing queue 256, rows kept for slow connections 1024, token recheck 30 s, ping 30 s) are `FeedConfig` fields with those defaults. The reader listens through one more connection of its own, outside the pool: a server opens at most `ERPCRAFT_DATABASE_MAX_CONNECTIONS` plus one, which counts against Postgres' `max_connections`.
+The change feed's other limits (outgoing queue 256, rows kept for slow connections 1024, token recheck 30 s, ping 30 s) are `FeedConfig` fields with those defaults. The `ERPCRAFT_CLEANUP_*` variables are read by `CleanupConfig::read_env`, as the feed's are by `FeedConfig::read_env`; the clean-up's other limits (100 batches per table per run, rate-limit windows kept an hour) are `CleanupConfig` fields. The reader listens through one more connection of its own, outside the pool: a server opens at most `ERPCRAFT_DATABASE_MAX_CONNECTIONS` plus one, which counts against Postgres' `max_connections`.
 
 The binary never runs migrations: they run once, as their own step, before servers start (`docs/plan.md`, "Deployment and high availability"); `/readyz` stays `503` until they have. It stops on Ctrl-C or SIGTERM, finishing the requests in flight.
 
@@ -87,7 +90,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/lib.rs` | Crate root: documentation and re-exports |
 | `src/main.rs` | The binary: settings from the environment, logging, the pool, serving, graceful shutdown |
 | `src/app/mod.rs` | Re-exports the app |
-| `src/app/state.rs` | `AppState` (pool, sign-in service, record store, route table, config) and `StartError` |
+| `src/app/state.rs` | `AppState` (pool, sign-in service, record store, route table, config, change feed, clean-up job) and `StartError` |
 | `src/app/router.rs` | `app`: the routes, the gates and the layers |
 | `src/config/mod.rs` | Re-exports the configuration |
 | `src/config/limits.rs` | `RateLimits`, `RetryPolicy` and their defaults |
@@ -138,6 +141,10 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/changes/cursor.rs` | `Position` and its strict cursor text, `"<txid>.<id>"` |
 | `src/changes/targets.rs` | `FeedRoutes` (route paths to record types and back) and `Watch` (what a subscription matches) |
 | `src/changes/error.rs` | `FeedError`, and what a client is told for each |
+| `src/config/cleanup.rs` | `CleanupConfig`: the clean-up job's interval, batch size, batches per run and rate-limit retention, and its `ERPCRAFT_CLEANUP_*` variables |
+| `src/cleanup/mod.rs` | Declares the clean-up job's files and re-exports the job |
+| `src/cleanup/job.rs` | `CleanupJob`: the background task, its interval, stopping and its logging |
+| `src/cleanup/sweep.rs` | One run: the batched deletes of expired keys and old windows, `CleanupError` |
 | `src/config/feed.rs` | `FeedConfig`: the change feed's timings and limits, and its `ERPCRAFT_FEED_*` variables |
 | `src/health/mod.rs` | Re-exports the health routes |
 | `src/health/handlers.rs` | `/healthz` and `/readyz` |
@@ -148,6 +155,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
 | `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |
 | `tests/history_api.rs` | A record's history: a created and changed record's rows by name and by id, paging and `has_more`, bad cursors and limits, and a record the user may not read answered as missing |
+| `tests/cleanup_job.rs` | The clean-up job as the application role: expired keys (more than one batch of them) and old windows go, a live key and a recent window stay |
 | `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, health and readiness |
 
 ## Running the tests
@@ -161,7 +169,8 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 ## Decisions
 
 - **A failed write's response is not stored.** The key's claim, the change and the response commit together, so any failure rolls back the claim too: nothing was applied, and a retry runs again (a corrected request may take the key). Only successful responses are replayed. A key never stands claimed without a response, so nothing blocks a retry.
-- **Keys expire after 24 hours** (`Config::idempotency_lifetime`); an expired key is taken over by the next request. Clean-up query, for a job acting as the owner: `DELETE FROM api_idempotency_keys WHERE expires_at <= now();` and for counters `DELETE FROM api_rate_limits WHERE window_start < now() - interval '1 hour';`.
+- **Keys expire after 24 hours** (`Config::idempotency_lifetime`); an expired key is taken over by the next request, and the clean-up job deletes it (and counters an hour old) later.
+- **The clean-up runs in the server, as the application role**, not as a separate job acting as the owner: every deployment then cleans up without another process to schedule, and the grant is only `DELETE` on two tables of the API's own short-lived state. It runs in every server process; the batches make concurrent runs cheap (they wait on each other's row locks for one batch at most and find the rows gone).
 - **A replay carries its own request id** in the header and in `meta`, and the stored `data`, status and `Location`.
 - **The tenant is named in a header**, because erpcraft-auth finds tokens within a tenant (its README, "Decisions"). Header values are visible ASCII, so a tenant name outside ASCII can't be sent yet.
 - **An unknown tenant at sign-in reads as invalid credentials**; it skips the password hash, so it answers faster than a wrong password (no attempt can be recorded for a tenant that does not exist).
@@ -183,11 +192,10 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 ## Not yet
 
 - A trusted-proxy setting, so a deployment behind a reverse proxy can take the client address from a forwarded header it trusts; until then every request behind a proxy shares the proxy's address limit.
-- The clean-up job for expired idempotency keys and old rate-limit windows (the queries are above; the indexes are in place).
 - CORS: the browser UI decides its origins; the browser test of the client settles the headers (issue #48).
 - A test that connects to Postgres over TLS: `sslmode=require` and `verify-full` build but nothing connects that way yet (issue #47).
 - Deleting a record through the API can leave its attachments' content queued for erpcraft-files' sweep, and nothing in this server runs the sweep: the sweeper needs a consumer (issue #45).
-- Background jobs.
+- Background jobs beyond the clean-up (the attachment sweep above).
 - The history of a single record type's record (its audit rows are keyed by the tenant, and erpcraft-audit checks read on a record id), and of a deleted record (erpcraft-audit refuses it as missing).
 - Change feed: filters on a record type's subscription (the list API has none yet), a user's own notifications (no notification record type exists yet), and submit and cancel beyond passing the audit log's operation through. Users restricted by user permissions do not see deletes (see Decisions). A catch-up checks each row's permission on its own (up to the catch-up limit per subscription), and reads past other tenants' rows in the audit log's order.
 - Tenant names outside ASCII in `x-tenant`.
