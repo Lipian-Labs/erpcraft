@@ -365,8 +365,15 @@ pub(crate) mod tests {
     fn a_refresh_for_the_refused_credentials_takes_their_ticket() {
         let mut store = Store::default();
         store.set(signed_in("1"));
-        let ticket = store.refresh_ticket_for(store.stamp());
-        assert_eq!(ticket, Ok(store.refresh_ticket()));
+        // The first credentials a store holds: generation 1 of lineage 1.
+        let expected = RefreshTicket {
+            generation: 1,
+            lineage: 1,
+            tenant: "acme".to_owned(),
+            refresh_token: "secret-refresh-1".to_owned(),
+        };
+        let refused = Stamp { generation: 1, lineage: 1 };
+        assert_eq!(store.refresh_ticket_for(refused), Ok(Some(expected)));
         let key = Credentials::ApiKey { tenant: "acme".to_owned(), key: "k".to_owned() };
         store.set(key);
         assert_eq!(store.refresh_ticket_for(store.stamp()), Ok(None));

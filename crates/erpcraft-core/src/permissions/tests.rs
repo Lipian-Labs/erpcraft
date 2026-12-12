@@ -355,20 +355,23 @@ const GRANTED: [World; 3] = [
 fn record_needed_comes_back_for_a_granted_change_on_a_type_that_allows_it() {
     let invoice = invoice();
     let company = crate::company();
-    let changes = [Write, Create, Delete, Submit, Cancel, Amend];
+    // Each change, and what Company (not submittable) answers on the type: submit, cancel and
+    // amend stop before `RecordNeeded`.
+    let changes = [
+        (Write, Refusal::RecordNeeded),
+        (Create, Refusal::RecordNeeded),
+        (Delete, Refusal::RecordNeeded),
+        (Submit, Refusal::NotSubmittable),
+        (Cancel, Refusal::NotSubmittable),
+        (Amend, Refusal::NotSubmittable),
+    ];
     for (case, world) in GRANTED {
-        for operation in changes {
+        for (operation, on_a_plain_type) in changes.clone() {
             let (user, rules) = world(operation);
             let on_invoice = decide((&user, &invoice, &rules[..]), operation, Target::RecordType);
             assert_eq!(on_invoice, Err(Refusal::RecordNeeded), "{case}: {operation:?}");
-            // Company is not submittable: submit, cancel and amend stop before `RecordNeeded`.
             let on_company = decide((&user, &company, &rules[..]), operation, Target::RecordType);
-            let expected = if operation.needs_submittable() {
-                Err(Refusal::NotSubmittable)
-            } else {
-                Err(Refusal::RecordNeeded)
-            };
-            assert_eq!(on_company, expected, "{case}: {operation:?} on company");
+            assert_eq!(on_company, Err(on_a_plain_type), "{case}: {operation:?} on company");
         }
     }
 }
