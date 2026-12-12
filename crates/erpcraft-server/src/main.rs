@@ -111,6 +111,10 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
     if tokio::time::timeout(FEED_CLOSE_WAIT, state.change_feed_closed()).await.is_err() {
         tracing::warn!("change-feed connections were still open when the server stopped");
     }
+    // No time limit on these two: a sweep cut off while it removes content gives up the
+    // content's lock with the removal still running (erpcraft-files' README).
+    state.stop_cleanup_and_wait().await;
+    state.attachment_sweeps_settled().await;
     served
 }
 
