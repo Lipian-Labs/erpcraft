@@ -94,8 +94,7 @@ pub(crate) struct PasswordPlan {
 }
 
 /// What a password request carries besides its context.
-type PasswordParts =
-    (Result<Path<String>, PathRejection>, Result<Bytes, BytesRejection>, IpAddr);
+type PasswordParts = (Result<Path<String>, PathRejection>, Result<Bytes, BytesRejection>, IpAddr);
 
 /// `PUT` on a user's password.
 pub(crate) async fn put_password(
