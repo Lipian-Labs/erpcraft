@@ -51,5 +51,9 @@ required-features = ["postgres-tests"]
 name = "child_rows"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "series_names"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

@@ -44,8 +44,8 @@ impl RouteTarget {
 #[derive(Debug)]
 pub(crate) struct RouteTable {
     targets: HashMap<String, Arc<RouteTarget>>,
-    /// The history path of each readable record path named by name or by id
-    /// (`<item path>/history`), and the item path's target.
+    /// The history path of each readable path of one record, by name, by id or a single record
+    /// type's (`<item path>/history`), and the item path's target.
     histories: HashMap<String, Arc<RouteTarget>>,
 }
 
@@ -91,16 +91,15 @@ impl RouteTable {
     }
 }
 
-/// The history path of every record path that reads one record by name or by id. A single
-/// record type's record has none: its audit rows are keyed by the tenant, and the history
-/// read checks permission on a record id.
+/// The history path of every record path that reads one record: by name, by id, or a single
+/// record type's one record (whose audit rows are keyed by the tenant).
 fn histories_of(
     targets: &HashMap<String, Arc<RouteTarget>>,
 ) -> Result<HashMap<String, Arc<RouteTarget>>, StartError> {
     let mut histories = HashMap::new();
     for (path, target) in targets {
-        let by_key = matches!(target.item_key, Some(ItemKey::Name | ItemKey::Id));
-        if !by_key || target.status_of(Operation::Read).is_none() {
+        let one_record = target.item_key.is_some();
+        if !one_record || target.status_of(Operation::Read).is_none() {
             continue;
         }
         let history = format!("{path}/{HISTORY_SEGMENT}");
@@ -159,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn records_by_name_and_by_id_have_a_history_path_and_a_single_record_has_none() {
+    fn records_by_name_by_id_and_a_single_record_have_a_history_path_and_collections_none() {
         let table = table();
         let by_name = table.get("/api/v1/companies/{name}/history").unwrap();
         assert_eq!(
@@ -168,7 +167,12 @@ mod tests {
         );
         let by_id = table.get("/api/v1/companies/by-id/{id}/history").unwrap();
         assert_eq!(by_id.item_key, Some(ItemKey::Id));
-        assert!(table.get("/api/v1/tenant-settings/history").is_none());
+        let single = table.get("/api/v1/tenant-settings/history").unwrap();
+        assert_eq!(
+            (single.record_type.as_str(), single.item_key),
+            ("tenant_settings", Some(ItemKey::Single))
+        );
+        assert!(table.get("/api/v1/companies/history").is_none());
         assert!(table.history_paths().all(|path| path.ends_with("/history")));
         assert!(table.history_paths().all(|path| table.iter().all(|(other, _)| other != path)));
     }

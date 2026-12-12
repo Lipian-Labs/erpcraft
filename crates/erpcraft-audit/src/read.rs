@@ -109,6 +109,16 @@ pub async fn history(
         subject: Subject::Stored(RecordKey::Id(request.record_id)),
     };
     authorize(conn, schema, &ask).await?;
+    page_rows(conn, request, limit).await
+}
+
+/// The rows of the record `request` names, newest first, at most `limit` (a checked
+/// [`checked_limit`]); no permission check: the caller has made it.
+pub(crate) async fn page_rows(
+    conn: &mut PgConnection,
+    request: &HistoryRequest<'_>,
+    limit: i64,
+) -> Result<Vec<HistoryEntry>, AuditLogError> {
     let rows = sqlx::query(SELECT)
         .bind(request.principal.tenant_id.0)
         .bind(request.record_type)
@@ -121,7 +131,7 @@ pub async fn history(
 }
 
 /// `limit` as the query's `LIMIT`, if it is from 1 to [`MAX_LIMIT`].
-fn checked_limit(limit: u16) -> Result<i64, AuditLogError> {
+pub(crate) fn checked_limit(limit: u16) -> Result<i64, AuditLogError> {
     if (1..=MAX_LIMIT).contains(&limit) {
         Ok(i64::from(limit))
     } else {
