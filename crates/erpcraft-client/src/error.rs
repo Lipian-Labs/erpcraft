@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use erpcraft_api::{ApiError, ErrorCode};
+use erpcraft_api::{ApiError, ErrorCode, FeedCursor};
 
 use crate::key::IdempotencyKey;
 use crate::session::Revocation;
@@ -128,6 +128,11 @@ pub enum ClientError {
     FeedRefused {
         /// The server's error.
         error: ApiError,
+        /// When the refusal ended a subscription that had a position, that position: pass it to
+        /// [`crate::ChangeFeed::subscribe_after`] to watch again without missing anything (after
+        /// `UNAVAILABLE` or `INTERNAL`, which may pass). `None` for a refusal of the connection
+        /// or of a subscription the server never took.
+        cursor: Option<FeedCursor>,
     },
     /// The change feed stopped for good, for the reason in `source`; every subscription it held
     /// ends with this error.
@@ -141,6 +146,15 @@ pub enum ClientError {
     /// takes no new subscription.
     #[error("the change feed is not running")]
     FeedEnded,
+    /// A subscription whose subscribe message would be `length` bytes, more than the `limit` the
+    /// server reads (a record type path far longer than any real one); nothing was sent.
+    #[error("a subscribe message of {length} bytes is over the server's limit of {limit}")]
+    SubscriptionTooLarge {
+        /// The message's length in bytes.
+        length: usize,
+        /// The server's limit in bytes.
+        limit: usize,
+    },
     /// A feed holds at most `limit` subscriptions ([`erpcraft_api::MAX_SUBSCRIPTIONS`]); drop
     /// one before adding another.
     #[error("a change feed holds at most {limit} subscriptions")]
@@ -163,7 +177,16 @@ impl ClientError {
     /// The server's error code, when the server answered with one.
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
-            Self::Api { error, .. } | Self::FeedRefused { error } => Some(error.code),
+            Self::Api { error, .. } | Self::FeedRefused { error, .. } => Some(error.code),
+            _ => None,
+        }
+    }
+
+    /// Where a subscription the change feed's server ended can be watched again from, with
+    /// [`crate::ChangeFeed::subscribe_after`]; `None` for any other error.
+    pub fn resume_cursor(&self) -> Option<&FeedCursor> {
+        match self {
+            Self::FeedRefused { cursor, .. } => cursor.as_ref(),
             _ => None,
         }
     }

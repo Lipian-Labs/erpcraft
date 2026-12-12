@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 
 use futures_util::Stream;
 
-use super::command::{Command, Key};
+use super::command::Key;
 use super::feed::{FeedEvent, FeedShared};
 use super::limits::give_back_place;
 use super::slot::{Item, Slot};
@@ -19,7 +19,8 @@ use crate::error::ClientError;
 /// One subscription of a [`crate::ChangeFeed`]: a stream of [`FeedEvent`]s in the order the
 /// server sent them, none twice, also across reconnects. The first is [`FeedEvent::Live`] once
 /// the server took it. It ends (`None`) when the feed is dropped or its driver stops; an error
-/// is its last item: the server refused it ([`ClientError::FeedRefused`]), the credentials
+/// is its last item: the server refused or ended it ([`ClientError::FeedRefused`], whose
+/// [`ClientError::resume_cursor`] says where to watch again from), the credentials
 /// changed ([`ClientError::CredentialsChanged`]) or the feed stopped for good
 /// ([`ClientError::FeedClosed`]). Dropping it unsubscribes.
 pub struct Subscription {
@@ -73,7 +74,7 @@ impl Subscription {
         }
         let read = self.slot.read(context);
         // A driver that stopped has ended the slot too; nothing is left to resume.
-        if read.resume && !self.feed.send(Command::Resume(self.key)) {
+        if read.resume && !self.feed.commands.resume(self.key) {
             return Poll::Ready(None);
         }
         read.poll
@@ -90,8 +91,8 @@ impl Stream for Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        // A driver that stopped needs no unsubscribe.
-        let _ = self.feed.send(Command::Unsubscribe(self.key));
+        // Never waits and is never lost: bounded by the feed's subscriptions (`command.rs`).
+        self.feed.commands.drop_subscription(self.key);
         give_back_place(&self.feed.live);
     }
 }
@@ -149,7 +150,7 @@ mod tests {
     fn a_subscription_refused_before_going_live_gives_the_refusal() {
         let (mut subscription, outlet) = subscription();
         let error = ApiError::new(ErrorCode::NotFound, "No such record type.");
-        outlet.end(Some(ClientError::FeedRefused { error }));
+        outlet.end(Some(ClientError::FeedRefused { error, cursor: None }));
         let Poll::Ready(Err(refused)) = poll_once(subscription.live()) else { panic!("refused") };
         assert_eq!(refused.code(), Some(ErrorCode::NotFound));
     }

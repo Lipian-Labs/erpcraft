@@ -161,7 +161,8 @@ impl Machine {
             Plan::Changed => AuthStep::Stop(Fatal::CredentialsChanged),
             Plan::Fail => {
                 let error = self.refusal.take().unwrap_or_else(unauthenticated);
-                AuthStep::Stop(Fatal::Error(Arc::new(ClientError::FeedRefused { error })))
+                let refused = ClientError::FeedRefused { error, cursor: None };
+                AuthStep::Stop(Fatal::Error(Arc::new(refused)))
             }
         }
     }
@@ -171,13 +172,19 @@ impl Machine {
         self.refreshed = true;
     }
 
-    /// Adds subscription `key` watching `target`; sent now if ready, else once ready.
-    pub(crate) fn subscribe(&mut self, key: Key, target: Target, out: &mut impl Effects) {
+    /// Adds subscription `key` watching `target` from `after` (`None`: from now); sent now if
+    /// ready, else once ready.
+    pub(crate) fn subscribe(
+        &mut self,
+        key: Key,
+        (target, after): (Target, Option<FeedCursor>),
+        out: &mut impl Effects,
+    ) {
         if self.phase == Phase::Closed {
             out.end(key, None);
             return;
         }
-        let sub = Sub { target, cursor: None, wire: None, paused: false, announced: false };
+        let sub = Sub { target, cursor: after, wire: None, paused: false, announced: false };
         self.subs.insert(key, sub);
         if self.is_ready() {
             self.send_subscribe(key, out);
@@ -245,20 +252,44 @@ impl Machine {
                 self.deliver((subscription, cursor), FeedEvent::Reset, out);
             }
             ServerMessage::Error { subscription: Some(id), error } => {
-                if let Some(key) = self.wire.remove(&id) {
-                    self.subs.remove(&key);
-                    out.end(key, Some(ClientError::FeedRefused { error }));
-                }
+                return self.on_subscription_error(id, error, out);
             }
             ServerMessage::Error { subscription: None, error } => {
                 if error.code == ErrorCode::Unauthenticated {
                     self.refusal = Some(error);
                     return Directive::Authenticate;
                 }
-                return Directive::Reconnect(ClientError::FeedRefused { error });
+                return Directive::Reconnect(ClientError::FeedRefused { error, cursor: None });
             }
         }
         Directive::Continue
+    }
+
+    /// The server refused or ended wire subscription `wire`. `UNAUTHENTICATED` (the token lapsed
+    /// before the subscribe reached it) keeps the subscription, with its cursor, to send again
+    /// once the server takes the credentials; if the feed thought it was ready, it
+    /// authenticates again. Any other refusal ends the subscription, handing the caller its last
+    /// cursor so it can watch again from there.
+    fn on_subscription_error(
+        &mut self,
+        wire: u32,
+        error: ApiError,
+        out: &mut impl Effects,
+    ) -> Directive {
+        let Some(key) = self.wire.remove(&wire) else { return Directive::Continue };
+        if error.code != ErrorCode::Unauthenticated {
+            let cursor = self.subs.remove(&key).and_then(|sub| sub.cursor);
+            out.end(key, Some(ClientError::FeedRefused { error, cursor }));
+            return Directive::Continue;
+        }
+        if let Some(sub) = self.subs.get_mut(&key) {
+            sub.wire = None;
+        }
+        if !self.is_ready() {
+            return Directive::Continue;
+        }
+        self.refusal = Some(error);
+        Directive::Authenticate
     }
 
     /// The server took the credentials: send every subscription it does not have yet.

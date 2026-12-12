@@ -159,7 +159,7 @@ mod tests {
         let outlet = Outlet::new(Arc::clone(&slot));
         assert!(outlet.deliver(FeedEvent::Reset));
         let error = ApiError::new(ErrorCode::NotFound, "No such record type.");
-        outlet.end(Some(ClientError::FeedRefused { error }));
+        outlet.end(Some(ClientError::FeedRefused { error, cursor: None }));
         assert!(matches!(read(&slot).poll, Poll::Ready(Some(Ok(FeedEvent::Reset)))));
         let Poll::Ready(Some(Err(refused))) = read(&slot).poll else { panic!("the error") };
         assert_eq!(refused.code(), Some(ErrorCode::NotFound));
