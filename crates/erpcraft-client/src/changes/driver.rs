@@ -9,6 +9,11 @@
 //!
 //! The caller runs it, on whatever executor it has: the crate starts no runtime. Natively it
 //! needs tokio's (for the socket and the timer), in a browser any `spawn_local`.
+//!
+//! Writing to the socket gives way to the feed being dropped and is bounded by the client's
+//! timeout: a socket whose write stalled or was abandoned is never used again (the connection
+//! is dropped and a new one made). When the feed stops for good, subscriptions it had not taken
+//! yet end with the same error as the others.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,18 +21,17 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use erpcraft_api::ClientMessage;
-use futures_channel::mpsc::UnboundedReceiver;
 use futures_channel::oneshot;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::FutureExt;
 
 use super::auth::{FeedAuth, Origin};
-use super::command::{Command, Key};
-use super::feed::FeedEvent;
+use super::command::{Batch, Key};
+use super::feed::{FeedEvent, FeedShared};
 use super::frame::{FrameError, connection, read_frame, write_frame};
 use super::limits::{ConnectSettings, frame_limit};
 use super::machine::{AuthStep, Directive, Effects, Fatal, Machine};
 use super::reconnect::reconnect_delay;
-use super::session_end::{SessionEnd, is_permanent, until_closed};
+use super::session_end::{SessionEnd, is_permanent, until_closed, within};
 use super::slot::Outlet;
 use super::socket::{Socket, connect};
 use crate::client::Client;
@@ -61,7 +65,7 @@ impl Effects for Outbox {
 /// What woke the session.
 enum Input {
     Closed,
-    Command(Command),
+    Commands(Batch),
     Frame(String),
     Failed(ClientError),
     Ended,
@@ -74,26 +78,26 @@ pub struct FeedDriver {
     settings: ConnectSettings,
     machine: Machine,
     outbox: Outbox,
-    commands: UnboundedReceiver<Command>,
+    shared: Arc<FeedShared>,
     closed: oneshot::Receiver<()>,
 }
 
 impl FeedDriver {
-    /// The driver of a feed at `url` for `origin`'s credentials, taking commands and the close
-    /// signal from `channels`.
+    /// The driver of a feed at `url` for `origin`'s credentials, taking the handles' requests
+    /// and the close signal from `handles`.
     pub(crate) fn new(
         client: Client,
         (url, origin): (String, Origin),
-        channels: (UnboundedReceiver<Command>, oneshot::Receiver<()>),
+        handles: (Arc<FeedShared>, oneshot::Receiver<()>),
     ) -> Self {
         let transport = client.transport();
         let settings = ConnectSettings {
             frame_limit: frame_limit(transport.max_body),
             timeout: transport.timeout,
         };
-        let (commands, closed) = channels;
+        let (shared, closed) = handles;
         let machine = Machine::new(origin);
-        Self { client, url, settings, machine, outbox: Outbox::default(), commands, closed }
+        Self { client, url, settings, machine, outbox: Outbox::default(), shared, closed }
     }
 
     /// Runs the feed until its [`crate::ChangeFeed`] is dropped (`Ok`) or it stops for good.
@@ -148,14 +152,14 @@ impl FeedDriver {
         }
         let mut was_ready = false;
         loop {
-            if let Err(cause) = self.flush(socket).await {
-                return SessionEnd::Dropped { cause, was_ready };
+            if let Some(end) = self.flush(socket, was_ready).await {
+                return end;
             }
             let input = std::future::poll_fn(|context| self.poll_input(socket, context)).await;
             let directive = match input {
                 Input::Closed => return SessionEnd::Closed,
-                Input::Command(command) => {
-                    self.on_command(command);
+                Input::Commands(batch) => {
+                    self.on_commands(batch);
                     continue;
                 }
                 Input::Frame(text) => match self.on_frame(&text) {
@@ -219,27 +223,38 @@ impl FeedDriver {
         Ok(self.machine.on_message(message, &mut self.outbox))
     }
 
-    /// One command from the caller's handles.
-    fn on_command(&mut self, command: Command) {
-        match command {
-            Command::Subscribe { key, target, outlet } => {
-                self.outbox.outlets.insert(key, outlet);
-                self.machine.subscribe(key, target, &mut self.outbox);
-            }
-            Command::Unsubscribe(key) => {
-                self.machine.unsubscribe(key, &mut self.outbox);
-                self.outbox.outlets.remove(&key);
-            }
-            Command::Resume(key) => self.machine.resume(key, &mut self.outbox),
+    /// What the caller's handles asked: new subscriptions, then drops, then resumes.
+    fn on_commands(&mut self, batch: Batch) {
+        for request in batch.subscribes {
+            self.outbox.outlets.insert(request.key, request.outlet);
+            self.machine.subscribe(request.key, (request.target, request.after), &mut self.outbox);
+        }
+        for key in batch.dropped {
+            self.machine.unsubscribe(key, &mut self.outbox);
+            self.outbox.outlets.remove(&key);
+        }
+        for key in batch.resumes {
+            self.machine.resume(key, &mut self.outbox);
         }
     }
 
-    /// Writes the queued frames.
-    async fn flush(&mut self, socket: &mut Socket) -> Result<(), ClientError> {
-        for message in std::mem::take(&mut self.outbox.frames) {
-            socket.send(write_frame(&message)?).await?;
+    /// Writes the queued frames, giving way to the feed being dropped and within the client's
+    /// timeout; `Some` when the session ends instead (the socket is then not used again).
+    async fn flush(&mut self, socket: &mut Socket, was_ready: bool) -> Option<SessionEnd> {
+        let frames = std::mem::take(&mut self.outbox.frames);
+        if frames.is_empty() {
+            return None;
         }
-        Ok(())
+        let writing = within(self.settings.timeout, write_all(socket, frames));
+        match until_closed(&mut self.closed, writing).await {
+            None => Some(SessionEnd::Closed),
+            Some(None) => {
+                let cause = connection(FrameError::WriteTimeout);
+                Some(SessionEnd::Dropped { cause, was_ready })
+            }
+            Some(Some(Err(cause))) => Some(SessionEnd::Dropped { cause, was_ready }),
+            Some(Some(Ok(()))) => None,
+        }
     }
 
     /// The next thing to handle: the feed closed, a command, or the socket.
@@ -247,11 +262,8 @@ impl FeedDriver {
         if self.closed.poll_unpin(context).is_ready() {
             return Poll::Ready(Input::Closed);
         }
-        match self.commands.poll_next_unpin(context) {
-            Poll::Ready(Some(command)) => return Poll::Ready(Input::Command(command)),
-            // Every handle is gone, the feed with them.
-            Poll::Ready(None) => return Poll::Ready(Input::Closed),
-            Poll::Pending => {}
+        if let Poll::Ready(batch) = self.shared.commands.poll_take(context) {
+            return Poll::Ready(Input::Commands(batch));
         }
         socket.poll_next(context).map(|frame| match frame {
             Some(Ok(text)) => Input::Frame(text),
@@ -260,11 +272,34 @@ impl FeedDriver {
         })
     }
 
-    /// Stops the feed: every subscription ends with `fatal`'s error, which is returned.
+    /// Stops the feed: every subscription ends with `fatal`'s error, which is returned, those
+    /// the driver had not taken yet included; no new one is taken.
     fn stop(&mut self, fatal: &Fatal) -> ClientError {
         self.machine.fail(fatal, &mut self.outbox);
+        for outlet in self.shared.commands.close() {
+            outlet.end(Some(fatal.error()));
+        }
         fatal.error()
     }
+}
+
+impl Drop for FeedDriver {
+    /// However the driver ends (the feed dropped, a fatal error, or the future dropped by its
+    /// executor), the feed takes no new subscription and the waiting ones end.
+    fn drop(&mut self) {
+        drop(self.shared.commands.close());
+    }
+}
+
+/// Writes `frames` in order.
+///
+/// # Errors
+/// [`ClientError::FeedConnection`] when the socket failed.
+async fn write_all(socket: &mut Socket, frames: Vec<ClientMessage>) -> Result<(), ClientError> {
+    for message in frames {
+        socket.send(write_frame(&message)?).await?;
+    }
+    Ok(())
 }
 
 impl fmt::Debug for FeedDriver {
@@ -279,6 +314,8 @@ impl fmt::Debug for FeedDriver {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -288,6 +325,23 @@ mod tests {
         let client = Client::new("https://erp.example").unwrap().with_api_key("acme", "k");
         let (_feed, driver) = client.changes().unwrap();
         assert_send(&driver.run());
+    }
+
+    #[test]
+    fn a_fatal_error_reaches_subscriptions_the_driver_had_not_taken() {
+        let client = Client::new("https://erp.example").unwrap().with_api_key("acme", "k");
+        let (feed, mut driver) = client.changes().unwrap();
+        let mut waiting = feed.subscribe_record_type("companies").unwrap();
+        let error = driver.stop(&Fatal::Error(Arc::new(ClientError::NotSignedIn)));
+        assert!(matches!(error, ClientError::FeedClosed { .. }));
+        let live = std::pin::pin!(waiting.live())
+            .poll(&mut Context::from_waker(std::task::Waker::noop()));
+        let Poll::Ready(Err(ClientError::FeedClosed { source })) = live else {
+            panic!("{live:?}");
+        };
+        assert!(matches!(*source, ClientError::NotSignedIn));
+        let refused = feed.subscribe_record_type("companies");
+        assert!(matches!(refused, Err(ClientError::FeedEnded)));
     }
 
     #[test]

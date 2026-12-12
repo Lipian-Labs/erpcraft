@@ -111,7 +111,7 @@ fn reconnect(machine: &mut Machine, out: &mut Record) -> Vec<ClientMessage> {
 fn the_handshake_sends_auth_first_and_subscriptions_once_ready() {
     let mut out = Record::default();
     let mut machine = Machine::new(origin());
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     assert!(out.sent.is_empty(), "nothing is sent before a connection is ready");
     machine.connected();
     assert!(matches!(machine.authenticate(session_auth(1, "t1"), &mut out), AuthStep::Sent));
@@ -125,8 +125,8 @@ fn the_handshake_sends_auth_first_and_subscriptions_once_ready() {
 fn a_subscription_added_when_ready_is_sent_at_once() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
-    machine.subscribe(11, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.subscribe(11, (companies(), None), &mut out);
     assert_eq!(out.sent, [subscribe_message(1, None), subscribe_message(2, None)]);
 }
 
@@ -134,7 +134,7 @@ fn a_subscription_added_when_ready_is_sent_at_once() {
 fn an_event_is_delivered_once_and_moves_the_cursor() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     machine.on_message(subscribed(1, "5.0"), &mut out);
     let directive = machine.on_message(event(1, "5.1", 3), &mut out);
     assert!(matches!(directive, Directive::Continue));
@@ -149,7 +149,7 @@ fn an_event_is_delivered_once_and_moves_the_cursor() {
 fn live_is_delivered_at_the_first_subscribed_only() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     assert!(out.delivered.is_empty(), "not live before the server takes it");
     machine.on_message(subscribed(1, "5.0"), &mut out);
     assert_eq!(out.delivered, [(10, FeedEvent::Live)]);
@@ -164,7 +164,7 @@ fn live_is_delivered_at_the_first_subscribed_only() {
 fn live_is_not_announced_again_after_a_pause() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     machine.on_message(subscribed(1, "5.0"), &mut out);
     out.full.insert(10);
     machine.on_message(event(1, "5.1", 3), &mut out);
@@ -179,7 +179,7 @@ fn live_is_not_announced_again_after_a_pause() {
 fn a_full_buffer_at_the_first_subscribed_pauses_and_announces_on_resume() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     out.full.insert(10);
     machine.on_message(subscribed(1, "5.0"), &mut out);
     assert_eq!(out.sent, [subscribe_message(1, None), ClientMessage::Unsubscribe { id: 1 }]);
@@ -196,7 +196,7 @@ fn a_full_buffer_at_the_first_subscribed_pauses_and_announces_on_resume() {
 fn a_reset_is_delivered_and_moves_the_cursor() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     let reset = ServerMessage::Reset { subscription: 1, cursor: FeedCursor("9.0".to_owned()) };
     machine.on_message(reset, &mut out);
     assert_eq!(out.delivered, [(10, FeedEvent::Reset)]);
@@ -208,9 +208,9 @@ fn a_reset_is_delivered_and_moves_the_cursor() {
 fn a_reconnect_resubscribes_each_subscription_after_its_own_cursor() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
-    machine.subscribe(11, companies(), &mut out);
-    machine.subscribe(12, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.subscribe(11, (companies(), None), &mut out);
+    machine.subscribe(12, (companies(), None), &mut out);
     machine.on_message(subscribed(1, "1.0"), &mut out);
     machine.on_message(subscribed(2, "1.0"), &mut out);
     machine.on_message(event(1, "1.4", 3), &mut out);
@@ -229,7 +229,7 @@ fn a_reconnect_resubscribes_each_subscription_after_its_own_cursor() {
 fn an_event_under_an_old_connection_id_is_dropped() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     reconnect(&mut machine, &mut out);
     machine.on_message(event(1, "2.0", 3), &mut out);
     assert!(out.delivered.is_empty());
@@ -241,7 +241,7 @@ fn an_event_under_an_old_connection_id_is_dropped() {
 fn unauthenticated_refreshes_once_then_sends_the_new_token() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     out.sent.clear();
     let directive = machine.on_message(refusal(None, ErrorCode::Unauthenticated), &mut out);
     assert!(matches!(directive, Directive::Authenticate));
@@ -270,7 +270,7 @@ fn a_token_refreshed_elsewhere_is_sent_without_refreshing() {
 fn a_refreshed_token_refused_again_stops_the_feed_with_the_refusal() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     machine.on_message(refusal(None, ErrorCode::Unauthenticated), &mut out);
     machine.refreshed();
     assert!(matches!(machine.authenticate(session_auth(2, "t2"), &mut out), AuthStep::Sent));
@@ -290,8 +290,8 @@ fn a_refreshed_token_refused_again_stops_the_feed_with_the_refusal() {
 fn credentials_of_another_session_close_the_feed() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
-    machine.subscribe(11, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.subscribe(11, (companies(), None), &mut out);
     machine.on_message(refusal(None, ErrorCode::Unauthenticated), &mut out);
     let bearer = Bearer { tenant: "acme".to_owned(), token: "other".to_owned() };
     let stamp = Stamp { generation: 9, lineage: 8 };
@@ -312,8 +312,8 @@ fn credentials_of_another_session_close_the_feed() {
 fn a_subscription_refused_ends_alone() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
-    machine.subscribe(11, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.subscribe(11, (companies(), None), &mut out);
     machine.on_message(refusal(Some(1), ErrorCode::NotFound), &mut out);
     let [(10, Some(refused))] = out.ended.as_slice() else { panic!("{:?}", out.ended) };
     assert_eq!(refused.code(), Some(ErrorCode::NotFound));
@@ -337,7 +337,7 @@ fn another_connection_error_asks_for_a_reconnect() {
 fn a_full_buffer_pauses_and_resumes_after_the_last_delivered_cursor() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     machine.on_message(event(1, "6.1", 3), &mut out);
     out.full.insert(10);
     machine.on_message(event(1, "6.2", 4), &mut out);
@@ -357,7 +357,7 @@ fn a_full_buffer_pauses_and_resumes_after_the_last_delivered_cursor() {
 fn a_paused_subscription_waits_for_its_reader_across_a_reconnect() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     out.full.insert(10);
     machine.on_message(event(1, "6.1", 3), &mut out);
     assert_eq!(reconnect(&mut machine, &mut out), [auth_message("t1")]);
@@ -369,7 +369,7 @@ fn a_paused_subscription_waits_for_its_reader_across_a_reconnect() {
 fn a_dropped_subscription_is_unsubscribed_and_hears_nothing_more() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);
-    machine.subscribe(10, companies(), &mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
     machine.unsubscribe(10, &mut out);
     assert_eq!(out.sent, [subscribe_message(1, None), ClientMessage::Unsubscribe { id: 1 }]);
     machine.on_message(event(1, "7.0", 3), &mut out);
@@ -387,4 +387,82 @@ fn debug_never_shows_a_token() {
     connecting.authenticate(session_auth(1, "secret-token"), &mut out);
     let shown = format!("{machine:?} {connecting:?} {out:?}");
     assert!(shown.contains("acme") && !shown.contains("secret"), "{shown}");
+}
+
+#[test]
+fn a_subscription_refused_for_a_lapsed_token_waits_for_the_new_one() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.on_message(subscribed(1, "8.0"), &mut out);
+    machine.on_message(event(1, "8.1", 3), &mut out);
+    // The token lapses: the connection's error comes first, then (as the server answers in
+    // order) a subscription-scoped refusal; the subscription is kept with its cursor.
+    machine.on_message(refusal(None, ErrorCode::Unauthenticated), &mut out);
+    assert!(matches!(machine.authenticate(session_auth(2, "t2"), &mut out), AuthStep::Sent));
+    let directive = machine.on_message(refusal(Some(1), ErrorCode::Unauthenticated), &mut out);
+    assert!(matches!(directive, Directive::Continue));
+    assert!(out.ended.is_empty(), "a lapsed token ends no subscription");
+    out.sent.clear();
+    machine.on_message(ServerMessage::Ready, &mut out);
+    assert_eq!(out.sent, [subscribe_message(2, Some("8.1"))]);
+}
+
+#[test]
+fn a_subscription_refused_for_a_lapsed_token_when_ready_authenticates_again() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    let directive = machine.on_message(refusal(Some(1), ErrorCode::Unauthenticated), &mut out);
+    assert!(matches!(directive, Directive::Authenticate));
+    assert!(matches!(machine.authenticate(session_auth(1, "t1"), &mut out), AuthStep::Refresh));
+    machine.refreshed();
+    out.sent.clear();
+    assert!(matches!(machine.authenticate(session_auth(2, "t2"), &mut out), AuthStep::Sent));
+    machine.on_message(ServerMessage::Ready, &mut out);
+    assert_eq!(out.sent, [auth_message("t2"), subscribe_message(2, None)]);
+    assert!(out.ended.is_empty());
+}
+
+#[test]
+fn a_subscription_the_server_ends_hands_back_its_last_cursor() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    machine.subscribe(11, (companies(), None), &mut out);
+    machine.on_message(subscribed(1, "9.0"), &mut out);
+    machine.on_message(event(1, "9.4", 3), &mut out);
+    machine.on_message(refusal(Some(1), ErrorCode::Unavailable), &mut out);
+    machine.on_message(refusal(Some(2), ErrorCode::Internal), &mut out);
+    let ended: Vec<(Key, Option<ErrorCode>, Option<FeedCursor>)> = out
+        .ended
+        .iter()
+        .map(|(key, error)| {
+            let error = error.as_ref();
+            let cursor = error.and_then(|error| error.resume_cursor().cloned());
+            (*key, error.and_then(ClientError::code), cursor)
+        })
+        .collect();
+    let expected = [
+        (10, Some(ErrorCode::Unavailable), Some(FeedCursor("9.4".to_owned()))),
+        (11, Some(ErrorCode::Internal), None),
+    ];
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn a_subscription_from_a_cursor_resumes_after_it_and_is_announced_live() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    let after = Some(FeedCursor("9.4".to_owned()));
+    machine.subscribe(10, (companies(), after), &mut out);
+    assert_eq!(out.sent, [subscribe_message(1, Some("9.4"))]);
+    machine.on_message(subscribed(1, "9.4"), &mut out);
+    machine.on_message(event(1, "9.5", 3), &mut out);
+    assert_eq!(out.delivered, [(10, FeedEvent::Live), (10, FeedEvent::Changed(change(3)))]);
+    // Refused before the server took it, it hands back the cursor it was asked from.
+    machine.subscribe(11, (companies(), Some(FeedCursor("9.0".to_owned()))), &mut out);
+    machine.on_message(refusal(Some(2), ErrorCode::Unavailable), &mut out);
+    let [(11, Some(refused))] = out.ended.as_slice() else { panic!("{:?}", out.ended) };
+    assert_eq!(refused.resume_cursor(), Some(&FeedCursor("9.0".to_owned())));
 }

@@ -8,13 +8,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use erpcraft_api::{Change, Target};
-use futures_channel::mpsc::{UnboundedSender, unbounded};
+use erpcraft_api::{Change, FeedCursor, Target};
 use futures_channel::oneshot;
 
 use super::auth::Origin;
-use super::command::{Command, Key};
+use super::command::{Commands, Key, Request};
 use super::driver::FeedDriver;
+use super::frame::check_subscribe_fits;
 use super::limits::{give_back_place, take_place};
 use super::slot::{Outlet, Slot};
 use super::subscription::Subscription;
@@ -44,8 +44,8 @@ pub enum FeedEvent {
 /// What the handle and its subscriptions share.
 #[derive(Debug)]
 pub(crate) struct FeedShared {
-    /// Requests to the driver.
-    commands: UnboundedSender<Command>,
+    /// Requests to the driver, bounded by the subscriptions alive.
+    pub(crate) commands: Commands,
     /// Subscriptions alive, at most [`erpcraft_api::MAX_SUBSCRIPTIONS`].
     pub(crate) live: AtomicUsize,
     /// The next subscription number.
@@ -53,16 +53,19 @@ pub(crate) struct FeedShared {
 }
 
 impl FeedShared {
-    /// Sends `command` to the driver; `false` once the driver has stopped.
-    pub(crate) fn send(&self, command: Command) -> bool {
-        self.commands.unbounded_send(command).is_ok()
+    /// No subscription yet.
+    fn new() -> Self {
+        let commands = Commands::default();
+        Self { commands, live: AtomicUsize::new(0), next_key: AtomicU64::new(0) }
     }
 
     /// Shared state whose driver is already gone, for the tests of a lone subscription.
     #[cfg(test)]
     pub(crate) fn detached() -> Arc<Self> {
-        let (commands, _) = unbounded();
-        Arc::new(Self { commands, live: AtomicUsize::new(1), next_key: AtomicU64::new(0) })
+        let shared = Self::new();
+        shared.live.store(1, Ordering::Relaxed);
+        drop(shared.commands.close());
+        Arc::new(shared)
     }
 }
 
@@ -90,13 +93,10 @@ impl Client {
         let url = feed_url(self.base_url())?;
         let origin = self.session_state().with(|store| Origin::current(store));
         let origin = origin.ok_or(ClientError::NotSignedIn)?;
-        let (commands, receiver) = unbounded();
         let (closer, closed) = oneshot::channel();
-        let live = AtomicUsize::new(0);
-        let shared = FeedShared { commands, live, next_key: AtomicU64::new(0) };
-        let feed = ChangeFeed { shared: Arc::new(shared), _closer: closer };
-        let driver = FeedDriver::new(self.clone(), (url, origin), (receiver, closed));
-        Ok((feed, driver))
+        let shared = Arc::new(FeedShared::new());
+        let driver = FeedDriver::new(self.clone(), (url, origin), (Arc::clone(&shared), closed));
+        Ok((ChangeFeed { shared, _closer: closer }, driver))
     }
 }
 
@@ -109,18 +109,46 @@ impl ChangeFeed {
     ///
     /// # Errors
     /// [`ClientError::InvalidPath`] for a record type path the server cannot route;
-    /// [`ClientError::TooManySubscriptions`] when the feed already holds
+    /// [`ClientError::SubscriptionTooLarge`] for a target whose subscribe message is larger than
+    /// the server takes; [`ClientError::TooManySubscriptions`] when the feed already holds
     /// [`erpcraft_api::MAX_SUBSCRIPTIONS`]; [`ClientError::FeedEnded`] once the driver has
     /// stopped.
     pub fn subscribe(&self, target: Target) -> Result<Subscription, ClientError> {
+        self.start(target, None)
+    }
+
+    /// Watches `target` again from `after`, the cursor a subscription that ended with
+    /// [`ClientError::FeedRefused`] gave back ([`ClientError::resume_cursor`]): the server sends
+    /// what followed `after` (or a [`FeedEvent::Reset`] if it no longer can), after
+    /// [`FeedEvent::Live`], so nothing is missed in between.
+    ///
+    /// # Errors
+    /// As [`ChangeFeed::subscribe`].
+    pub fn subscribe_after(
+        &self,
+        target: Target,
+        after: FeedCursor,
+    ) -> Result<Subscription, ClientError> {
+        self.start(target, Some(after))
+    }
+
+    /// Checks `target` locally, takes a place and hands the subscription to the driver.
+    fn start(
+        &self,
+        target: Target,
+        after: Option<FeedCursor>,
+    ) -> Result<Subscription, ClientError> {
         let (Target::RecordType { path } | Target::Record { path, .. }) = &target;
         collection_path(path)?;
+        check_subscribe_fits(&target, after.as_ref())?;
         take_place(&self.shared.live)?;
         let key: Key = self.shared.next_key.fetch_add(1, Ordering::Relaxed);
         let slot = Arc::new(Slot::default());
         let outlet = Outlet::new(Arc::clone(&slot));
-        if !self.shared.send(Command::Subscribe { key, target, outlet }) {
+        let request = Request { key, target, after, outlet };
+        if let Err(refused) = self.shared.commands.subscribe(request) {
             give_back_place(&self.shared.live);
+            drop(refused);
             return Err(ClientError::FeedEnded);
         }
         Ok(Subscription::new(key, slot, Arc::clone(&self.shared)))
@@ -214,6 +242,28 @@ mod tests {
         drop(driver);
         let refused = feed.subscribe_record_type("companies");
         assert!(matches!(refused, Err(ClientError::FeedEnded)));
+        assert!(format!("{feed:?}").contains("subscriptions: 0"));
+    }
+
+    #[test]
+    fn a_target_too_large_for_the_server_is_refused_before_it_takes_a_place() {
+        let (feed, _driver) = signed_in().changes().unwrap();
+        let long_path = "a".repeat(20_000);
+        let refused = feed.subscribe_record_type(&long_path);
+        let Err(ClientError::SubscriptionTooLarge { length, limit }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(length > 20_000 && limit == 16_384, "{length} {limit}");
+        assert!(format!("{feed:?}").contains("subscriptions: 0"));
+    }
+
+    #[test]
+    fn subscribing_and_dropping_without_a_running_driver_keeps_nothing() {
+        let (feed, _driver) = signed_in().changes().unwrap();
+        for _ in 0..1_000 {
+            drop(feed.subscribe_record_type("companies").unwrap());
+        }
+        assert_eq!(feed.shared.commands.waiting(), 0);
         assert!(format!("{feed:?}").contains("subscriptions: 0"));
     }
 

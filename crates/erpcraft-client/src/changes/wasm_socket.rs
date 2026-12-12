@@ -5,12 +5,21 @@
 //! it first detaches them from the `WebSocket` (so the browser never calls a freed closure),
 //! then closes it, then frees them.
 //!
+//! The frames waiting for the driver are bounded ([`BROWSER_QUEUE_BYTES`], their text plus an
+//! overhead per frame): when a page does not run the driver while the server keeps sending,
+//! the frame that would pass the budget is not kept; the driver reads what came before it,
+//! then a connection failure, drops the connection and resumes every subscription from its
+//! cursor, so nothing is lost. Frames arriving after that are not kept either (the new
+//! connection sends them again).
+//!
 //! What the browser does not let a page do: set headers (the credentials go in the first
 //! message, as everywhere), see why a connection failed or the status an upgrade was refused
 //! with (every failure looks alike and is retried), or refuse a large frame before it is
 //! buffered (it is refused once received). TLS and redirects are the browser's.
 
 use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -21,7 +30,7 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use super::frame::{FrameError, connection};
-use super::limits::ConnectSettings;
+use super::limits::{BROWSER_QUEUE_BYTES, ConnectSettings, charge_queue, refund_queue};
 use crate::error::ClientError;
 use crate::transport::sleep;
 
@@ -33,6 +42,17 @@ enum Signal {
     Binary,
     Failed,
     Closed,
+    /// The frames waiting passed the budget.
+    Overflow,
+}
+
+/// What the frames waiting for the driver hold, shared by the message callback and the socket.
+#[derive(Debug, Default)]
+struct Queue {
+    /// Their cost in bytes ([`charge_queue`]).
+    bytes: AtomicUsize,
+    /// Set once a frame did not fit: no more are kept on this connection.
+    overflowed: AtomicBool,
 }
 
 /// The callbacks attached to one `WebSocket`, kept alive (and never read) while it is.
@@ -47,6 +67,7 @@ struct Handlers {
 pub(crate) struct Socket {
     socket: WebSocket,
     signals: UnboundedReceiver<Signal>,
+    queue: Arc<Queue>,
     _handlers: Handlers,
 }
 
@@ -66,8 +87,9 @@ pub(crate) async fn connect(url: &str, settings: ConnectSettings) -> Result<Sock
     let socket = WebSocket::new(url).map_err(|_| refused("the browser refused the URL"))?;
     socket.set_binary_type(BinaryType::Arraybuffer);
     let (sender, signals) = unbounded();
-    let handlers = attach(&socket, &sender);
-    let mut opened = Socket { socket, signals, _handlers: handlers };
+    let queue = Arc::new(Queue::default());
+    let handlers = attach(&socket, &sender, &queue);
+    let mut opened = Socket { socket, signals, queue, _handlers: handlers };
     let outcome = {
         let first = pin!(opened.signals.next());
         let timer = pin!(sleep(settings.timeout));
@@ -80,14 +102,18 @@ pub(crate) async fn connect(url: &str, settings: ConnectSettings) -> Result<Sock
     outcome.map(|()| opened).map_err(refused)
 }
 
-/// Makes the callbacks, each sending into `sender`, and attaches them to `socket`.
-fn attach(socket: &WebSocket, sender: &UnboundedSender<Signal>) -> Handlers {
+/// Makes the callbacks, each sending into `sender` (frames within `queue`'s budget), and
+/// attaches them to `socket`.
+fn attach(socket: &WebSocket, sender: &UnboundedSender<Signal>, queue: &Arc<Queue>) -> Handlers {
     let open = sender.clone();
     let on_open = Closure::<dyn FnMut(Event)>::new(move |_: Event| signal(&open, Signal::Open));
     let message = sender.clone();
+    let budget = Arc::clone(queue);
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
         let received = event.data().as_string().map_or(Signal::Binary, Signal::Text);
-        signal(&message, received);
+        if let Some(kept) = within_budget(&budget, received) {
+            signal(&message, kept);
+        }
     });
     let error = sender.clone();
     let on_error = Closure::<dyn FnMut(Event)>::new(move |_: Event| signal(&error, Signal::Failed));
@@ -103,6 +129,26 @@ fn attach(socket: &WebSocket, sender: &UnboundedSender<Signal>) -> Handlers {
         _on_message: on_message,
         _on_error: on_error,
         _on_close: on_close,
+    }
+}
+
+/// `received` if it fits the budget; else `Overflow` the first time and nothing after.
+fn within_budget(queue: &Queue, received: Signal) -> Option<Signal> {
+    if queue.overflowed.load(Ordering::Acquire) {
+        return None;
+    }
+    if charge_queue(&queue.bytes, text_length(&received)) {
+        return Some(received);
+    }
+    queue.overflowed.store(true, Ordering::Release);
+    Some(Signal::Overflow)
+}
+
+/// The text a frame holds, in bytes (none for a binary frame, which counts its overhead).
+fn text_length(received: &Signal) -> usize {
+    match received {
+        Signal::Text(text) => text.len(),
+        _ => 0,
     }
 }
 
@@ -134,11 +180,17 @@ impl Socket {
                 Poll::Ready(None | Some(Signal::Closed)) => return Poll::Ready(None),
                 Poll::Ready(Some(signal)) => signal,
             };
+            // Only frames were counted into the budget; the other signals come once each.
+            if matches!(signal, Signal::Text(_) | Signal::Binary) {
+                refund_queue(&self.queue.bytes, text_length(&signal));
+            }
             let failed = || connection(FrameError::Browser("the WebSocket failed"));
+            let overflow = || connection(FrameError::Overflow { limit: BROWSER_QUEUE_BYTES });
             match signal {
                 Signal::Text(text) => return Poll::Ready(Some(Ok(text))),
                 Signal::Binary => return Poll::Ready(Some(Err(connection(FrameError::Binary)))),
                 Signal::Failed => return Poll::Ready(Some(Err(failed()))),
+                Signal::Overflow => return Poll::Ready(Some(Err(overflow()))),
                 Signal::Open | Signal::Closed => {}
             }
         }

@@ -55,7 +55,7 @@ mod wire;
 
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
-pub use erpcraft_api::{Change, Operation, Record, Target};
+pub use erpcraft_api::{Change, FeedCursor, Operation, Record, Target};
 pub use error::ClientError;
 pub use key::IdempotencyKey;
 pub use path::RecordRef;

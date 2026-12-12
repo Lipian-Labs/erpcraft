@@ -4,8 +4,9 @@
 //! drops the connection and the feed reconnects; it reaches a subscription only when the feed
 //! cannot reconnect.
 
-use erpcraft_api::{ClientMessage, ServerMessage};
+use erpcraft_api::{ClientMessage, FeedCursor, ServerMessage, Target};
 
+use super::limits::SERVER_FRAME_LIMIT;
 use crate::error::ClientError;
 
 /// Why the feed's socket or a frame failed.
@@ -28,6 +29,16 @@ pub(crate) enum FrameError {
     /// The server closed the connection.
     #[error("the server closed the change feed's connection")]
     Closed,
+    /// Writing to the socket took longer than the client's timeout.
+    #[error("writing to the change feed's connection timed out")]
+    WriteTimeout,
+    /// The browser received more than the feed keeps waiting for the driver.
+    #[cfg(target_arch = "wasm32")]
+    #[error("the browser received more than {limit} bytes the driver had not read yet")]
+    Overflow {
+        /// The budget in bytes.
+        limit: usize,
+    },
     /// The browser reported a failure; it gives no reason a page may read.
     #[cfg(target_arch = "wasm32")]
     #[error("{0}")]
@@ -70,6 +81,25 @@ fn is_unknown_type(text: &str) -> bool {
         Some(serde_json::Value::String(kind)) => !KNOWN_TYPES.contains(&kind.as_str()),
         _ => false,
     }
+}
+
+/// Refuses a subscription whose `Subscribe` frame (with the largest id it could have) would be
+/// larger than the server reads, before anything is sent: the server would close the
+/// connection, and every reconnect would send it again.
+///
+/// # Errors
+/// [`ClientError::SubscriptionTooLarge`] above [`SERVER_FRAME_LIMIT`].
+pub(crate) fn check_subscribe_fits(
+    target: &Target,
+    after: Option<&FeedCursor>,
+) -> Result<(), ClientError> {
+    let largest =
+        ClientMessage::Subscribe { id: u32::MAX, target: target.clone(), after: after.cloned() };
+    let length = write_frame(&largest)?.len();
+    if length > SERVER_FRAME_LIMIT {
+        return Err(ClientError::SubscriptionTooLarge { length, limit: SERVER_FRAME_LIMIT });
+    }
+    Ok(())
 }
 
 /// `message` as a text frame.
@@ -159,6 +189,21 @@ mod tests {
         };
         let types: Vec<String> = messages.iter().map(type_of).collect();
         assert_eq!(types, KNOWN_TYPES);
+    }
+
+    #[test]
+    fn a_subscription_fits_up_to_the_server_frame_limit_and_not_a_byte_more() {
+        // `{"type":"subscribe","id":4294967295,"target":{"kind":"record_type","path":"` is 75
+        // bytes and `"},"after":null}` 16, so a path of 16,293 bytes makes exactly 16,384.
+        let target = |length: usize| Target::RecordType { path: "a".repeat(length) };
+        assert!(check_subscribe_fits(&target(16_293), None).is_ok());
+        let refused = check_subscribe_fits(&target(16_294), None);
+        let Err(ClientError::SubscriptionTooLarge { length, limit }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((length, limit), (16_385, 16_384));
+        let cursor = FeedCursor("1".repeat(100));
+        assert!(check_subscribe_fits(&target(16_200), Some(&cursor)).is_err());
     }
 
     #[test]
