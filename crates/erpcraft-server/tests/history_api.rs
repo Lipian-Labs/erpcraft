@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A record's history route against a real Postgres: the audit rows of a created and changed
 //! record, newest first, by name and by id; paging with a cursor; a record the user may not read,
-//! answered exactly as a missing one; and the single Tenant Settings record's history, keyed by
-//! the tenant. Built only with `--features postgres-tests`.
+//! answered exactly as a missing one; a link value the reader's user permissions refuse, hidden in
+//! its row; and the single Tenant Settings record's history, keyed by the tenant. Built only with
+//! `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -187,6 +188,81 @@ async fn a_user_held_to_one_company_reads_only_its_history() {
     let other = format!("/api/v1/companies/by-id/{OTHER_COMPANY}/history");
     assert_history_reads_as_missing(&fixture, &user, &other).await;
     assert_history_reads_as_missing(&fixture, &user, "/api/v1/companies/Other%20Co/history").await;
+    fixture.finish().await;
+}
+
+/// Moves Test Co's parent from Other Co to Third Co (which `user` creates first), changing its tax
+/// id each time; Third Co's id.
+async fn move_parent(fixture: &Fixture, user: &User) -> i64 {
+    let body = company("Third Co", "THC");
+    let created = fixture.write(user, (Method::POST, COMPANIES), (Some(&body), "third")).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
+    let path = format!("{COMPANIES}/by-id/{COMPANY}");
+    for (parent, tax_id, key) in [("Other Co", "T-1", "move-1"), ("Third Co", "T-2", "move-2")] {
+        let patch = json!({ "parent_company": parent, "tax_id": tax_id });
+        let moved = fixture.write(user, (Method::PATCH, &path), (Some(&patch), key)).await;
+        assert_eq!(moved.status, StatusCode::OK, "{moved:?}");
+    }
+    fixture.company_id("Third Co").await.unwrap()
+}
+
+/// The `parent_company` change and the `hidden` list of each row of a history reply.
+fn parents_and_hidden(reply: &common::Reply) -> Vec<(Value, Value)> {
+    entries(reply)
+        .iter()
+        .map(|entry| {
+            let fields = entry["changes"]["fields"].as_array().unwrap();
+            let parent = fields.iter().find(|field| field["field"] == "parent_company").unwrap();
+            (json!([parent["old"], parent["new"]]), entry["hidden"].clone())
+        })
+        .collect()
+}
+
+/// The tax ids of each row of a history reply, old and new.
+fn tax_ids(reply: &common::Reply) -> Vec<Value> {
+    entries(reply)
+        .iter()
+        .map(|entry| {
+            let fields = entry["changes"]["fields"].as_array().unwrap();
+            let tax_id = fields.iter().find(|field| field["field"] == "tax_id").unwrap();
+            json!([tax_id["old"], tax_id["new"]])
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_value_the_reader_may_not_see_is_hidden_and_its_row_kept() {
+    let fixture = Fixture::new().await;
+    let manager = manager(&fixture).await;
+    let third = move_parent(&fixture, &manager).await;
+    let held = fixture.user("held@example.com", &["Accounts User"]).await;
+    fixture.restrict_to_company(&held, COMPANY).await;
+    fixture.restrict_to_company(&held, third).await;
+    let path = format!("{COMPANIES}/by-id/{COMPANY}/history");
+
+    let for_held = fixture.call(&held, (Method::GET, &path), None).await;
+    assert_eq!(for_held.status, StatusCode::OK, "{for_held:?}");
+    // Newest first: Other Co to Third Co, then nothing to Other Co, which `held` may not reach.
+    let hidden = json!(["parent_company"]);
+    assert_eq!(
+        parents_and_hidden(&for_held),
+        [(json!([null, "Third Co"]), hidden.clone()), (json!([null, null]), hidden)]
+    );
+    let for_manager = fixture.call(&manager, (Method::GET, &path), None).await;
+    assert_eq!(for_manager.status, StatusCode::OK, "{for_manager:?}");
+    let nothing = json!([]);
+    assert_eq!(
+        parents_and_hidden(&for_manager),
+        [(json!(["Other Co", "Third Co"]), nothing.clone()), (json!([null, "Other Co"]), nothing)]
+    );
+    // The same rows and cursor for both, and a field that is not a link is never hidden.
+    assert_eq!(ids(&for_held), ids(&for_manager));
+    for key in ["cursor", "has_more"] {
+        assert_eq!(for_held.body["meta"][key], for_manager.body["meta"][key], "{key}");
+    }
+    let both_tax_ids = [json!(["T-1", "T-2"]), json!([null, "T-1"])];
+    assert_eq!(tax_ids(&for_held), both_tax_ids);
+    assert_eq!(tax_ids(&for_manager), both_tax_ids);
     fixture.finish().await;
 }
 

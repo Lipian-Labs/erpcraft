@@ -7,7 +7,7 @@ mod actor;
 mod record;
 mod rules;
 
-pub(crate) use actor::load_actor;
+pub(crate) use actor::{load_actor, load_user_permissions};
 pub use record::RecordKey;
 pub(crate) use record::load_record;
 pub(crate) use rules::load_rules;

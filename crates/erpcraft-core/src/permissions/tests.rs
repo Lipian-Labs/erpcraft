@@ -225,6 +225,27 @@ fn a_restriction_for_one_record_type_leaves_the_others_alone() {
     assert_eq!(answer, Err(Refusal::RestrictedLink { field: "company".to_owned() }));
 }
 
+#[test]
+fn link_restrictions_name_the_restricted_links_with_their_allowed_ids() {
+    let company = crate::company();
+    let both = [only_company(COMPANY_B, only_all()), only_company(COMPANY_A, only_all())].concat();
+    let restrictions = link_restrictions(&both, &company);
+    let expected = LinkRestriction {
+        field: "parent_company".to_owned(),
+        target: "company".to_owned(),
+        allowed: vec![COMPANY_A, COMPANY_B],
+    };
+    assert_eq!(restrictions, [expected.clone()]);
+    assert!(expected.allows(COMPANY_A) && !expected.allows(INVOICE_A));
+    let elsewhere = only_company(COMPANY_A, Applicability::Only("invoice".to_owned()));
+    assert!(link_restrictions(&elsewhere, &company).is_empty());
+    assert!(link_restrictions(&[], &invoice()).is_empty());
+}
+
+fn only_all() -> Applicability {
+    Applicability::AllRecordTypes
+}
+
 /// A small fixed world: users, the invoice rules, and invoice rows. For every user and row, the
 /// list filter lists the row exactly when reading the row alone is allowed.
 #[test]

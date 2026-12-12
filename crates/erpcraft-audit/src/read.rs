@@ -7,6 +7,10 @@
 //! the history of that company's records only. The rows are then read by tenant, record type and
 //! record id, so another tenant's rows are never reached. Paging is by cursor: a page ends where
 //! the next one starts, at the last row's id ([`Page::before`]).
+//!
+//! Read is decided on the record as it is now, so each page then goes through the `hide` module:
+//! a link value the reader's user permissions would refuse today is replaced by `null` and its
+//! field named in [`HistoryEntry::hidden`]; rows are never dropped.
 
 use erpcraft_auth::clock::Timestamp;
 use erpcraft_auth::{Principal, UserId};
@@ -17,6 +21,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
 use crate::error::AuditLogError;
+use crate::hide::hide_restricted_links;
 use crate::write::AuditId;
 
 /// Rows in a page when the request names no limit.
@@ -75,8 +80,11 @@ pub struct HistoryEntry {
     pub actor: StoredActor,
     /// When: the start of the transaction that wrote the row.
     pub recorded_at: Timestamp,
-    /// What changed.
+    /// What changed, with the link values the reader may not see replaced by `null`.
     pub changes: Changes,
+    /// The fields of `changes` with a value replaced by `null` because the reader's user
+    /// permissions would refuse it, in the order of the changes; empty when nothing is hidden.
+    pub hidden: Vec<String>,
 }
 
 const SELECT: &str = "SELECT id, record_name::text, operation::text, user_id, \
@@ -88,7 +96,9 @@ const SELECT: &str = "SELECT id, record_name::text, operation::text, user_id, \
       ORDER BY id DESC \
       LIMIT $5";
 
-/// The rows of the record `request` names, newest first, if its principal may read the record.
+/// The rows of the record `request` names, newest first, if its principal may read the record,
+/// with the link values the principal's user permissions refuse hidden
+/// ([`HistoryEntry::hidden`]).
 ///
 /// # Errors
 /// [`AuditLogError::InvalidLimit`] for a page of no rows or more than [`MAX_LIMIT`];
@@ -109,15 +119,16 @@ pub async fn history(
         subject: Subject::Stored(RecordKey::Id(request.record_id)),
     };
     authorize(conn, schema, &ask).await?;
-    page_rows(conn, request, limit).await
+    page_rows(conn, schema, (request, limit)).await
 }
 
 /// The rows of the record `request` names, newest first, at most `limit` (a checked
-/// [`checked_limit`]); no permission check: the caller has made it.
+/// [`checked_limit`]), with the link values `request.principal` may not see hidden; no read
+/// check on the record: the caller has made it.
 pub(crate) async fn page_rows(
     conn: &mut PgConnection,
-    request: &HistoryRequest<'_>,
-    limit: i64,
+    schema: &Schema,
+    (request, limit): (&HistoryRequest<'_>, i64),
 ) -> Result<Vec<HistoryEntry>, AuditLogError> {
     let rows = sqlx::query(SELECT)
         .bind(request.principal.tenant_id.0)
@@ -125,9 +136,11 @@ pub(crate) async fn page_rows(
         .bind(request.record_id)
         .bind(request.page.before.map(|id| id.0))
         .bind(limit)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
-    rows.iter().map(entry_from_row).collect()
+    let mut entries = rows.iter().map(entry_from_row).collect::<Result<Vec<_>, _>>()?;
+    hide_restricted_links(conn, schema, (request, entries.as_mut_slice())).await?;
+    Ok(entries)
 }
 
 /// `limit` as the query's `LIMIT`, if it is from 1 to [`MAX_LIMIT`].
@@ -159,6 +172,7 @@ fn entry_from_row(row: &PgRow) -> Result<HistoryEntry, AuditLogError> {
         actor,
         recorded_at: Timestamp::from_unix_micros(row.try_get(5_usize)?),
         changes: serde_json::from_str(&changes)?,
+        hidden: Vec::new(),
     })
 }
 
