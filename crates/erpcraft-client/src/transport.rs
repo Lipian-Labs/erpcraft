@@ -100,11 +100,7 @@ impl Transport {
     }
 
     /// Try number `retry` (0 for the first) of `prepared`, and whether another may follow.
-    async fn try_once(
-        &self,
-        prepared: &Prepared,
-        tries: (u32, &(dyn Elapsed + Sync)),
-    ) -> Try {
+    async fn try_once(&self, prepared: &Prepared, tries: (u32, &(dyn Elapsed + Sync))) -> Try {
         let replayable = is_replayable(prepared);
         match self.request(prepared).send().await {
             Ok(response) => {
