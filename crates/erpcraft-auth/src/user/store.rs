@@ -192,6 +192,11 @@ impl AuthService {
     /// `sign_in_attempts` (see the module documentation of erpcraft-server's password route).
     /// Shared (`Arc`) so a caller that runs its transaction again can verify again.
     ///
+    /// The user's row is locked (`FOR NO KEY UPDATE`, the mode `set_password_on` takes) from the
+    /// read of the hash until the transaction ends, so the proof stays current at any isolation
+    /// level: no other transaction can replace the password between this check and a
+    /// `set_password_on` that follows it in the same transaction.
+    ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword`, or `NoPassword` for a user with no
     /// password), [`AuthError::NotFound`] if `tenant` has no such user, [`AuthError::Database`],
@@ -205,7 +210,7 @@ impl AuthService {
         let conn: &mut PgConnection = tx;
         let stored: Option<Option<String>> = sqlx::query_scalar(
             "SELECT user_password_hash(tenant_id, id) FROM \"user\" \
-              WHERE tenant_id = $1 AND id = $2",
+              WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE",
         )
         .bind(tenant.0)
         .bind(user.0)
