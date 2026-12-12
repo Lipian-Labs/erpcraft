@@ -20,7 +20,6 @@ use sqlx::{Postgres, Transaction};
 
 use super::context::FileContext;
 use super::remove::delete_file;
-use super::sweep::sweep_after_write;
 use super::upload::{UploadPlan, upload_file};
 use crate::app::AppState;
 use crate::db::{begin_serializable, retry_delay};
@@ -63,7 +62,7 @@ pub(crate) async fn respond(
     match run(state, context, &plan).await {
         Ok((reply, replayed)) => {
             if !replayed && matches!(plan.change, Change::Delete { .. }) {
-                sweep_after_write(state, &context.request_id);
+                state.detached_sweeps().after_delete(&context.request_id);
             }
             reply.respond(&context.request_id, replayed)
         }

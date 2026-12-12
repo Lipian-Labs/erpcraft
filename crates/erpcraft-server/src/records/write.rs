@@ -31,7 +31,6 @@ use super::location::location;
 use super::read::{scope, success_status};
 use super::refusal::refused_write;
 use crate::app::AppState;
-use crate::attachments::sweep_after_write;
 use crate::db::{begin_serializable, retry_delay};
 use crate::idempotency::{
     self, Claim, Claimed, IdempotencyKey, REQUEST_HASH_BYTES, Reply, request_hash,
@@ -106,7 +105,7 @@ async fn write(state: &AppState, context: &RecordContext, input: Input) -> Respo
     match outcome {
         Ok((reply, replayed)) => {
             if operation == Operation::Delete && !replayed {
-                sweep_after_write(state, &context.request_id);
+                state.detached_sweeps().after_delete(&context.request_id);
             }
             reply.respond(&context.request_id, replayed)
         }

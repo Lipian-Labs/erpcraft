@@ -16,9 +16,7 @@ use sqlx::postgres::PgPool;
 use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
-use crate::attachments::{
-    Attachments, DetachedSweeps, attachment_service, open_content_store, sweep_now,
-};
+use crate::attachments::{Attachments, DetachedSweeps, attachment_service, open_content_store};
 use crate::changes::ChangeFeed;
 use crate::cleanup::{CleanupError, CleanupJob, CleanupReport, run_cleanup};
 use crate::config::Config;
@@ -123,9 +121,9 @@ impl AppState {
         let routes = RouteTable::build(&schema)?;
         let attachments = store.map(|store| Arc::new(attachment_service(store, &schema, &config)));
         let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
-        let cleanup = CleanupJob::start(pool.clone(), &config.cleanup, attachments.clone())?;
+        let sweeps = DetachedSweeps::new(pool.clone(), attachments.clone());
+        let cleanup = CleanupJob::start(pool.clone(), &config.cleanup, sweeps.clone())?;
         let records = Records::new(schema);
-        let sweeps = DetachedSweeps::new();
         let inner = Inner {
             pool,
             auth,
@@ -141,47 +139,51 @@ impl AppState {
         Ok(Self { inner: Arc::new(inner) })
     }
 
-    /// Asks the clean-up job (expired idempotency keys, old rate-limit windows, the attachment
-    /// sweep) to stop, and returns at once: it does not wait for the job to end. A run in
-    /// progress finishes the statement it is in, or in the sweep the content it is sweeping,
-    /// starts nothing more, and the job's task then ends. Call it when the server starts
-    /// shutting down; the job also ends when the state is dropped or the pool closed. Sweeps
-    /// handed off after a delete are not the job's: wait for them with
+    /// Asks the clean-up job (expired idempotency keys, old rate-limit windows) and every
+    /// attachment sweep to stop, and returns at once: it does not wait for them to end. A run in
+    /// progress finishes the statement it is in, a sweep the content it is sweeping, nothing
+    /// more starts (a sweep asked for later stops before its first content), and the job's task
+    /// then ends. Call it when the server starts shutting down; the job also ends when the state
+    /// is dropped or the pool closed. Wait for the sweeps with
     /// [`AppState::attachment_sweeps_settled`].
     pub fn stop_cleanup(&self) {
+        self.inner.sweeps.stop();
         self.inner.cleanup.stop();
     }
 
     /// Asks the clean-up job to stop, as [`AppState::stop_cleanup`], and waits until its task
     /// has ended: a run in progress finishes the statement it is in or, in the attachment sweep,
     /// the content it is sweeping. Call it at shutdown, after the requests have drained, and then
-    /// [`AppState::attachment_sweeps_settled`] for the sweeps handed off after deletes,
-    /// so that no sweep is cut off in the middle of a removal when the runtime ends.
+    /// [`AppState::attachment_sweeps_settled`] for the sweep passes still running or owed, so
+    /// that no pass is cut off in the middle of a removal when the runtime ends.
     pub async fn stop_cleanup_and_wait(&self) {
+        self.inner.sweeps.stop();
         self.inner.cleanup.stop_and_wait().await;
     }
 
     /// Runs one clean-up now, as the background job runs it on its interval: the expired keys
     /// and old rate-limit windows ([`run_cleanup`] with this state's pool and configuration),
     /// then, when a content store is configured and the clean-up succeeded, the attachment sweep
-    /// (whose failures are logged at WARN, not returned). The sweep runs on a task of its own,
-    /// which this waits for: a caller that times this out or drops it stops waiting, but the
-    /// sweep runs to its end (counted by [`AppState::attachment_sweeps_settled`]). For an
-    /// embedding application's own scheduler.
+    /// (whose failures are logged at WARN, not returned): a full pass through the app state's
+    /// single-flight sweeps, which this waits for. It joins a full pass already running (a retry
+    /// while one runs waits for that one) or is owed one after a shorter pass, never starting a
+    /// second at once. The pass runs on a task of its own: a caller that times this out or drops
+    /// it stops waiting, but the pass runs to its end (counted by
+    /// [`AppState::attachment_sweeps_settled`]). For an embedding application's own scheduler.
     ///
     /// # Errors
     /// [`CleanupError`] naming the table whose delete failed.
     pub async fn run_cleanup_once(&self) -> Result<CleanupReport, CleanupError> {
         let report = run_cleanup(self.pool(), &self.inner.config.cleanup).await?;
-        sweep_now(self).await;
+        self.inner.sweeps.full().await;
         Ok(report)
     }
 
-    /// Resolves once no attachment sweep this server runs on a task of its own is running or
-    /// owed (at once if none is): the sweep after deletes, including a further pass a later delete
-    /// asked for, and those [`AppState::run_cleanup_once`] started. Requests do not wait for those
-    /// sweeps; a test waits here before it looks at the queue or the store, and the binary waits
-    /// here at shutdown so that no sweep is cut short when the runtime ends.
+    /// Resolves once no attachment sweep pass of this app state is running or owed (at once if
+    /// none is): the passes after deletes, the clean-up job's and those
+    /// [`AppState::run_cleanup_once`] asked for, a further pass owed included. Requests do not
+    /// wait for those passes; a test waits here before it looks at the queue or the store, and
+    /// the binary waits here at shutdown so that no pass is cut short when the runtime ends.
     pub async fn attachment_sweeps_settled(&self) {
         self.inner.sweeps.settled().await;
     }
@@ -233,12 +235,7 @@ impl AppState {
         self.inner.attachments.as_deref()
     }
 
-    /// The attachment service, shared, for a task that outlives the request.
-    pub(crate) fn shared_attachments(&self) -> Option<Arc<Attachments>> {
-        self.inner.attachments.clone()
-    }
-
-    /// The sweeps handed to tasks of their own after deletes, still running.
+    /// The attachment sweeps of this app state, single-flight.
     pub(crate) fn detached_sweeps(&self) -> &DetachedSweeps {
         &self.inner.sweeps
     }

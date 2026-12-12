@@ -22,16 +22,17 @@
 //! wrongly.
 //!
 //! When the server has an attachment service, each successful run that was not stopped also
-//! sweeps up to `crate::attachments`' sweep limit of queued attachment contents (erpcraft-files'
-//! `AttachmentService::sweep_until`), the consumer of the queue a deleted record or attachment
-//! fills; the server also sweeps after each request that deleted one. The sweep asks the stop
-//! signal before each content, never inside one, so a stop lets the content being swept finish
-//! and starts no other. Two sweeps at once take different contents or skip a busy one (its
-//! advisory lock), which the next sweep takes.
+//! asks the app state's sweeps (`crate::attachments`) for a full pass of queued attachment
+//! contents (erpcraft-files' `AttachmentService::sweep_until`), the consumer of the queue a
+//! deleted record or attachment fills, and waits for it; the server also sweeps after each
+//! request that deleted one. The sweeps are single-flight: the job joins a full pass already
+//! running, or is owed one after a short pass. `AppState::stop_cleanup` also makes the passes
+//! stop before their next content, never inside one, so a stop lets the content being swept
+//! finish and starts no other. Sweeps of two servers at once take different contents or skip a
+//! busy one (its advisory lock), which the next sweep takes.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgPool;
@@ -40,7 +41,7 @@ use tokio::task::JoinHandle;
 
 use super::sweep::{CleanupError, CleanupReport, run_once};
 use crate::app::StartError;
-use crate::attachments::{Attachments, sweep_on_schedule};
+use crate::attachments::DetachedSweeps;
 use crate::config::CleanupConfig;
 
 /// The clean-up task's handle: stopping it, or dropping it, ends the task.
@@ -52,21 +53,21 @@ pub(crate) struct CleanupJob {
 }
 
 impl CleanupJob {
-    /// Starts the task over `pool` with `config` on the current Tokio runtime; with
-    /// `attachments`, each run also sweeps the attachment content no row needs any more.
+    /// Starts the task over `pool` with `config` on the current Tokio runtime; each run also
+    /// asks `sweeps` for a full pass (nothing without an attachment service) and waits for it.
     ///
     /// # Errors
     /// [`StartError::NoRuntime`] outside a Tokio runtime.
     pub(crate) fn start(
         pool: PgPool,
         config: &CleanupConfig,
-        attachments: Option<Arc<Attachments>>,
+        sweeps: DetachedSweeps,
     ) -> Result<Self, StartError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(StartError::NoRuntime)?;
         let (stop, stopped) = watch::channel(false);
         // The task ends by itself on stop, when this handle is dropped, or when the pool is
         // closed; its handle is kept only to wait for that.
-        let task = runtime.spawn(run(pool, config.clone(), (stopped, attachments)));
+        let task = runtime.spawn(run(pool, config.clone(), (stopped, sweeps)));
         Ok(Self { stop, task: Mutex::new(Some(task)) })
     }
 
@@ -94,18 +95,18 @@ impl CleanupJob {
 
 /// The task: the clean-up of `pool` on `config`'s schedule, then the attachment sweep (when
 /// there is an attachment service) unless the run failed or the job was stopped meanwhile. A
-/// failed sweep is logged by `sweep_on_schedule` and does not fail the run.
+/// failed sweep is logged where it runs (`crate::attachments`) and does not fail the run.
 async fn run(
     pool: PgPool,
     config: CleanupConfig,
-    (stopped, attachments): (watch::Receiver<bool>, Option<Arc<Attachments>>),
+    (stopped, sweeps): (watch::Receiver<bool>, DetachedSweeps),
 ) {
     let closed = pool.close_event();
-    let (pool, config, attachments) = (&pool, &config, attachments.as_deref());
+    let (pool, config, sweeps) = (&pool, &config, &sweeps);
     let sweep = move |stopped: watch::Receiver<bool>| async move {
         let report = run_once(pool, config, || stopping(&stopped)).await;
-        if let Some(files) = attachments.filter(|_| report.is_ok() && !stopping(&stopped)) {
-            sweep_on_schedule(files, pool, &|| stopping(&stopped)).await;
+        if report.is_ok() && !stopping(&stopped) {
+            sweeps.full().await;
         }
         report
     };
