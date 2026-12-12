@@ -31,8 +31,8 @@ use erpcraft_auth::password::Password;
 use erpcraft_auth::token::{ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME};
 use erpcraft_auth::user::{NewUser, PreparedPassword, UserType};
 use erpcraft_auth::{
-    ApiKeyId, AuthError, AuthService, CredentialRefusal, CurrentPassword, Principal,
-    SessionTokens, SignIn, TenantId, TokenRefusal, UserId,
+    ApiKeyId, AuthError, AuthService, CredentialRefusal, CurrentPassword, Principal, SessionTokens,
+    SignIn, TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
