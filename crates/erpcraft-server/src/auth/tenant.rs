@@ -24,11 +24,13 @@ pub(crate) async fn tenant_from_headers(
     pool: &PgPool,
     headers: &HeaderMap,
 ) -> Result<TenantId, ServerError> {
-    let name = headers
-        .get(TENANT_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .ok_or(ServerError::Unauthenticated)?;
+    let name = tenant_name(headers).ok_or(ServerError::Unauthenticated)?;
     find_tenant(pool, name).await?.ok_or(ServerError::Unauthenticated)
+}
+
+/// The tenant's name `headers` carry in [`TENANT_HEADER`], if any.
+pub(crate) fn tenant_name(headers: &HeaderMap) -> Option<&str> {
+    headers.get(TENANT_HEADER).and_then(|value| value.to_str().ok())
 }
 
 /// The tenant named `name`, if there is one.

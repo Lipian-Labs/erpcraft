@@ -11,11 +11,15 @@
 //!   availability"): sessions, idempotency keys and rate-limit counters are rows in Postgres, so
 //!   any server can answer any request, and a write whose commit was lost is safe to retry with
 //!   its idempotency key.
+//! - The change feed (#14) is a WebSocket at `erpcraft_api::CHANGES_PATH`: signed-in users
+//!   subscribe to record types or records and are told, as JSON text frames, which records
+//!   they may read changed. It reads the audit log, so it keeps no state of its own either.
 //! - The binary (`main.rs`) reads its [`Settings`] from the environment, builds the pool and
 //!   serves; it never runs migrations.
 
 mod app;
 mod auth;
+mod changes;
 mod config;
 mod db;
 mod edge;
@@ -28,7 +32,8 @@ mod respond;
 pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
 pub use config::{
-    Config, DEFAULT_LISTEN, PoolSettings, RateLimits, RetryPolicy, Settings, SettingsError,
+    Config, DEFAULT_LISTEN, FeedConfig, PoolSettings, RateLimits, RetryPolicy, Settings,
+    SettingsError,
 };
 pub use db::connect_lazy;
 pub use idempotency::REPLAYED_HEADER;

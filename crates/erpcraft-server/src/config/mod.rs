@@ -4,9 +4,11 @@
 //! Every default is a named constant here, so tests override fields instead of editing code.
 
 mod env;
+mod feed;
 mod limits;
 mod settings;
 
 pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
+pub use feed::FeedConfig;
 pub use limits::{RateLimits, RetryPolicy};
 pub use settings::{Config, PoolSettings};
