@@ -79,7 +79,8 @@ async fn a_stale_version_is_refused_with_its_code_and_the_writes_key() {
     let client = client.with_api_key("acme", "key-1");
     let server = serve(listener, vec![stale(), stale()]);
     let expected = version("1765612345678901");
-    let single = client.replace_single_expecting("tenant-settings", Some(&expected), &acme());
+    let body = acme();
+    let single = client.replace_single_expecting("tenant-settings", Some(&expected), &body);
     let refused = single.await.unwrap_err();
     assert_eq!(
         (refused.status(), refused.code()),
