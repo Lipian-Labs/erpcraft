@@ -10,6 +10,10 @@
 //! A write the permission check refuses is answered as a missing record when the caller may
 //! not read the record either (`super::refusal`), asked in the same transaction.
 //!
+//! A replace, update or delete may carry `If-Match` (`super::precondition`): the store makes the
+//! change only while the record has that version, and a create's, replace's and update's answer
+//! carries the version the write left in `ETag`, stored with the answer for replays.
+//!
 //! Deleting a record deletes its attachment rows with it (a database trigger), which queues
 //! their content for erpcraft-files' sweep; after a delete commits, the attachment sweep is
 //! handed to a task of its own (`crate::attachments`), outside the transaction: the response
@@ -20,14 +24,15 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use erpcraft_api::Record;
+use erpcraft_api::{Record, RecordVersion};
 use erpcraft_meta::Operation;
-use erpcraft_records::RecordError;
+use erpcraft_records::{RecordError, Stored};
 use serde_json::Value;
 use sqlx::PgConnection;
 
 use super::context::RecordContext;
 use super::location::location;
+use super::precondition::expected_version;
 use super::read::{scope, success_status};
 use super::refusal::refused_write;
 use crate::app::AppState;
@@ -93,6 +98,8 @@ struct Plan {
     key: IdempotencyKey,
     hash: [u8; REQUEST_HASH_BYTES],
     body: Option<Record>,
+    /// The version `If-Match` names: the record must still have it.
+    expected: Option<RecordVersion>,
     status: StatusCode,
 }
 
@@ -113,9 +120,14 @@ async fn write(state: &AppState, context: &RecordContext, input: Input) -> Respo
     }
 }
 
-/// Checks what can be checked before any transaction: the key, the body, the status.
+/// Checks what can be checked before any transaction: the key, `If-Match`, the body, the
+/// status. A create names no record yet, so its `If-Match` is not read.
 fn prepare(context: &RecordContext, input: Input) -> Result<Plan, ServerError> {
     let key = IdempotencyKey::from_headers(&input.headers)?;
+    let expected = match input.operation {
+        Operation::Create => None,
+        _ => expected_version(&input.headers)?,
+    };
     let bytes = input.body.map_err(ServerError::BodyRejected)?;
     let body = match input.operation {
         Operation::Delete => None,
@@ -126,7 +138,7 @@ fn prepare(context: &RecordContext, input: Input) -> Result<Plan, ServerError> {
     };
     let hash = request_hash(context.method.as_str(), &context.path, &bytes);
     let status = success_status(context, input.operation)?;
-    Ok(Plan { operation: input.operation, key, hash, body, status })
+    Ok(Plan { operation: input.operation, key, hash, body, expected, status })
 }
 
 /// Runs the write's transaction until it commits, fails for good, or runs out of retries.
@@ -193,23 +205,33 @@ async fn apply(
     let records = state.records();
     let scope = scope(context);
     let body = || plan.body.clone().ok_or(ServerError::Internal("a write lost its body"));
-    let key = || context.key.as_key().ok_or(ServerError::Internal("an item write lacks its key"));
+    let target = || {
+        let key = context.key.as_key().ok_or(ServerError::Internal("an item write lacks its key"));
+        key.map(|key| key.expecting(plan.expected.as_ref()))
+    };
     let stored = match plan.operation {
         Operation::Create => records.create(conn, scope, body()?).await,
-        Operation::Replace => records.replace(conn, scope, (key()?, body()?)).await,
-        Operation::Update => records.update(conn, scope, (key()?, body()?)).await,
+        Operation::Replace => records.replace(conn, scope, (target()?, body()?)).await,
+        Operation::Update => records.update(conn, scope, (target()?, body()?)).await,
         Operation::Delete => {
-            records.delete(conn, scope, key()?).await.map_err(ServerError::Records)?;
-            return Ok(Reply { status: plan.status, data: None, location: None });
+            records.delete(conn, scope, target()?).await.map_err(ServerError::Records)?;
+            return Ok(Reply { status: plan.status, data: None, location: None, etag: None });
         }
         Operation::List | Operation::Read => {
             return Err(ServerError::Internal("a read was mounted as a write"));
         }
     }
     .map_err(ServerError::Records)?;
+    Ok(written(context, plan, stored))
+}
+
+/// The answer to a create, replace or update that stored `stored`: the record, its version as
+/// `ETag`, and a create's `Location`.
+fn written(context: &RecordContext, plan: &Plan, stored: Stored) -> Reply {
     let location = match plan.operation {
         Operation::Create => location(&context.target, &stored),
         _ => None,
     };
-    Ok(Reply { status: plan.status, data: Some(Value::Object(stored.record)), location })
+    let Stored { record, version, .. } = stored;
+    Reply { status: plan.status, data: Some(Value::Object(record)), location, etag: Some(version) }
 }

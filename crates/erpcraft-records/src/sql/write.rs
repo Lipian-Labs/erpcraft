@@ -5,6 +5,7 @@
 //! cannot set them, so the database's own value stays.
 
 use crate::shape::{ChildTable, Column, ColumnKind, Shape};
+use crate::version::version_expr;
 
 /// The parameters every insert and update starts with: the tenant and the id (or name).
 const LEADING_PARAMS: usize = 2;
@@ -60,9 +61,15 @@ pub(crate) struct Changes<'c, 's> {
     pub(crate) rename: bool,
 }
 
+/// What an update sets `modified_at` to: the later of the transaction's time and the old value
+/// plus one microsecond. The update holds the row's lock, so the record's version
+/// (`crate::version`) strictly increases on every update, two in one transaction included.
+const NEXT_MODIFIED_AT: &str =
+    "\"modified_at\" = greatest(now(), \"modified_at\" + interval '1 microsecond')";
+
 /// Updates a record: `$1` the tenant, `$2` the id (none for a single record type), then the
-/// values of the changed columns, then the new name; `modified_at` becomes the transaction's
-/// time.
+/// values of the changed columns, then the new name; `modified_at` moves on
+/// ([`NEXT_MODIFIED_AT`]).
 pub(crate) fn update_record(shape: &Shape<'_>, changes: Changes<'_, '_>) -> String {
     let (key, first) = if shape.is_single() {
         ("", LEADING_PARAMS)
@@ -81,14 +88,30 @@ pub(crate) fn update_record(shape: &Shape<'_>, changes: Changes<'_, '_>) -> Stri
     if changes.rename {
         sets.push(format!("\"name\" = ${}", numbers.next().unwrap_or_default()));
     }
-    sets.push("\"modified_at\" = now()".to_owned());
+    sets.push(NEXT_MODIFIED_AT.to_owned());
     format!("UPDATE {} SET {} WHERE \"tenant_id\" = $1{key}", shape.table.quoted(), sets.join(", "))
 }
 
-/// Deletes a standalone record: `$1` the tenant, `$2` the id. Its child rows go with it
-/// (`ON DELETE CASCADE`).
-pub(crate) fn delete_record(shape: &Shape<'_>) -> String {
-    format!("DELETE FROM {} WHERE \"tenant_id\" = $1 AND \"id\" = $2", shape.table.quoted())
+/// Whether a delete deletes the row only while it has a given version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeleteIf {
+    /// Whatever its version.
+    Any,
+    /// Only while its version (`crate::version`) is `$3`.
+    Version,
+}
+
+/// Deletes a standalone record: `$1` the tenant, `$2` the id, and with [`DeleteIf::Version`]
+/// only while its version is `$3`. Its child rows go with it (`ON DELETE CASCADE`).
+pub(crate) fn delete_record(shape: &Shape<'_>, condition: DeleteIf) -> String {
+    let version = match condition {
+        DeleteIf::Any => String::new(),
+        DeleteIf::Version => format!(" AND {} = $3", version_expr("")),
+    };
+    format!(
+        "DELETE FROM {} WHERE \"tenant_id\" = $1 AND \"id\" = $2{version}",
+        shape.table.quoted()
+    )
 }
 
 /// Deletes every row of table field `child` of parent `$2` in tenant `$1`.
@@ -139,21 +162,46 @@ mod tests {
     }
 
     #[test]
-    fn an_update_sets_only_what_changed_and_the_time() {
+    fn an_update_sets_only_what_changed_and_moves_the_time_on() {
         let schema = sample_schema();
         let shape = Shape::of(&schema, "order").unwrap();
         let code = shape.columns.first().unwrap();
         let changes = Changes { columns: &[code], rename: true };
         assert_eq!(
             update_record(&shape, changes),
-            "UPDATE \"order\" SET \"code\" = $3, \"name\" = $4, \"modified_at\" = now() \
+            "UPDATE \"order\" SET \"code\" = $3, \"name\" = $4, \
+             \"modified_at\" = greatest(now(), \"modified_at\" + interval '1 microsecond') \
              WHERE \"tenant_id\" = $1 AND \"id\" = $2"
         );
         let single = Shape::of(&schema, "settings").unwrap();
         let home = single.columns.first().unwrap();
         assert_eq!(
             update_record(&single, Changes { columns: &[home], rename: false }),
-            "UPDATE \"settings\" SET \"home\" = $2, \"modified_at\" = now() WHERE \"tenant_id\" = $1"
+            "UPDATE \"settings\" SET \"home\" = $2, \
+             \"modified_at\" = greatest(now(), \"modified_at\" + interval '1 microsecond') \
+             WHERE \"tenant_id\" = $1"
+        );
+        // A change of child rows alone still moves the parent's time on.
+        assert_eq!(
+            update_record(&shape, Changes { columns: &[], rename: false }),
+            "UPDATE \"order\" SET \
+             \"modified_at\" = greatest(now(), \"modified_at\" + interval '1 microsecond') \
+             WHERE \"tenant_id\" = $1 AND \"id\" = $2"
+        );
+    }
+
+    #[test]
+    fn a_delete_may_be_bound_to_the_version() {
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "order").unwrap();
+        assert_eq!(
+            delete_record(&shape, DeleteIf::Any),
+            "DELETE FROM \"order\" WHERE \"tenant_id\" = $1 AND \"id\" = $2"
+        );
+        assert_eq!(
+            delete_record(&shape, DeleteIf::Version),
+            "DELETE FROM \"order\" WHERE \"tenant_id\" = $1 AND \"id\" = $2 \
+             AND (extract(epoch FROM \"modified_at\") * 1000000)::bigint = $3"
         );
     }
 

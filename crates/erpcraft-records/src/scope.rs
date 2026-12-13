@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The small types the operations take and give: who asks ([`Scope`]), which record ([`Key`]),
-//! a record as stored ([`Stored`]), and a page of a list ([`PageRequest`], [`Page`]).
+//! which record a write changes and the version it expects ([`WriteTarget`]), a record as stored
+//! ([`Stored`]), and a page of a list ([`PageRequest`], [`Page`]).
 
-use erpcraft_api::Record;
+use erpcraft_api::{Record, RecordVersion};
 use erpcraft_auth::Principal;
 
 /// Who asks, and for which record type.
@@ -25,6 +26,33 @@ pub enum Key<'a> {
     Single,
 }
 
+impl<'a> Key<'a> {
+    /// A write to this record made only if it still has version `expected`; `None` checks
+    /// nothing, as a plain [`Key`] does.
+    pub fn expecting(self, expected: Option<&'a RecordVersion>) -> WriteTarget<'a> {
+        WriteTarget { key: self, expected }
+    }
+}
+
+/// The record a replace, update or delete changes, and the version the caller expects it to
+/// have. With a version, the write is made only if the record still has it, compared under the
+/// row's lock once the permission checks have passed and before anything is changed or
+/// validated; otherwise it fails with [`crate::RecordError::PreconditionFailed`]. A [`Key`]
+/// converts into a target that expects nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteTarget<'a> {
+    /// The record.
+    pub key: Key<'a>,
+    /// The version it must still have; `None` to check nothing.
+    pub expected: Option<&'a RecordVersion>,
+}
+
+impl<'a> From<Key<'a>> for WriteTarget<'a> {
+    fn from(key: Key<'a>) -> Self {
+        Self { key, expected: None }
+    }
+}
+
 /// A record as it is stored, in the shape it travels.
 #[derive(Debug)]
 pub struct Stored {
@@ -33,6 +61,10 @@ pub struct Stored {
     /// The record: `id`, `name` (left out for a single record type) and every field of the
     /// definition, absent values as `null`.
     pub record: Record,
+    /// Its version, read with the record in the caller's transaction: it changes on every
+    /// stored change of the record, child rows included, and never repeats. Send it back in
+    /// [`WriteTarget::expected`] (on the wire, `If-Match`).
+    pub version: RecordVersion,
 }
 
 /// Which page of a list.

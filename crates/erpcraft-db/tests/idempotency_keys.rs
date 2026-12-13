@@ -2,8 +2,9 @@
 //! The application role writes idempotency keys only through erpcraft-db's two functions
 //! (#45, `migrations/20261219090000_api_idempotency_key_functions.sql`): it may not insert or
 //! update the table itself, a claim takes a new or expired key and leaves a live one alone, a
-//! stored response is never overwritten, and the lifetime is kept between an hour and seven
-//! days. Rows the tests need in place (live, expired, answered) are written as the superuser,
+//! stored response is never overwritten, the lifetime is kept between an hour and seven days,
+//! and a response's `ETag` (`migrations/20261222090000_api_idempotency_response_etag.sql`) is
+//! kept until the key is taken over. Rows the tests need in place (live, expired, answered) are written as the superuser,
 //! with the times they need, so nothing waits on the clock. Built only with
 //! `--features postgres-tests`.
 
@@ -258,6 +259,62 @@ async fn the_lifetime_is_kept_between_an_hour_and_seven_days() {
         let (.., lifetime) = read_key(&db, (user, key)).await;
         assert_eq!(lifetime, given, "{key}");
     }
+    drop(app);
+    db.drop_db().await;
+}
+
+/// `key` of `user`'s stored `ETag`, read as the superuser.
+async fn read_etag(db: &TestDb, (user, key): (i64, &str)) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT response_etag FROM api_idempotency_keys \
+          WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3",
+    )
+    .bind(TENANT)
+    .bind(user)
+    .bind(key)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read the key's ETag")
+}
+
+#[tokio::test]
+async fn a_response_keeps_its_etag_until_the_key_is_taken_over() {
+    let db = TestDb::new().await;
+    let user = add_user(&db).await;
+    let mut app = db.connect_as_app().await;
+    let (status, body, location) = ANSWER;
+    let etag = "\"1765612345678901\"";
+
+    let mut tx = app.begin().await.unwrap();
+    assert!(claim(&mut tx, (user, "tagged", FIRST_HASH), DAY_SECS).await.unwrap());
+    let saved: bool =
+        sqlx::query_scalar("SELECT api_save_idempotency_response($1, $2, $3, $4, $5, $6, $7)")
+            .bind(TENANT)
+            .bind(user)
+            .bind("tagged")
+            .bind(status)
+            .bind(body)
+            .bind(location)
+            .bind(etag)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("call the save function");
+    assert!(saved);
+    tx.commit().await.unwrap();
+    assert_eq!(read_key(&db, (user, "tagged")).await, answered_row(FIRST_HASH));
+    assert_eq!(read_etag(&db, (user, "tagged")).await.as_deref(), Some(etag));
+
+    // Once expired, a claim takes the key over and clears the tag with the rest.
+    sqlx::query(
+        "UPDATE api_idempotency_keys \
+            SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' \
+          WHERE idempotency_key = 'tagged'",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("expire the key");
+    assert!(claim(&mut app, (user, "tagged", OTHER_HASH), DAY_SECS).await.unwrap());
+    assert_eq!(read_etag(&db, (user, "tagged")).await, None);
     drop(app);
     db.drop_db().await;
 }

@@ -162,6 +162,10 @@ fn too_large() -> ApiError {
     )
 }
 
+/// The text of a write whose `If-Match` names an older version of the record.
+const PRECONDITION_FAILED_MESSAGE: &str = "This record was changed by someone else since you \
+     read it, so your change was not saved. Read it again, then make your change.";
+
 /// What the client sees for a record store's error.
 fn record_error(error: &RecordError) -> ApiError {
     match error.for_client() {
@@ -179,6 +183,9 @@ fn record_error(error: &RecordError) -> ApiError {
         )
         .with_details(details.clone()),
         RecordError::Conflict(message) => ApiError::new(ErrorCode::Conflict, message.clone()),
+        RecordError::PreconditionFailed => {
+            ApiError::new(ErrorCode::PreconditionFailed, PRECONDITION_FAILED_MESSAGE)
+        }
         RecordError::BadCursor => ApiError::new(
             ErrorCode::BadRequest,
             "The cursor is not one this list gave. Start again from the first page.",
@@ -320,6 +327,9 @@ mod tests {
         for (error, expected) in table {
             assert_eq!(code(&ServerError::Records(error)).0, expected);
         }
+        let stale = ServerError::Records(RecordError::PreconditionFailed);
+        assert_eq!(code(&stale), (ErrorCode::PreconditionFailed, 412));
+        assert!(api_error(&stale).message.contains("Read it again"));
         let detail = ErrorDetail { field: "abbr".to_owned(), issue: "required".to_owned() };
         let invalid = api_error(&ServerError::Records(RecordError::Invalid(vec![detail.clone()])));
         assert_eq!((invalid.code, invalid.details), (ErrorCode::ValidationFailed, vec![detail]));

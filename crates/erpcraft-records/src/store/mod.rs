@@ -17,7 +17,7 @@ pub(crate) use guard::{allow, allow_type, audit};
 pub(crate) use link_guard::{LinkCheck, allow_links};
 pub(crate) use links::{Resolved, resolve};
 pub(crate) use load::{
-    attach_rows, load_record, load_single, lock, record_id, reload, single_facts,
+    Loaded, attach_rows, load_record, load_single, lock, record_id, reload, single_facts,
 };
 pub(crate) use series::{SeriesPlan, prepare_series};
 pub(crate) use write::{NewName, Update, delete, insert, update, write_rows};

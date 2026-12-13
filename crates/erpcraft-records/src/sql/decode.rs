@@ -9,6 +9,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::shape::{Column, ColumnKind};
+use crate::version::Stamp;
 
 /// The value of `column`, read from position `index` of `row`.
 fn column_value(row: &PgRow, index: usize, column: &Column<'_>) -> Result<Value, sqlx::Error> {
@@ -36,6 +37,15 @@ pub(crate) fn read_columns(
         record.insert(column.field.name.clone(), column_value(row, index, column)?);
     }
     Ok(())
+}
+
+/// The row's version, read from position `index` of `row` (the last item `select_by_id` and
+/// `select_single` select).
+///
+/// # Errors
+/// [`sqlx::Error`] if the position does not hold a `bigint`.
+pub(crate) fn read_stamp(row: &PgRow, index: usize) -> Result<Stamp, sqlx::Error> {
+    row.try_get::<i64, _>(index).map(Stamp)
 }
 
 /// The id and name of a standalone record's row (its first two columns), and the record with

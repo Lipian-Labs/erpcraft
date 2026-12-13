@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! What the operations share: turning a list of field details into an error, and a stored
-//! record's name for its audit row.
+//! What the operations share: turning a list of field details into an error, a stored record's
+//! name for its audit row, and a loaded record as the caller is given it.
 
 use erpcraft_api::{ErrorDetail, Record};
 
 use crate::error::RecordError;
+use crate::scope::Stored;
+use crate::store::Loaded;
+
+/// `loaded`, the record `id` (`None` for a single record type's), as the caller is given it.
+///
+/// # Errors
+/// As `Stamp::version`.
+pub(crate) fn stored(id: Option<i64>, loaded: Loaded) -> Result<Stored, RecordError> {
+    Ok(Stored { id, version: loaded.stamp.version()?, record: loaded.record })
+}
 
 /// `Ok` when `details` is empty, else [`RecordError::Invalid`] with them.
 pub(super) fn invalid_if_any(details: Vec<ErrorDetail>) -> Result<(), RecordError> {

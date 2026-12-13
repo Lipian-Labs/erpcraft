@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Reading stored records on the caller's connection: a name turned into its id, one record or
-//! a single record type's record with its child rows, the rows of a page's records, a lock on a
+//! a single record type's record with its child rows and its version, the rows of a page's records, a lock on a
 //! record about to change, and a single record's link ids for the permission check.
 
 use erpcraft_api::Record;
@@ -13,9 +13,10 @@ use crate::error::RecordError;
 use crate::scope::Key;
 use crate::shape::{ChildTable, ColumnKind, Shape};
 use crate::sql::{
-    lock_record, read_columns, read_record, select_by_id, select_id_by_name, select_rows,
-    select_single, select_single_links,
+    lock_record, read_columns, read_record, read_stamp, select_by_id, select_id_by_name,
+    select_rows, select_single, select_single_links,
 };
+use crate::version::Stamp;
 
 /// The id of the standalone record `key` names in `tenant`: a name is looked up once, an id is
 /// taken as given (the permission check that follows finds whether it exists).
@@ -45,7 +46,20 @@ pub(crate) async fn record_id(
     }
 }
 
-/// The standalone record `id` of `tenant`, with its child rows.
+/// A stored record and its version, read by one statement (its child rows by the next ones, in
+/// the same transaction).
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    /// The record, in the shape it travels.
+    pub(crate) record: Record,
+    /// Its row's version.
+    pub(crate) stamp: Stamp,
+}
+
+/// Columns a standalone record's row starts with before its fields: `id` and `name`.
+const ID_AND_NAME: usize = 2;
+
+/// The standalone record `id` of `tenant`, with its child rows and its version.
 ///
 /// # Errors
 /// [`RecordError::NotFound`] if the tenant has no such record; [`RecordError::Database`].
@@ -53,19 +67,21 @@ pub(crate) async fn load_record(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
     (tenant, id): (i64, i64),
-) -> Result<Record, RecordError> {
+) -> Result<Loaded, RecordError> {
     let row = sqlx::query(AssertSqlSafe(select_by_id(shape)))
         .bind(tenant)
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(RecordError::NotFound)?;
+    let stamp = read_stamp(&row, ID_AND_NAME.saturating_add(shape.columns.len()))?;
     let mut records = vec![read_record(&row, &shape.columns)?];
     attach_rows(conn, shape, (tenant, &mut records)).await?;
-    records.pop().map(|(_, record)| record).ok_or(RecordError::NotFound)
+    let record = records.pop().map(|(_, record)| record).ok_or(RecordError::NotFound)?;
+    Ok(Loaded { record, stamp })
 }
 
-/// The record of single record type `shape` of `tenant`.
+/// The record of single record type `shape` of `tenant`, with its version.
 ///
 /// # Errors
 /// [`RecordError::NotFound`] if the tenant has no row (the database gives every tenant one);
@@ -74,7 +90,7 @@ pub(crate) async fn load_single(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
     tenant: i64,
-) -> Result<Record, RecordError> {
+) -> Result<Loaded, RecordError> {
     let row = sqlx::query(AssertSqlSafe(select_single(shape)))
         .bind(tenant)
         .fetch_optional(&mut *conn)
@@ -82,7 +98,8 @@ pub(crate) async fn load_single(
         .ok_or(RecordError::NotFound)?;
     let mut record = Record::new();
     read_columns(&row, (&shape.columns, 0), &mut record)?;
-    Ok(record)
+    let stamp = read_stamp(&row, shape.columns.len())?;
+    Ok(Loaded { record, stamp })
 }
 
 /// The stored record a key names after a change: by id for a standalone record type, by the
@@ -94,7 +111,7 @@ pub(crate) async fn reload(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
     (tenant, id): (i64, Option<i64>),
-) -> Result<Record, RecordError> {
+) -> Result<Loaded, RecordError> {
     match id {
         Some(id) => load_record(conn, shape, (tenant, id)).await,
         None => load_single(conn, shape, tenant).await,

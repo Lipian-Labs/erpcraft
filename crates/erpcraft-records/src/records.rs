@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 
 use crate::error::RecordError;
 use crate::ops::{self, ChangeKind};
-use crate::scope::{Key, Page, PageRequest, Scope, Stored};
+use crate::scope::{Key, Page, PageRequest, Scope, Stored, WriteTarget};
 use crate::shape::Shape;
 use crate::store::load_record;
 
@@ -38,7 +38,7 @@ impl Records {
     }
 
     /// Creates a record from `body`: every required field given, links by the target's name.
-    /// Returns it as stored (`id`, `name` and every field). A record type named by a numbering
+    /// Returns it as stored (`id`, `name` and every field) with its version. A record type named by a numbering
     /// series takes the series' next number in the caller's transaction, once nothing else can
     /// refuse the create before the insert; the body may not carry `name` then.
     ///
@@ -57,7 +57,7 @@ impl Records {
         ops::create(&self.schema, conn, (scope, body)).await
     }
 
-    /// Reads the record `key` names.
+    /// Reads the record `key` names, with its version (read in the same statement).
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a key that does not
@@ -72,50 +72,61 @@ impl Records {
         ops::read(&self.schema, conn, (scope, key)).await
     }
 
-    /// Replaces the record `key` names with `body`, which holds every required field (absent
-    /// optional fields become empty, absent table fields lose their rows). Returns it as stored.
+    /// Replaces the record `target` names with `body`, which holds every required field (absent
+    /// optional fields become empty, absent table fields lose their rows). Returns it as stored,
+    /// with its new version. `target` is a [`Key`], or a [`WriteTarget`] (`key.expecting(..)`)
+    /// to replace it only while it has the version the caller read.
     ///
     /// # Errors
     /// As [`Records::update`].
-    pub async fn replace(
+    pub async fn replace<'k, T: Into<WriteTarget<'k>>>(
         &self,
         conn: &mut PgConnection,
         scope: Scope<'_>,
-        (key, body): (Key<'_>, Record),
+        (target, body): (T, Record),
     ) -> Result<Stored, RecordError> {
-        ops::change(&self.schema, conn, (scope, key, body, ChangeKind::Replace)).await
+        let change = (scope, target.into(), body, ChangeKind::Replace);
+        ops::change(&self.schema, conn, change).await
     }
 
-    /// Changes the fields of the record `key` names that `body` holds; a table field in it
-    /// replaces all its rows. Returns the record as stored.
+    /// Changes the fields of the record `target` names that `body` holds; a table field in it
+    /// replaces all its rows. Returns the record as stored, with its new version (the same as
+    /// before when nothing changed). `target` is a [`Key`], or a [`WriteTarget`] to change it
+    /// only while it has the version the caller read.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`],
-    /// [`RecordError::NotFound`], [`RecordError::Refused`], [`RecordError::Invalid`] (a fixed
-    /// field changed too, and a link naming no record or one the user permissions refuse,
-    /// alike), [`RecordError::Conflict`], [`RecordError::Database`], [`RecordError::Audit`].
-    pub async fn update(
+    /// [`RecordError::NotFound`], [`RecordError::Refused`], [`RecordError::PreconditionFailed`]
+    /// (the record has another version than the one expected; checked after the permission
+    /// and before the body), [`RecordError::Invalid`] (a fixed field changed too, and a link
+    /// naming no record or one the user permissions refuse, alike), [`RecordError::Conflict`],
+    /// [`RecordError::Database`], [`RecordError::Audit`].
+    pub async fn update<'k, T: Into<WriteTarget<'k>>>(
         &self,
         conn: &mut PgConnection,
         scope: Scope<'_>,
-        (key, body): (Key<'_>, Record),
+        (target, body): (T, Record),
     ) -> Result<Stored, RecordError> {
-        ops::change(&self.schema, conn, (scope, key, body, ChangeKind::Update)).await
+        let change = (scope, target.into(), body, ChangeKind::Update);
+        ops::change(&self.schema, conn, change).await
     }
 
-    /// Deletes the record `key` names, with its child rows.
+    /// Deletes the record `target` names, with its child rows. `target` is a [`Key`], or a
+    /// [`WriteTarget`] to delete it only while it has the version the caller read.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`],
-    /// [`RecordError::NotFound`], [`RecordError::Refused`], [`RecordError::Conflict`] (other
-    /// records still link to it), [`RecordError::Database`], [`RecordError::Audit`].
-    pub async fn delete(
+    /// [`RecordError::NotFound`], [`RecordError::Refused`], [`RecordError::PreconditionFailed`]
+    /// (another version than the one expected, or the record changed or went while the delete
+    /// ran), [`RecordError::Conflict`] (other records still link to it),
+    /// [`RecordError::Database`], [`RecordError::Audit`].
+    pub async fn delete<'k, T: Into<WriteTarget<'k>>>(
         &self,
         conn: &mut PgConnection,
         scope: Scope<'_>,
-        key: Key<'_>,
+        target: T,
     ) -> Result<(), RecordError> {
-        ops::delete(&self.schema, conn, (scope, key)).await
+        ops::delete(&self.schema, conn, (scope, target.into())).await
     }
 
     /// One page of the records the caller may read, in id order.
@@ -134,7 +145,7 @@ impl Records {
     }
 
     /// The stored record `id` of standalone record type `record_type` in `tenant`, in the shape
-    /// [`Records::read`] gives, with **no permission check**: only for a caller that has already
+    /// [`Records::read`] gives (its version included), with **no permission check**: only for a caller that has already
     /// authorized the operation itself (the server's user administration, which reads back the
     /// user it just created or disabled); never for a request's own read.
     ///
@@ -150,8 +161,8 @@ impl Records {
         if shape.is_single() {
             return Err(RecordError::NotAllowedHere(SINGLE_HAS_NO_ID));
         }
-        let record = load_record(conn, &shape, (tenant.0, id)).await?;
-        Ok(Stored { id: Some(id), record })
+        let loaded = load_record(conn, &shape, (tenant.0, id)).await?;
+        ops::stored(Some(id), loaded)
     }
 }
 

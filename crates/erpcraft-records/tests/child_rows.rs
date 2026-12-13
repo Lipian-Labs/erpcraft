@@ -2,7 +2,8 @@
 //! Child rows and the field kinds the platform's own record types do not use, against the
 //! migrated database: a made-up `job` record type (named by a field, with money, a date, a link
 //! and a table of rows that link too) is added to the platform schema with the migration
-//! `erpcraft_meta::alter_tables` writes, and the generic operations create, change and read it.
+//! `erpcraft_meta::alter_tables` writes, and the generic operations create, change and read it;
+//! a change of its rows alone moves the record's version on.
 //! Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -15,7 +16,7 @@ mod support;
 use erpcraft_meta::{AlterOptions, Field, NamingRule, RecordType, Schema, alter_tables};
 use erpcraft_records::{Key, RecordError};
 use serde_json::json;
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Connection};
 
 use common::{TENANT, TestDb};
 use support::{add_user, audit_operations, body, grant_system_manager, platform, records, scope};
@@ -95,6 +96,42 @@ async fn rows_and_their_links_are_written_read_and_replaced() {
     assert_eq!(rows, 1);
     let operations = audit_operations(&mut conn, (TENANT, "job", id)).await;
     assert_eq!(operations, ["create", "change"]);
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_change_of_rows_alone_moves_the_records_version_on() {
+    let db = TestDb::new().await;
+    let schema = schema_with_jobs();
+    add_job_tables(&db, &schema).await;
+    let mut conn = db.connect_as_app().await;
+    let principal = add_user(&mut conn, TENANT, ("jobs@example.com", &["System Manager"])).await;
+    grant_system_manager(&mut conn, TENANT, "job").await;
+    let records = records(schema);
+    let job = scope(principal, "job");
+    let mut tx = conn.begin().await.unwrap();
+    // The transaction's time: the insert takes it, each update one microsecond more.
+    let now: i64 = sqlx::query_scalar("SELECT (extract(epoch FROM now()) * 1000000)::bigint")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let new = body(json!({"job_name": "Brackets", "company": "Test Co", "lines": [{"qty": 1}]}));
+    let created = records.create(&mut tx, job, new).await.unwrap();
+    assert_eq!(created.version.as_str(), now.to_string());
+    let rows = body(json!({"lines": [{"qty": 2}]}));
+    let key = Key::Name("Brackets").expecting(Some(&created.version));
+    let changed = records.update(&mut tx, job, (key, rows)).await.unwrap();
+    assert_eq!(changed.version.as_str(), now.checked_add(1).unwrap().to_string());
+    let same = body(json!({"lines": [{"qty": 2}]}));
+    let unchanged = records.update(&mut tx, job, (Key::Name("Brackets"), same)).await.unwrap();
+    assert_eq!(unchanged.version, changed.version);
+    let stale = created.version;
+    let late = body(json!({"lines": [{"qty": 3}]}));
+    let refused =
+        records.update(&mut tx, job, (Key::Name("Brackets").expecting(Some(&stale)), late));
+    assert!(matches!(refused.await, Err(RecordError::PreconditionFailed)));
+    tx.commit().await.unwrap();
     drop(conn);
     db.drop_db().await;
 }

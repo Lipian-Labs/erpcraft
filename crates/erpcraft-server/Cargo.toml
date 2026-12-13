@@ -103,6 +103,10 @@ name = "writes_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "versions_api"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "auth_api"
 required-features = ["postgres-tests"]
 

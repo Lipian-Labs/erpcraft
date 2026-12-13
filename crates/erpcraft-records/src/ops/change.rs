@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Replace and update. The record is found (a name turned into the id once), the permission
-//! asked about it as stored, and it is locked and read as it was. An update's body is the stored
+//! asked about it as stored, and it is locked and read as it was, with its version, which must
+//! be the one the caller expects if they state one (`PreconditionFailed` otherwise, before the
+//! body is checked and with nothing written). An update's body is the stored
 //! record with the request's keys laid over it; from there both run alike: the body defaulted and
 //! checked, its links turned into ids, the permission asked again with the values it will have
 //! (so a record cannot be moved where the user may not write; a link naming no record and one the
 //! user permissions refuse are both refused as `Invalid` naming the field, `store::link_guard`),
 //! then only the columns and table fields that changed are written, the record read back as
-//! stored and audited.
+//! stored and audited. Whatever is written, the record's own row is updated too, so a change of
+//! child rows alone moves the record's version on; a change of nothing writes nothing and leaves
+//! the version as it was.
 //!
 //! Writing only what changed keeps column privileges working: the application role may update
 //! only some columns of some tables (a currency's names, symbol and flag), and Postgres checks
@@ -20,7 +24,7 @@ use erpcraft_permissions::{RecordKey, Subject};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::support::{invalid_if_any, record_name};
+use super::support::{invalid_if_any, record_name, stored};
 use crate::body::{
     CheckedBody, Identity, check_body, check_identity, detail, field_name, merge, rows_json, same,
     writable_rows,
@@ -28,7 +32,7 @@ use crate::body::{
 use crate::defaults;
 use crate::error::RecordError;
 use crate::policy::{Operation, check_allowed, check_key, fixed_fields};
-use crate::scope::{Key, Scope, Stored};
+use crate::scope::{Scope, Stored, WriteTarget};
 use crate::shape::Shape;
 use crate::store::{
     LinkCheck, Resolved, Update, allow, allow_links, audit, load_record, load_single, lock,
@@ -54,20 +58,21 @@ struct Target {
     before: Record,
 }
 
-/// Replaces or updates the record `key` names with `body`.
+/// Replaces or updates the record `target` names with `body`, if it still has the version
+/// `target` expects.
 ///
 /// # Errors
 /// As `Records::replace` and `Records::update`.
 pub(crate) async fn change(
     schema: &Schema,
     conn: &mut PgConnection,
-    (scope, key, body, kind): (Scope<'_>, Key<'_>, Record, ChangeKind),
+    (scope, write, body, kind): (Scope<'_>, WriteTarget<'_>, Record, ChangeKind),
 ) -> Result<Stored, RecordError> {
     let shape = Shape::of(schema, scope.record_type)?;
-    check_key(&shape, key)?;
+    check_key(&shape, write.key)?;
     check_allowed(&shape, Operation::Change)?;
     let tenant = scope.principal.tenant_id.0;
-    let target = locate(conn, schema, (&shape, scope, key)).await?;
+    let target = locate(conn, schema, (&shape, scope, write)).await?;
     let body = match kind {
         ChangeKind::Replace => body,
         ChangeKind::Update => merge(&shape, &target.before, body),
@@ -80,35 +85,42 @@ pub(crate) async fn change(
     allow_links(conn, schema, check).await?;
     let pending = Pending { target: &target, checked: &checked, name, resolved };
     write_changes(conn, &shape, (tenant, pending)).await?;
+    // The version after the write, read back in this transaction under the row's lock: moved
+    // on by the update, or as it was when nothing changed and nothing was written.
     let after = reload(conn, &shape, (tenant, target.id)).await?;
     let old = AuditRecord { name: &target.name, values: &target.before };
-    let new_name = record_name(&after);
-    let new = AuditRecord { name: &new_name, values: &after };
+    let new_name = record_name(&after.record);
+    let new = AuditRecord { name: &new_name, values: &after.record };
     let audit_id = target.id.unwrap_or(tenant);
     audit(conn, schema, (scope, audit_id, Event::Change { old, new })).await?;
-    Ok(Stored { id: target.id, record: after })
+    stored(target.id, after)
 }
 
-/// Finds the record, asks whether the user may write it as stored, locks it and reads it.
+/// Finds the record, asks whether the user may write it as stored, locks it, reads it and
+/// compares its version with the one the caller expects. So a record the caller may not write
+/// is refused (and, by the server, answered as missing when they may not read it either)
+/// before its version is looked at, and a stale version is refused before the body is checked.
 async fn locate(
     conn: &mut PgConnection,
     schema: &Schema,
-    (shape, scope, key): (&Shape<'_>, Scope<'_>, Key<'_>),
+    (shape, scope, write): (&Shape<'_>, Scope<'_>, WriteTarget<'_>),
 ) -> Result<Target, RecordError> {
     let tenant = scope.principal.tenant_id.0;
     if shape.is_single() {
         let facts = single_facts(conn, shape, tenant).await?;
         allow(conn, schema, (scope, PermissionType::Write, Subject::New(&facts))).await?;
         lock(conn, shape, (tenant, None)).await?;
-        let before = load_single(conn, shape, tenant).await?;
-        return Ok(Target { id: None, name: String::new(), before });
+        let loaded = load_single(conn, shape, tenant).await?;
+        loaded.stamp.check(write.expected)?;
+        return Ok(Target { id: None, name: String::new(), before: loaded.record });
     }
-    let id = record_id(conn, shape, (tenant, key)).await?;
+    let id = record_id(conn, shape, (tenant, write.key)).await?;
     let subject = Subject::Stored(RecordKey::Id(id));
     allow(conn, schema, (scope, PermissionType::Write, subject)).await?;
     lock(conn, shape, (tenant, Some(id))).await?;
-    let before = load_record(conn, shape, (tenant, id)).await?;
-    Ok(Target { id: Some(id), name: record_name(&before), before })
+    let loaded = load_record(conn, shape, (tenant, id)).await?;
+    loaded.stamp.check(write.expected)?;
+    Ok(Target { id: Some(id), name: record_name(&loaded.record), before: loaded.record })
 }
 
 /// The body defaulted and checked, its `id` and `name` and fixed fields compared with the

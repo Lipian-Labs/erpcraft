@@ -15,6 +15,11 @@
 //! therefore not stored; its retry runs again, which is safe because the failure changed nothing.
 //! A key whose row has expired is claimed again as new.
 //!
+//! A stored response keeps what a replay must send again: the status, the envelope's `data`, a
+//! create's `Location`, and the record's version for `ETag` (erpcraft-db's
+//! `20261222090000_api_idempotency_response_etag.sql`), so a retry learns the version its write
+//! left exactly as the first answer told it.
+//!
 //! The claim and the save are erpcraft-db's functions `api_claim_idempotency_key` and
 //! `api_save_idempotency_response`, each one statement, run in the caller's transaction with the
 //! locking and serialization of the bare statements: the application role may read the table
@@ -24,13 +29,14 @@ use std::time::Duration;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
+use erpcraft_api::RecordVersion;
 use erpcraft_auth::Principal;
 use serde_json::Value;
 use sqlx::{PgConnection, PgExecutor};
 
 use super::key::{IdempotencyKey, REQUEST_HASH_BYTES};
 use crate::edge::RequestId;
-use crate::respond::{ServerError, empty_response, ok_response};
+use crate::respond::{ServerError, empty_response, ok_response, set_etag};
 
 /// The header a replayed response carries, set to `true`.
 pub const REPLAYED_HEADER: &str = "idempotency-replayed";
@@ -41,7 +47,8 @@ pub const REPLAYED_HEADER: &str = "idempotency-replayed";
 const CLAIM: &str = "SELECT api_claim_idempotency_key($1, $2, $3, $4, $5)";
 
 /// The live row of a key someone else claimed first.
-const FIND: &str = "SELECT request_hash, response_status, response_body, response_location \
+const FIND: &str = "SELECT request_hash, response_status, response_body, response_location, \
+            response_etag \
        FROM api_idempotency_keys \
       WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3";
 
@@ -51,8 +58,9 @@ const ANSWERED: &str = "SELECT EXISTS (SELECT FROM api_idempotency_keys \
       WHERE tenant_id = $1 AND user_id = $2 AND idempotency_key = $3 AND request_hash = $4 \
         AND expires_at > now() AND response_status IS NOT NULL)";
 
-/// Puts the response on the claimed row, only while it has none; true when it did.
-const SAVE: &str = "SELECT api_save_idempotency_response($1, $2, $3, $4, $5, $6)";
+/// Puts the response on the claimed row, only while it has none; true when it did. The
+/// seven-argument form, which keeps the `ETag` too.
+const SAVE: &str = "SELECT api_save_idempotency_response($1, $2, $3, $4, $5, $6, $7)";
 
 /// A write's successful response, as answered and as stored for replay.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +71,9 @@ pub(crate) struct Reply {
     pub(crate) data: Option<Value>,
     /// The `Location` header of a create.
     pub(crate) location: Option<String>,
+    /// The version of the record the answer carries, sent as `ETag`; `None` when it carries no
+    /// record (a delete, a password set, an attachment) or was stored before versions were.
+    pub(crate) etag: Option<RecordVersion>,
 }
 
 impl Reply {
@@ -72,6 +83,9 @@ impl Reply {
             Some(data) => ok_response(self.status, data, request_id),
             None => empty_response(self.status),
         };
+        if let Some(version) = &self.etag {
+            set_etag(&mut response, version);
+        }
         let headers = response.headers_mut();
         let location = self.location.and_then(|location| HeaderValue::try_from(location).ok());
         if let Some(value) = location {
@@ -136,12 +150,12 @@ pub(crate) async fn claim(
         .fetch_optional(&mut *conn)
         .await
         .map_err(ServerError::Database)?;
-    let (hash, status, body, location) =
+    let (hash, status, body, location, etag) =
         row.ok_or(ServerError::Internal("a conflicting idempotency key has no row"))?;
     if hash.as_slice() != claim.hash.as_slice() {
         return Ok(Claimed::Reused);
     }
-    Ok(Claimed::Replay(stored_reply(status, body, location)?))
+    Ok(Claimed::Replay(stored_reply(status, body, (location, etag))?))
 }
 
 /// Whether `request`'s key has a live row with a stored response to the same request (the same
@@ -193,6 +207,7 @@ pub(crate) async fn save(
         .bind(status)
         .bind(body)
         .bind(reply.location.as_deref())
+        .bind(reply.etag.as_ref().map(RecordVersion::to_entity_tag))
         .fetch_one(conn)
         .await
         .map_err(ServerError::Database)?;
@@ -203,13 +218,15 @@ pub(crate) async fn save(
     }
 }
 
-/// A stored key's row: its request hash, and the response's status, body and location.
-type StoredRow = (Vec<u8>, Option<i16>, Option<String>, Option<String>);
+/// A stored key's row: its request hash, and the response's status, body, location and `ETag`.
+type StoredRow = (Vec<u8>, Option<i16>, Option<String>, Option<String>, Option<String>);
 
+/// The stored response as a [`Reply`]. A stored `ETag` that is not one strong tag (which the
+/// server never stores) is an internal error rather than a replay without it.
 fn stored_reply(
     status: Option<i16>,
     body: Option<String>,
-    location: Option<String>,
+    (location, etag): (Option<String>, Option<String>),
 ) -> Result<Reply, ServerError> {
     let status = status
         .and_then(|status| u16::try_from(status).ok())
@@ -219,7 +236,13 @@ fn stored_reply(
         body.map(|text| serde_json::from_str::<Value>(&text)).transpose().map_err(|source| {
             ServerError::StoredJson { what: "a stored idempotent response is not JSON", source }
         })?;
-    Ok(Reply { status, data, location })
+    let etag = etag
+        .map(|tag| {
+            RecordVersion::from_entity_tag(&tag)
+                .ok_or(ServerError::Internal("a stored idempotent response has a bad ETag"))
+        })
+        .transpose()?;
+    Ok(Reply { status, data, location, etag })
 }
 
 #[cfg(test)]
@@ -231,25 +254,30 @@ mod tests {
         let reply = stored_reply(
             Some(201),
             Some(r#"{"name":"Acme"}"#.to_owned()),
-            Some("/api/v1/companies/Acme".to_owned()),
+            (Some("/api/v1/companies/Acme".to_owned()), Some("\"1765612345678901\"".to_owned())),
         )
         .unwrap();
         assert_eq!(reply.status, StatusCode::CREATED);
         assert_eq!(reply.data, Some(serde_json::json!({"name": "Acme"})));
-        assert!(stored_reply(None, None, None).is_err());
-        assert!(stored_reply(Some(204), Some("not json".to_owned()), None).is_err());
-        assert_eq!(stored_reply(Some(204), None, None).unwrap().data, None);
+        assert_eq!(reply.etag, RecordVersion::new("1765612345678901"));
+        assert!(stored_reply(None, None, (None, None)).is_err());
+        assert!(stored_reply(Some(204), Some("not json".to_owned()), (None, None)).is_err());
+        assert!(stored_reply(Some(204), None, (None, Some("W/\"7\"".to_owned()))).is_err());
+        let empty = stored_reply(Some(204), None, (None, None)).unwrap();
+        assert_eq!((empty.data, empty.etag), (None, None));
     }
 
     #[test]
-    fn a_replay_is_marked_and_keeps_its_location() {
+    fn a_replay_is_marked_and_keeps_its_location_and_etag() {
         let reply = Reply {
             status: StatusCode::CREATED,
             data: Some(serde_json::json!({})),
             location: Some("/api/v1/companies/Acme".to_owned()),
+            etag: RecordVersion::new("1765612345678901"),
         };
         let response = reply.respond(&RequestId::fresh(), true);
         assert_eq!(response.headers().get(REPLAYED_HEADER).unwrap(), "true");
         assert_eq!(response.headers().get(header::LOCATION).unwrap(), "/api/v1/companies/Acme");
+        assert_eq!(response.headers().get(header::ETAG).unwrap(), "\"1765612345678901\"");
     }
 }

@@ -55,5 +55,9 @@ required-features = ["postgres-tests"]
 name = "series_names"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "versions"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

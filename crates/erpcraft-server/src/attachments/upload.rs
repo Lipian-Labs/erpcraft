@@ -129,5 +129,5 @@ pub(crate) async fn upload_file(
         ServerError::StoredJson { what: "an attachment could not be written as JSON", source }
     })?;
     let location = Some(file_location(attachment.id));
-    Ok(Reply { status: StatusCode::CREATED, data: Some(data), location })
+    Ok(Reply { status: StatusCode::CREATED, data: Some(data), location, etag: None })
 }

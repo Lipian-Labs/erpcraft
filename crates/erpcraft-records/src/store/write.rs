@@ -12,9 +12,10 @@ use crate::error::RecordError;
 use crate::policy::Operation;
 use crate::shape::{ChildTable, Column, Shape};
 use crate::sql::{
-    Changes, NameValue, SqlValue, bind_all, delete_record, delete_rows, insert_record, insert_row,
-    update_record,
+    Changes, DeleteIf, NameValue, SqlValue, bind_all, delete_record, delete_rows, insert_record,
+    insert_row, update_record,
 };
+use crate::version::Stamp;
 
 /// A new record's name: bound, or made by the database.
 #[derive(Debug, Clone)]
@@ -129,26 +130,36 @@ pub(crate) async fn write_rows(
     Ok(())
 }
 
-/// Deletes the standalone record `id` of `shape` in `tenant`; its rows go with it.
+/// Deletes the standalone record `id` of `shape` in `tenant`, only while its version is
+/// `only_at` when that is given; its rows go with it. The version is compared in the delete's
+/// own statement, so a change committed since the caller read the record (which a delete does
+/// not lock first) cannot slip between the comparison and the delete.
 ///
 /// # Errors
-/// [`RecordError::NotFound`] if no row was deleted; the database's refusal (a record still
-/// linked to) as [`RecordError::Conflict`]; [`RecordError::Database`].
+/// [`RecordError::NotFound`] if no row was deleted and no version was given, and
+/// [`RecordError::PreconditionFailed`] if one was (the record changed or went meanwhile); the
+/// database's refusal (a record still linked to) as [`RecordError::Conflict`];
+/// [`RecordError::Database`].
 pub(crate) async fn delete(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
-    (tenant, id): (i64, i64),
+    (tenant, id, only_at): (i64, i64, Option<Stamp>),
 ) -> Result<(), RecordError> {
-    let done = sqlx::query(AssertSqlSafe(delete_record(shape)))
-        .bind(tenant)
-        .bind(id)
+    let condition = if only_at.is_some() { DeleteIf::Version } else { DeleteIf::Any };
+    let mut query =
+        sqlx::query(AssertSqlSafe(delete_record(shape, condition))).bind(tenant).bind(id);
+    if let Some(Stamp(micros)) = only_at {
+        query = query.bind(micros);
+    }
+    let done = query
         .execute(&mut *conn)
         .await
         .map_err(|error| map_write_error(error, shape, Operation::Delete))?;
-    if done.rows_affected() == 0 {
-        return Err(RecordError::NotFound);
+    match (done.rows_affected(), only_at) {
+        (0, None) => Err(RecordError::NotFound),
+        (0, Some(_)) => Err(RecordError::PreconditionFailed),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The writable columns of `columns` and their values, leaving read-only ones out.
