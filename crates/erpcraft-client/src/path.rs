@@ -39,11 +39,21 @@ pub(crate) fn record_path(record_type: &str, record: RecordRef<'_>) -> Result<St
     }
 }
 
-/// The path of a record type's description, by the record type's identifier: lower case
-/// letters, digits and `_`, as every record type's name is, so it needs no encoding.
+/// The longest record type identifier (`erpcraft-meta`'s limit, Postgres's for a name).
+const MAX_RECORD_TYPE_NAME: usize = 63;
+
+/// The path of a record type's description, by the record type's identifier, as every record
+/// type's name is: 1 to 63 bytes of lower case letters, digits and `_`, starting with a letter,
+/// without `__`. It needs no encoding, and a name that is none is refused before anything is
+/// sent.
 pub(crate) fn record_type_description_path(name: &str) -> Result<String, ClientError> {
+    // The length first, so a long input is neither scanned nor copied.
+    if name.len() > MAX_RECORD_TYPE_NAME {
+        return Err(ClientError::InvalidPath(String::new()));
+    }
     let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
-    if name.is_empty() || !name.bytes().all(allowed) {
+    let starts_with_letter = name.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase());
+    if !starts_with_letter || !name.bytes().all(allowed) || name.contains("__") {
         return Err(ClientError::InvalidPath(name.to_owned()));
     }
     Ok(record_type_path(name))
@@ -136,7 +146,12 @@ mod tests {
     fn a_record_types_description_is_named_by_its_identifier() {
         let path = record_type_description_path("tenant_settings").unwrap();
         assert_eq!(path, "/api/v1/meta/record-types/tenant_settings");
-        for name in ["", "Company", "tenant-settings", "a/b", "..", "a%2Fb"] {
+        let longest = "a".repeat(63);
+        assert!(record_type_description_path(&longest).is_ok());
+        let too_long = "a".repeat(64);
+        let refused_names =
+            ["", "Company", "tenant-settings", "a/b", "..", "a%2Fb", "1abc", "_abc", "a__b"];
+        for name in refused_names.into_iter().chain([too_long.as_str()]) {
             let refused = record_type_description_path(name);
             assert!(matches!(refused, Err(ClientError::InvalidPath(_))), "{name:?}");
         }

@@ -8,7 +8,8 @@
 //! - `GET /api/v1/meta/record-types/{name}`: one record type's list and form views, the caller's
 //!   rights and each field's access. A record type the caller has no right on, a child record
 //!   type and a name no record type has are answered alike (`404 NOT_FOUND`, "No such record
-//!   type."), after the same queries, so the answer says nothing about which names exist.
+//!   type."), after the same queries, so the answer says nothing about what a tenant's rules
+//!   grant. The names themselves are no secret: a description names its links' record types.
 //!
 //! Both read the caller's roles and the tenant's rules for every record type in one
 //! `REPEATABLE READ, READ ONLY` transaction (`erpcraft_permissions::record_type_rights`, three
