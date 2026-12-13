@@ -240,7 +240,7 @@ fn a_left_retry_that_settles_nothing_makes_the_list_load_again() {
 
 /// `count` changes to other companies (ids from 10), announced by the feed.
 fn changes_to_others(shell: &mut Shell, count: i64) {
-    for id in 10..10 + count {
+    for id in (10_i64..).take(usize::try_from(count).unwrap()) {
         let changed = Event::Changed {
             record_type: "company".to_owned(),
             id: Some(id),
