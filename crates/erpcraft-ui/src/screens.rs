@@ -104,8 +104,9 @@ impl Screens {
     /// [`Screens::handle`] on the foreground executor. An outcome that arrives after the view
     /// was closed is dropped.
     fn run(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
-        for Effect { id, request } in effects {
-            let pending = self.backend.run(request);
+        for effect in effects {
+            let id = effect.id;
+            let pending = self.backend.run(effect);
             cx.spawn(async move |screens, cx| {
                 let outcome = pending.await;
                 let event = Event::Answered { id, outcome };

@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use erpcraft_ui_model::{Answer, Failure, Request};
+use erpcraft_ui_model::{Answer, Effect, Failure};
 
 /// What a request gave: the answer, or why there is none.
 pub type Outcome = Result<Answer, Failure>;
@@ -18,7 +18,13 @@ pub type PendingOutcome = Pin<Box<dyn Future<Output = Outcome>>>;
 
 /// Makes the requests the screens ask for.
 pub trait Backend: 'static {
-    /// Starts `request` and gives its outcome when it is done. The work itself may run anywhere
-    /// (a runtime of the backend's own, the browser's event loop); the future only waits for it.
-    fn run(&self, request: Request) -> PendingOutcome;
+    /// Starts `effect`'s request and gives its outcome when it is done. The work itself may run
+    /// anywhere (a runtime of the backend's own, the browser's event loop); the future only
+    /// waits for it.
+    ///
+    /// The whole effect comes, not only its request: a write is sent with an idempotency key
+    /// the backend keeps under the effect's `id`, and an effect whose `retry_of` names a first
+    /// attempt is that same write again, to be sent with the first attempt's key, so a server
+    /// that applied it answers with the stored result instead of applying it twice.
+    fn run(&self, effect: Effect) -> PendingOutcome;
 }

@@ -38,5 +38,6 @@ pub fn action_id(action: Action) -> &'static str {
         Action::Save => "action-save",
         Action::Discard => "action-discard",
         Action::Delete => "action-delete",
+        Action::Retry => "action-retry",
     }
 }
