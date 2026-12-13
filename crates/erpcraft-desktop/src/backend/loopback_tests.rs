@@ -10,7 +10,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use erpcraft_api::{ApiError, ErrorCode, Record, SignInRequest};
 use erpcraft_client::{Client, RetryPolicy};
@@ -21,6 +23,7 @@ use erpcraft_ui_model::{
 use tokio::runtime::{Builder, Runtime};
 
 use super::ClientBackend;
+use super::keys::{Clock, FakeClock, WriteKeys};
 
 const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
 const REFRESH: &str = "POST /api/v1/auth/refresh";
@@ -60,6 +63,14 @@ const STALE: &str = concat!(
     r#"{"data":null,"error":{"code":"PRECONDITION_FAILED","#,
     r#""message":"The record has changed since it was read.","details":[]},"#,
     r#""meta":{"request_id":"r4","cursor":null,"has_more":null}}"#,
+);
+
+/// The server's rate limit.
+const RATE_LIMITED_MESSAGE: &str = "Too many requests; try again shortly.";
+const RATE_LIMITED: &str = concat!(
+    r#"{"data":null,"error":{"code":"RATE_LIMITED","#,
+    r#""message":"Too many requests; try again shortly.","details":[]},"#,
+    r#""meta":{"request_id":"r5","cursor":null,"has_more":null}}"#,
 );
 
 /// What the server does with a request.
@@ -165,6 +176,11 @@ struct Harness {
 impl Harness {
     /// Starts the server and signs in through the backend.
     fn signed_in(script: Script) -> Self {
+        Self::signed_in_with(script, WriteKeys::default())
+    }
+
+    /// As [`Harness::signed_in`], the backend keeping its write keys in `keys`.
+    fn signed_in_with(script: Script, keys: WriteKeys) -> Self {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -172,7 +188,9 @@ impl Harness {
             let _entered = runtime.enter();
             Client::new(&format!("http://{address}")).unwrap().with_retry_policy(RetryPolicy::NONE)
         };
-        let backend = ClientBackend::new(client.clone(), runtime.handle().clone());
+        let runtime_handle = runtime.handle().clone();
+        let backend =
+            ClientBackend { client: client.clone(), runtime: runtime_handle, keys: Arc::new(keys) };
         let server = serve(listener, script);
         let harness = Self { runtime, client, backend, address, server };
         let signed_in = harness.run(first_attempt(1, Request::SignIn(credentials())));
@@ -329,4 +347,81 @@ fn a_request_refused_with_an_expired_token_is_refreshed_and_sent_again() {
     // Refused again after the refresh: the session is over.
     assert_eq!(harness.run(first_attempt(2, list)), Err(Failure::SignedOut));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, LIST, REFRESH, LIST]);
+}
+
+/// A retry of write 2 (the first attempt of [`update`]) as effect `id`.
+fn retry_of_two(id: u64) -> Effect {
+    Effect { id: RequestId(id), request: update(), retry_of: Some(RequestId(2)) }
+}
+
+/// The idempotency keys of the updates in `seen`, in order.
+fn update_keys(seen: &[Seen]) -> Vec<Option<&str>> {
+    let updates = seen.iter().filter(|request| request.target == UPDATE_BY_ID);
+    updates.map(|request| request.header("idempotency-key")).collect()
+}
+
+#[test]
+fn a_rate_limited_retry_keeps_the_first_attempts_key() {
+    // Lost, then rate limited, then answered.
+    let harness = Harness::signed_in(|_, before| match before {
+        0 => Reply::Close,
+        1 => Reply::Answer { status: "429 Too Many Requests", etag: None, body: RATE_LIMITED },
+        _ => Reply::Answer { status: "200 OK", etag: Some(NEXT_VERSION_TAG), body: RECORD },
+    });
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
+    let limited = ApiError::new(ErrorCode::RateLimited, RATE_LIMITED_MESSAGE);
+    assert_eq!(harness.run(retry_of_two(3)), Err(Failure::Refused(limited)));
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(NEXT_VERSION) };
+    assert_eq!(harness.run(retry_of_two(4)), Ok(expected));
+    let seen = harness.requests();
+    let keys = update_keys(&seen);
+    assert_eq!(keys.len(), 3);
+    assert!(keys[0].is_some_and(|key| !key.is_empty()));
+    assert_eq!(keys[1], keys[0]);
+    assert_eq!(keys[2], keys[0]);
+}
+
+#[test]
+fn a_retry_whose_connection_was_refused_keeps_the_key_for_the_next() {
+    let Harness { runtime, backend, address, server, .. } = Harness::signed_in(|_, _| Reply::Close);
+    assert_eq!(
+        runtime.block_on(backend.run(first_attempt(2, update()))),
+        Err(Failure::OutcomeUnknown)
+    );
+    let before = stop(address, server);
+    // The server is down: the retry's connection is refused, and nothing was sent.
+    assert_eq!(runtime.block_on(backend.run(retry_of_two(3))), Err(Failure::Unreachable));
+    // The server is back on the same address and answers this time.
+    let back = serve(TcpListener::bind(address).unwrap(), |_, _| Reply::Answer {
+        status: "200 OK",
+        etag: Some(NEXT_VERSION_TAG),
+        body: RECORD,
+    });
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(NEXT_VERSION) };
+    assert_eq!(runtime.block_on(backend.run(retry_of_two(4))), Ok(expected));
+    let after = stop(address, back);
+    assert_eq!(targets(&before), [SIGN_IN, UPDATE_BY_ID]);
+    assert_eq!(targets(&after), [UPDATE_BY_ID]);
+    let first_key = update_keys(&before)[0];
+    assert!(first_key.is_some_and(|key| !key.is_empty()));
+    assert_eq!(update_keys(&after)[0], first_key);
+}
+
+#[test]
+fn a_retry_past_the_replay_window_cannot_be_made_and_sends_nothing() {
+    let clock = FakeClock::new();
+    let keys = WriteKeys::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    let harness = Harness::signed_in_with(|_, _| Reply::Close, keys);
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
+    clock.advance(Duration::from_secs(25 * 60));
+    assert_eq!(harness.run(retry_of_two(3)), Err(Failure::CannotRetry));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, UPDATE_BY_ID]);
+}
+
+#[test]
+fn a_retry_of_a_write_whose_key_is_not_kept_cannot_be_made_and_sends_nothing() {
+    let harness = Harness::signed_in(|_, _| Reply::Close);
+    // Write 2 was never sent through this backend, so it has no key.
+    assert_eq!(harness.run(retry_of_two(3)), Err(Failure::CannotRetry));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN]);
 }
