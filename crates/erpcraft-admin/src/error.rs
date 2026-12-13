@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::cli::UsageError;
 use crate::connect::DATABASE_URL_VAR;
+use crate::endpoint::RemoteEndpoint;
 use crate::exit::Exit;
 use crate::password::PasswordError;
 use crate::privileges::MissingPrivilege;
@@ -25,14 +26,14 @@ pub enum AdminError {
     /// password and all.
     #[error("{var} is not a valid Postgres URL", var = DATABASE_URL_VAR)]
     DatabaseUrlInvalid,
-    /// The URL names another machine without saying its TLS mode, so the runner's password could
-    /// travel in clear (sqlx's default, `prefer`, falls back to plaintext).
+    /// The connection would leave this machine without the URL naming its TLS mode, so the
+    /// runner's password could travel in clear (sqlx's default, `prefer`, falls back to plaintext).
     #[error(
-        "{var} names a database on another machine without sslmode: add sslmode=verify-full to \
-         it (or name a weaker mode on purpose), so the runner's password never travels in clear",
+        "{var} reaches {0} without naming sslmode: add sslmode=verify-full to the URL (or name a \
+         weaker mode on purpose), so the runner's password never travels in clear",
         var = DATABASE_URL_VAR
     )]
-    DatabaseUrlWithoutTls,
+    DatabaseUrlWithoutTls(RemoteEndpoint),
     /// The database could not be reached or refused the login.
     #[error("could not connect to the database named by {var}", var = DATABASE_URL_VAR)]
     Connect(#[source] sqlx::Error),

@@ -6,6 +6,7 @@
 
 pub mod cli;
 pub mod connect;
+pub mod endpoint;
 pub mod error;
 pub mod exit;
 pub mod migrate;

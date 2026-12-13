@@ -36,6 +36,9 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "tls-native-tls",
 ] }
 thiserror = "2"
+# The URL parser sqlx itself uses (sqlx-core's `Url`), so the TLS guard reads the query exactly
+# as sqlx does: percent-decoded, without the fragment (MIT or Apache-2.0).
+url = "2.5.9"
 # One thread is enough for a program that does one thing at a time; `rt` also runs
 # erpcraft-auth's hashing on the blocking threads.
 tokio = { version = "1.54.1", features = ["macros", "rt"] }

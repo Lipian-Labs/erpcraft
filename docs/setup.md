@@ -50,7 +50,7 @@ read -rs ERPCRAFT_ADMIN_DATABASE_URL   # paste postgres://erpcraft_runner:<passw
 export ERPCRAFT_ADMIN_DATABASE_URL
 ```
 
-A URL whose host is another machine must say its TLS mode, for example `postgres://erpcraft_runner:<password>@db.example.com:5432/erpcraft?sslmode=verify-full` (with `sslrootcert=<file>` when the server's certificate is not signed by an authority the system trusts). sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the runner's password in clear, so `erpcraft-admin` refuses such a URL unless it names a mode; a weaker one (`require`, even `disable`) is yours to choose. `localhost`, a loopback address and a Unix socket need none.
+A URL whose host is another machine must say its TLS mode, for example `postgres://erpcraft_runner:<password>@db.example.com:5432/erpcraft?sslmode=verify-full` (with `sslrootcert=<file>` when the server's certificate is not signed by an authority the system trusts). sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the runner's password in clear, so `erpcraft-admin` refuses such a URL unless its query names a mode; a weaker one (`require`, even `disable`) is yours to choose. `localhost`, a loopback address and a Unix socket need none. The check follows where the connection really goes: a `hostaddr` parameter in the URL, or a `PGHOSTADDR` variable inherited from your environment, that points at another machine needs a mode too, whatever the host says. A mode set only in `PGSSLMODE`, or written after a `#`, does not count.
 
 ## 3. Run the migrations
 
@@ -114,10 +114,10 @@ unset ERPCRAFT_ADMIN_DATABASE_URL
 
 The server must never see `ERPCRAFT_ADMIN_DATABASE_URL`: a process inherits its parent's environment, and that URL lets its holder change the schema and create users. Start the server from a shell that never had it, and never put it in the server's service environment (a systemd unit's `Environment=` or `EnvironmentFile=`, a container's variables).
 
-Run the server as a system user of its own, and give it a folder for attachments' content that it can write and others cannot read:
+Run the server as a system user of its own, with a group of the same name (`--user-group` creates it whatever the system's default for new users says), and give it a folder for attachments' content that it can write and others cannot read:
 
 ```sh
-sudo useradd --system --home-dir /var/lib/erpcraft --shell /usr/sbin/nologin erpcraft
+sudo useradd --system --user-group --home-dir /var/lib/erpcraft --shell /usr/sbin/nologin erpcraft
 sudo install -d -o erpcraft -g erpcraft -m 750 /var/lib/erpcraft /var/lib/erpcraft/files
 ```
 
