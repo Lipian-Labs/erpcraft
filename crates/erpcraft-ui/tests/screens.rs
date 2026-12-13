@@ -43,7 +43,11 @@ impl Script {
     }
 }
 
+/// Gives the script's snapshot and keeps drafts as the screen model does: a taken `SetField`
+/// shows exactly the value sent (a secret never shows), and `Discard` puts the script's
+/// snapshot back.
 struct ScriptedModel {
+    script: Snapshot,
     snapshot: Snapshot,
     reply: Result<Vec<Effect>, CommandError>,
     log: Rc<RefCell<Log>>,
@@ -55,8 +59,22 @@ impl ScreenModel for ScriptedModel {
     }
 
     fn dispatch(&mut self, command: Command) -> Result<Vec<Effect>, CommandError> {
-        self.log.borrow_mut().commands.push(command);
-        self.reply.clone()
+        self.log.borrow_mut().commands.push(command.clone());
+        let reply = self.reply.clone();
+        if reply.is_ok() {
+            match command {
+                Command::SetField { name, value } => {
+                    let fields =
+                        self.snapshot.sections.iter_mut().flat_map(|s| s.fields.iter_mut());
+                    for field in fields.filter(|field| field.name == name && !field.secret) {
+                        field.value = value.clone();
+                    }
+                }
+                Command::Invoke { action: Action::Discard } => self.snapshot = self.script.clone(),
+                _ => {}
+            }
+        }
+        reply
     }
 
     fn handle(&mut self, event: Event) -> Vec<Effect> {
@@ -81,7 +99,12 @@ impl Backend for ScriptedBackend {
 fn open(cx: &mut TestAppContext, script: Script) -> (WindowHandle<Root>, Rc<RefCell<Log>>) {
     cx.update(gpui_kit::init);
     let log = Rc::new(RefCell::new(Log::default()));
-    let model = ScriptedModel { snapshot: script.snapshot, reply: script.reply, log: log.clone() };
+    let model = ScriptedModel {
+        script: script.snapshot.clone(),
+        snapshot: script.snapshot,
+        reply: script.reply,
+        log: log.clone(),
+    };
     let backend = ScriptedBackend { answer: script.answer, log: log.clone() };
     let window = cx.open_window(size(px(1024.), px(768.)), |window, cx| {
         let screens = cx.new(|_| Screens::new(model, backend));
@@ -107,8 +130,8 @@ fn action(action: Action, label: &str, enabled: bool) -> ActionState {
     ActionState { action, label: label.to_owned(), enabled }
 }
 
-/// A company's form: a name, an abbreviation, a head count, a checkbox; Save and a disabled
-/// Delete.
+/// A company's form: a name, an abbreviation, a head count, a checkbox; Save, Discard and a
+/// disabled Delete.
 fn company_form() -> Snapshot {
     Snapshot {
         route: Route::Form { record_type: "company".to_owned(), name: Some("Acme Ltd".to_owned()) },
@@ -131,7 +154,11 @@ fn company_form() -> Snapshot {
             ],
         }],
         table: None,
-        actions: vec![action(Action::Save, "Save", true), action(Action::Delete, "Delete", false)],
+        actions: vec![
+            action(Action::Save, "Save", true),
+            action(Action::Discard, "Discard", true),
+            action(Action::Delete, "Delete", false),
+        ],
     }
 }
 
@@ -365,4 +392,55 @@ fn the_notice_and_a_fields_error_are_shown(cx: &mut TestAppContext) {
         assert_eq!(window.find(field_error_id("abbr")).label(), Some("Must be filled."));
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_number_typed_with_a_leading_zero_is_not_overwritten(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("employees"), cx);
+        window.input("012", cx);
+        window.render_frame(cx);
+        // The model holds 12 and the text means 12: the user's `012` stays as typed.
+        assert_eq!(window.find(field_id("employees")).value(), Some("012"));
+    })
+    .unwrap();
+    let expected = [0, 1, 12]
+        .map(|number| Command::SetField { name: "employees".to_owned(), value: json!(number) });
+    assert_eq!(log.borrow().commands, expected);
+}
+
+#[gpui_kit::test]
+fn discard_puts_back_what_the_model_holds(cx: &mut TestAppContext) {
+    let (window, _log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("company_name"), cx);
+        window.input("ZZ", cx);
+        assert_ne!(window.find(field_id("company_name")).value(), Some("Acme Ltd"));
+        window.click(action_id(Action::Discard), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(field_id("company_name")).value(), Some("Acme Ltd"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_sent_sign_in_form_empties_the_password(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(sign_in_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("password"), cx);
+        window.input("pw", cx);
+        window.click(action_id(Action::SignIn), cx);
+        window.render_frame(cx);
+        // A masked input reports no value, so the password's text is read through what typing
+        // into it sends: only the new character, the sent password is gone.
+        window.click(field_id("password"), cx);
+        window.input("x", cx);
+    })
+    .unwrap();
+    let expected = Command::SetField { name: "password".to_owned(), value: json!("x") };
+    assert_eq!(log.borrow().commands.last(), Some(&expected));
 }

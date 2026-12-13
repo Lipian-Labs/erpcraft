@@ -9,8 +9,10 @@
 mod address;
 mod backend;
 
+use std::cell::Cell;
 use std::io::Write as _;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use erpcraft_client::{Client, ClientError};
 use erpcraft_ui::Screens;
@@ -18,7 +20,7 @@ use erpcraft_ui_model::Shell;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, WindowBounds, WindowOptions, px, size};
 
-use crate::address::{AddressError, SERVER_URL_VARIABLE, server_url};
+use crate::address::{AddressError, server_url_from_environment};
 use crate::backend::ClientBackend;
 
 /// The window's width when it opens, in logical pixels.
@@ -38,6 +40,9 @@ enum StartError {
     /// The client refused the URL, or could not be built.
     #[error("{0}")]
     Client(#[source] ClientError),
+    /// The window could not be opened (no display, no graphics device); the reason is GPUI's.
+    #[error("the window could not be opened: {0}")]
+    Window(String),
 }
 
 fn main() -> ExitCode {
@@ -55,7 +60,7 @@ fn main() -> ExitCode {
 /// Reads the server's URL, starts the runtime and the client, and runs the window until it is
 /// closed.
 fn start() -> Result<(), StartError> {
-    let url = server_url(std::env::args().nth(1), std::env::var(SERVER_URL_VARIABLE).ok())?;
+    let url = server_url_from_environment()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -65,12 +70,15 @@ fn start() -> Result<(), StartError> {
         let _entered = runtime.enter();
         Client::new(&url).map_err(StartError::Client)?
     };
-    run_window(ClientBackend::new(client, runtime.handle().clone()));
-    Ok(())
+    run_window(ClientBackend::new(client, runtime.handle().clone()))
 }
 
-/// Opens the application and its one window, and returns when the window is closed.
-fn run_window(backend: ClientBackend) {
+/// Opens the application and its one window, and returns when the window is closed. If the
+/// window cannot be opened the application quits at once and the reason comes back as an
+/// error, carried out of `run` (which returns nothing) through a cell the start-up task fills.
+fn run_window(backend: ClientBackend) -> Result<(), StartError> {
+    let not_opened: Rc<Cell<Option<String>>> = Rc::default();
+    let reason = Rc::clone(&not_opened);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _closed| {
@@ -80,11 +88,21 @@ fn run_window(backend: ClientBackend) {
         })
         .detach();
         let options = window_options(cx);
-        gpui_kit::open_window(options, cx, move |_, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |_, cx| {
             cx.new(|_| Screens::new(Shell::new(), backend))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                reason.set(Some(format!("{error:#}")));
+                cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
+    match not_opened.take() {
+        Some(reason) => Err(StartError::Window(reason)),
+        None => Ok(()),
+    }
 }
 
 /// A window of the opening size, centred on the main display.

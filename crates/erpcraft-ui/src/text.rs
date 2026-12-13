@@ -54,7 +54,8 @@ pub(crate) fn always_read_only(kind: &FieldKind) -> bool {
 pub(crate) fn placeholder(kind: &FieldKind) -> Option<&'static str> {
     match kind {
         FieldKind::Date => Some("YYYY-MM-DD"),
-        FieldKind::Currency { .. } => Some("0.00"),
+        // The model takes an amount as a whole number of minor units (cents), as a string.
+        FieldKind::Currency { .. } => Some("0 (minor units)"),
         FieldKind::Table { .. } => Some("JSON rows"),
         _ => None,
     }
@@ -123,6 +124,14 @@ mod tests {
         for (kind, editor) in table {
             assert_eq!(editor_for(&kind), editor, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn hints_say_what_the_model_takes() {
+        let currency = FieldKind::Currency { currency_field: "currency".to_owned() };
+        assert_eq!(placeholder(&currency), Some("0 (minor units)"));
+        assert_eq!(placeholder(&FieldKind::Date), Some("YYYY-MM-DD"));
+        assert_eq!(placeholder(&FieldKind::Text), None);
     }
 
     #[test]

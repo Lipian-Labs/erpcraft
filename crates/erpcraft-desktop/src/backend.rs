@@ -49,8 +49,8 @@ async fn perform(client: &Client, request: Request) -> Outcome {
     let signing_in = matches!(request, Request::SignIn(_));
     match call(client, &request).await {
         Err(error) if !signing_in && error.code() == Some(ErrorCode::Unauthenticated) => {
-            if client.refresh().await.is_err() {
-                return Err(Failure::SignedOut);
+            if let Err(refused) = client.refresh().await {
+                return Err(refresh_failure(&refused));
             }
             call(client, &request).await.map_err(|error| failure(&error, false))
         }
@@ -130,9 +130,56 @@ fn failure(cause: &ClientError, signing_in: bool) -> Failure {
     }
 }
 
+/// What the screens are told when the refresh after an expired access token failed. Only a
+/// session that is gone signs the user out (and drops what the screen holds): no session to
+/// refresh, a refresh token a lost refresh may have spent, credentials replaced meanwhile, or
+/// the server refusing the refresh token (`UNAUTHENTICATED`, or `FORBIDDEN` for a user who may
+/// no longer sign in). A rate limit, a server failure or no connection may pass, so the screen
+/// keeps its form: the server's error is shown, or the server is unreachable.
+fn refresh_failure(cause: &ClientError) -> Failure {
+    match cause {
+        ClientError::NotSignedIn | ClientError::RefreshSpent | ClientError::CredentialsChanged => {
+            Failure::SignedOut
+        }
+        ClientError::Api { error, .. }
+            if matches!(error.code, ErrorCode::Unauthenticated | ErrorCode::Forbidden) =>
+        {
+            Failure::SignedOut
+        }
+        ClientError::Api { error, .. } => Failure::Refused(error.clone()),
+        _ => Failure::Unreachable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_refused_for_a_gone_session_signs_out() {
+        for code in [ErrorCode::Unauthenticated, ErrorCode::Forbidden] {
+            assert_eq!(refresh_failure(&api_error(code)), Failure::SignedOut, "{code:?}");
+        }
+        for gone in
+            [ClientError::NotSignedIn, ClientError::RefreshSpent, ClientError::CredentialsChanged]
+        {
+            assert_eq!(refresh_failure(&gone), Failure::SignedOut);
+        }
+    }
+
+    #[test]
+    fn a_refresh_that_may_pass_keeps_the_form() {
+        assert_eq!(
+            refresh_failure(&api_error(ErrorCode::RateLimited)),
+            Failure::Refused(ApiError::new(ErrorCode::RateLimited, "Refused."))
+        );
+        assert_eq!(
+            refresh_failure(&api_error(ErrorCode::Unavailable)),
+            Failure::Refused(ApiError::new(ErrorCode::Unavailable, "Refused."))
+        );
+        let proxy = ClientError::Http { status: 502, request_id: None, idempotency_key: None };
+        assert_eq!(refresh_failure(&proxy), Failure::Unreachable);
+    }
 
     fn api_error(code: ErrorCode) -> ClientError {
         ClientError::Api {

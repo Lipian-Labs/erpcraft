@@ -6,6 +6,7 @@
 use erpcraft_ui_model::{Action, Command, CommandError, Effect, Event, Route, Snapshot};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Window};
+use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::draw::Painter;
@@ -48,14 +49,40 @@ impl Screens {
     /// Sends `command` to the model: the one way in for buttons, keys, typing and rows. Its
     /// effects are run; a refusal is shown, and stays until a later command is taken.
     pub fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
-        match self.model.dispatch(command) {
+        self.take(command, cx);
+    }
+
+    /// An edit typed or chosen in a field's widget: sent as `SetField`, and when the model takes
+    /// it, the widget remembers the value the model now holds, so the snapshot's value is not
+    /// pushed back over what the user is typing.
+    pub(crate) fn set_field(&mut self, name: String, value: Value, cx: &mut Context<Self>) {
+        let command = Command::SetField { name: name.clone(), value };
+        if self.take(command, cx) {
+            let held = field_value(&self.model.snapshot(), &name).unwrap_or(Value::Null);
+            self.widgets.know(&name, held);
+        }
+    }
+
+    /// Sends `command` to the model and runs its effects; shows a refusal. True when the model
+    /// took it. Any command taken other than an edit consumes or drops what secret inputs hold.
+    fn take(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        let is_edit = matches!(command, Command::SetField { .. });
+        let taken = match self.model.dispatch(command) {
             Ok(effects) => {
                 self.refusal = None;
                 self.run(effects, cx);
+                true
             }
-            Err(refusal) => self.refusal = Some(refusal),
+            Err(refusal) => {
+                self.refusal = Some(refusal);
+                false
+            }
+        };
+        if taken && !is_edit {
+            self.widgets.drop_secrets();
         }
         cx.notify();
+        taken
     }
 
     /// Gives `event` to the model (an outcome, or a change the server announced) and runs the
@@ -101,4 +128,14 @@ impl Render for Screens {
         let painter = Painter::new(&snapshot, &self.widgets, self.refusal.as_ref());
         painter.screen(cx)
     }
+}
+
+/// The value `snapshot` shows for the field `name`, if it has one.
+fn field_value(snapshot: &Snapshot, name: &str) -> Option<Value> {
+    snapshot
+        .sections
+        .iter()
+        .flat_map(|section| section.fields.iter())
+        .find(|field| field.name == name)
+        .map(|field| field.value.clone())
 }

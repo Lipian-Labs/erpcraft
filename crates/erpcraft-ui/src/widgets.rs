@@ -2,17 +2,25 @@
 //! The input widgets the open screen's fields need, kept between frames, since a GPUI text
 //! input or select holds its own editing state (the text being typed, the caret, the open
 //! menu). That editing state is all they keep: every edit is sent at once as a
-//! [`Command::SetField`], and the field's value is always the snapshot's.
+//! [`erpcraft_ui_model::Command::SetField`], and the field's value is always the snapshot's.
 //!
 //! A widget is made when its field first appears, and all are dropped when the screen changes.
-//! The snapshot's value is put into a widget only when it differs from the value last put
-//! there, so text the screen refused (a number half typed) stays where the user is typing
-//! instead of being overwritten on every frame.
+//! Each widget remembers the value the model is known to hold for its field: the snapshot's
+//! value when the widget was made or last filled, and the snapshot's value right after each of
+//! the user's edits the model took. The snapshot's value is put into the widget whenever it
+//! differs from that remembered value (a Discard, a record loaded again), and never while it
+//! equals it, so typing is not overwritten mid-edit. Before putting it in, the widget's text is
+//! read back through the same text-to-value mapping the edits use: text that already means
+//! that value (`012` for 12) is left alone.
+//!
+//! A secret's value never comes back in a snapshot, so the model cannot say when it dropped
+//! one. A secret input is emptied whenever the screen takes a command other than an edit
+//! (sending the sign-in form takes the password with it), as the model's own form is.
 
 use std::collections::HashMap;
 
 use erpcraft_api::FieldKind;
-use erpcraft_ui_model::{Command, FieldState, Route, Snapshot};
+use erpcraft_ui_model::{FieldState, Route, Snapshot};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEditsEvent, InputEvent, InputState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
@@ -34,12 +42,14 @@ pub(crate) enum Widget {
     Choice(Entity<SelectState<Choices>>),
 }
 
-/// A widget, the field type it was made for, and the value last put into it.
+/// A widget, the field it was made for, and the value the model is known to hold for it.
 struct Held {
     widget: Widget,
     kind: FieldKind,
-    /// The snapshot's value, as text, when it was last put into the widget.
-    shown: String,
+    /// Whether the field is a secret, whose value the snapshot never carries.
+    secret: bool,
+    /// The value the model is known to hold for the field.
+    known: Value,
     /// Send the widget's edits (and Enter) as commands while the widget lives.
     _subscriptions: Vec<Subscription>,
 }
@@ -50,12 +60,27 @@ pub(crate) struct FieldWidgets {
     /// The screen they belong to.
     route: Option<Route>,
     held: HashMap<String, Held>,
+    /// Set when the screen took a command that consumes or drops secrets; the next frame
+    /// empties the secret inputs.
+    secrets_dropped: bool,
 }
 
 impl FieldWidgets {
     /// The widget of the field `name`; `None` for a checkbox, which needs none.
     pub(crate) fn widget(&self, name: &str) -> Option<&Widget> {
         self.held.get(name).map(|held| &held.widget)
+    }
+
+    /// Remembers that the model holds `value` for the field `name`, after an edit it took.
+    pub(crate) fn know(&mut self, name: &str, value: Value) {
+        if let Some(held) = self.held.get_mut(name) {
+            held.known = value;
+        }
+    }
+
+    /// Notes that the screen took a command that consumes or drops what secret inputs hold.
+    pub(crate) fn drop_secrets(&mut self) {
+        self.secrets_dropped = true;
     }
 
     /// Makes, keeps or drops widgets so there is one for each field of `snapshot` that needs
@@ -75,6 +100,11 @@ impl FieldWidgets {
         self.held.retain(|name, held| {
             fields.iter().any(|field| &field.name == name && field.kind == held.kind)
         });
+        if std::mem::take(&mut self.secrets_dropped) {
+            for held in self.held.values_mut().filter(|held| held.secret) {
+                held.empty(window, cx);
+            }
+        }
         for field in fields {
             if let Some(held) = self.held.get_mut(&field.name) {
                 held.show(&field.value, window, cx);
@@ -95,16 +125,17 @@ impl Held {
         }
     }
 
-    /// Puts `value` into the widget if it is not the value last put there.
+    /// Puts the snapshot's `value` into the widget if it is not what the model is known to
+    /// hold, unless the widget's text already means it.
     fn show(&mut self, value: &Value, window: &mut Window, cx: &mut Context<Screens>) {
-        let text = text::shown_text(value);
-        if text == self.shown {
+        if *value == self.known {
             return;
         }
         match &self.widget {
             Widget::Line(input) => {
-                // The user's own typing, taken by the screen, is already there: leave the caret.
-                if input.read(cx).value() != text {
+                let typed = text::typed_value(line_form(&self.kind), &input.read(cx).value());
+                if typed != *value {
+                    let text = text::shown_text(value);
                     input.update(cx, |input, cx| input.set_value(text.as_str(), window, cx));
                 }
             }
@@ -116,19 +147,33 @@ impl Held {
                 select.update(cx, |select, cx| select.set_selected_index(index, window, cx));
             }
         }
-        self.shown = text;
+        self.known = value.clone();
+    }
+
+    /// Empties a text input: a secret the model no longer holds.
+    fn empty(&mut self, window: &mut Window, cx: &mut Context<Screens>) {
+        if let Widget::Line(input) = &self.widget
+            && !input.read(cx).value().is_empty()
+        {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.known = Value::Null;
+    }
+}
+
+/// How the text of a text input for a field of `kind` becomes a value.
+fn line_form(kind: &FieldKind) -> TextForm {
+    match text::editor_for(kind) {
+        Editor::Line(form) => form,
+        Editor::Choice(_) | Editor::Check => TextForm::Plain,
     }
 }
 
 /// A text input for `field`, read in its type's text form: each edit is a `SetField`, and Enter
 /// submits the screen's form.
 fn line(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> Held {
-    let form = match text::editor_for(&field.kind) {
-        Editor::Line(form) => form,
-        Editor::Choice(_) | Editor::Check => TextForm::Plain,
-    };
-    let shown = text::shown_text(&field.value);
-    let initial = shown.clone();
+    let form = line_form(&field.kind);
+    let initial = text::shown_text(&field.value);
     let secret = field.secret;
     let hint = text::placeholder(&field.kind);
     let input = cx.new(|cx| {
@@ -144,16 +189,16 @@ fn line(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> H
         window,
         move |screens: &mut Screens, input: &Entity<InputState>, event: &InputEditsEvent, _, cx| {
             let value = text::typed_value(form, &edited_text(event, input, cx));
-            screens.dispatch(Command::SetField { name: name.clone(), value }, cx);
+            screens.set_field(name.clone(), value, cx);
         },
     );
     let enter = submit_on_enter(&input, window, cx);
-    let subscriptions = vec![edits, enter];
     Held {
         widget: Widget::Line(input),
         kind: field.kind.clone(),
-        shown,
-        _subscriptions: subscriptions,
+        secret,
+        known: field.value.clone(),
+        _subscriptions: vec![edits, enter],
     }
 }
 
@@ -211,7 +256,7 @@ fn choice(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) ->
             match event {
                 SelectEvent::Confirm(choice) => {
                     let value = choice.clone().map_or(Value::Null, Value::String);
-                    screens.dispatch(Command::SetField { name: name.clone(), value }, cx);
+                    screens.set_field(name.clone(), value, cx);
                 }
             }
         },
@@ -219,7 +264,8 @@ fn choice(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) ->
     Held {
         widget: Widget::Choice(select),
         kind: field.kind.clone(),
-        shown: text::shown_text(&field.value),
+        secret: field.secret,
+        known: field.value.clone(),
         _subscriptions: vec![edits],
     }
 }
