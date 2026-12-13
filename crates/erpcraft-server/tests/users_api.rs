@@ -4,8 +4,10 @@
 //! taken email, a caller without Create, a caller with Create but not Read, a replay by
 //! idempotency key), set a password (one's own with the current one, a wrong or missing current
 //! one, an administrator's reset without one, someone else's without the right), disable
-//! (sessions revoked, twice is fine, a manager disabling themself), and no password in a
-//! response, the audit log or the idempotency table. Built only with `--features postgres-tests`.
+//! (sessions revoked, twice is fine, a manager disabling themself), no password in a response,
+//! the audit log, the idempotency table or the security events, one security event per password
+//! set (a change, a reset). How wrong current passwords are counted is in
+//! `current_password_api.rs`. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -92,6 +94,28 @@ async fn audit_rows(fixture: &Fixture, email: &str) -> Vec<(String, String)> {
     .fetch_all(&fixture.db.pool)
     .await
     .unwrap()
+}
+
+/// The tenant's security events, in order: event, user, actor.
+async fn security_events(fixture: &Fixture) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT event, user_id, actor_user_id FROM security_events \
+          WHERE tenant_id = $1 ORDER BY id",
+    )
+    .bind(TENANT)
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Every security event row, whole, as text: for searching for what must never be there.
+async fn security_events_text(fixture: &Fixture) -> String {
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(e)::text FROM security_events AS e ORDER BY id")
+            .fetch_all(&fixture.db.pool)
+            .await
+            .unwrap();
+    rows.join("\n")
 }
 
 #[tokio::test]
@@ -219,6 +243,49 @@ async fn a_wrong_current_password_is_refused_as_at_sign_in_and_changes_nothing()
     assert_eq!(old.status, StatusCode::OK, "{old:?}");
     let new = sign_in(&fixture, ("ana@example.com", NEW_PASSWORD)).await;
     assert_eq!(new.status, StatusCode::UNAUTHORIZED, "{new:?}");
+    assert!(security_events(&fixture).await.is_empty());
+    assert!(audit_rows(&fixture, "ana@example.com").await.is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_password_change_leaves_one_security_event_and_no_secret() {
+    let fixture = Fixture::new().await;
+    let ana = fixture.user("ana@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD, "current_password": PASSWORD });
+    let path = "/api/v1/users/ana@example.com/password";
+
+    let set = fixture.write(&ana, (Method::PUT, path), (Some(&body), "own-event")).await;
+    let again = fixture.write(&ana, (Method::PUT, path), (Some(&body), "own-event")).await;
+
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{set:?}");
+    assert_eq!(again.header(REPLAYED_HEADER), Some("true"), "{again:?}");
+    let ana_id = ana.principal.user_id.0;
+    let changed = ("password_changed".to_owned(), ana_id, ana_id);
+    assert_eq!(security_events(&fixture).await, [changed], "one row, the replay wrote none");
+    let stored = security_events_text(&fixture).await;
+    for secret in [NEW_PASSWORD, PASSWORD, "$argon2"] {
+        assert!(!stored.contains(secret), "{secret} in {stored}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_administrators_reset_is_recorded_as_a_reset_by_them() {
+    let fixture = Fixture::new().await;
+    let admin = admin(&fixture).await;
+    let bea = fixture.user("bea@example.com", &[]).await;
+    let body = json!({ "password": NEW_PASSWORD });
+    let path = "/api/v1/users/bea@example.com/password";
+
+    let reset = fixture.write(&admin, (Method::PUT, path), (Some(&body), "reset-event")).await;
+
+    assert_eq!(reset.status, StatusCode::NO_CONTENT, "{reset:?}");
+    let (bea_id, admin_id) = (bea.principal.user_id.0, admin.principal.user_id.0);
+    let expected = ("password_reset".to_owned(), bea_id, admin_id);
+    assert_eq!(security_events(&fixture).await, [expected]);
+    let stored = security_events_text(&fixture).await;
+    assert!(!stored.contains(NEW_PASSWORD) && !stored.contains("$argon2"), "{stored}");
     fixture.finish().await;
 }
 
@@ -406,5 +473,13 @@ async fn no_password_reaches_a_response_the_audit_log_or_the_idempotency_table()
     assert_eq!(*create_status, Some(201));
     assert!(!create_body.as_deref().unwrap().contains(FIRST_PASSWORD));
     assert_eq!(stored[1], (Some(204), None));
+    // The first password, set by the administrator at create, and the reset: two events.
+    let events = security_events(&fixture).await;
+    let kinds: Vec<&str> = events.iter().map(|(event, _, _)| event.as_str()).collect();
+    assert_eq!(kinds, ["password_reset", "password_reset"]);
+    let text = security_events_text(&fixture).await;
+    for secret in [FIRST_PASSWORD, NEW_PASSWORD, "$argon2"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
     fixture.finish().await;
 }

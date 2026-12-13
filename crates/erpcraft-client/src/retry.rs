@@ -3,8 +3,10 @@
 //! retried: a connection that could not be made, `503 Service Unavailable` and `429 Too Many
 //! Requests`. The wait doubles from a base up to a ceiling, or is what the server's `Retry-After`
 //! asks when it gives seconds and asks no more than the client is willing to wait. Every write
-//! repeats its idempotency key, so a retry never applies a change twice. Integer milliseconds
-//! throughout: no floating point.
+//! repeats its idempotency key, so a retry never applies a change twice while the server keeps
+//! the key; so no retry starts once the call's tries have run past a deadline
+//! ([`RetryPolicy::max_elapsed`], ten minutes by default), well inside the server's key lifetime
+//! (at least an hour). Integer milliseconds throughout: no floating point.
 
 use std::time::Duration;
 
@@ -14,6 +16,11 @@ const SERVICE_UNAVAILABLE: u16 = 503;
 const TOO_MANY_REQUESTS: u16 = 429;
 /// Milliseconds in a second.
 const MILLIS_PER_SECOND: u64 = 1_000;
+
+/// The default deadline for all tries of one call: ten minutes, well inside the server's
+/// idempotency key lifetime, which is never less than an hour (erpcraft-server's
+/// `MIN_IDEMPOTENCY_LIFETIME`).
+pub const DEFAULT_MAX_ELAPSED: Duration = Duration::from_secs(600);
 
 /// How a client retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +34,11 @@ pub struct RetryPolicy {
     /// The longest `Retry-After` honoured; a server asking more is not retried, and the error
     /// reaches the caller.
     pub max_retry_after: Duration,
+    /// The deadline for all tries of one call, from the moment its first try began: a retry is
+    /// sent only if the time taken so far plus the wait before it is at most this, and otherwise
+    /// the last failure reaches the caller. It bounds when a retry may start, not how long a try
+    /// lasts.
+    pub max_elapsed: Duration,
 }
 
 impl RetryPolicy {
@@ -36,18 +48,21 @@ impl RetryPolicy {
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
         max_retry_after: Duration::ZERO,
+        max_elapsed: Duration::ZERO,
     };
 }
 
 impl Default for RetryPolicy {
-    /// Three retries, waiting 200 ms, 400 ms and 800 ms (at most 5 s each), and a `Retry-After`
-    /// of up to 30 s.
+    /// Three retries, waiting 200 ms, 400 ms and 800 ms (at most 5 s each), a `Retry-After`
+    /// of up to 30 s, and no retry starting more than [`DEFAULT_MAX_ELAPSED`] (ten minutes)
+    /// after the call's first try began.
     fn default() -> Self {
         Self {
             max_retries: 3,
             base_delay: Duration::from_millis(200),
             max_delay: Duration::from_secs(5),
             max_retry_after: Duration::from_secs(30),
+            max_elapsed: DEFAULT_MAX_ELAPSED,
         }
     }
 }
@@ -84,6 +99,29 @@ pub(crate) fn next_delay(
             }
         }
     }
+}
+
+/// How long to wait before retry number `retry` (0 for the first) after `outcome`, when the
+/// call's tries have taken `elapsed` since the first began: [`next_delay`]'s wait, or `None` when
+/// the call must not be retried, either by [`next_delay`] or because the retry would start after
+/// [`RetryPolicy::max_elapsed`] (`elapsed` plus the wait above it).
+pub(crate) fn next_retry(
+    policy: &RetryPolicy,
+    (retry, elapsed): (u32, Duration),
+    outcome: Outcome<'_>,
+) -> Option<Duration> {
+    let delay = next_delay(policy, retry, outcome)?;
+    let starts = elapsed.checked_add(delay)?;
+    (starts <= policy.max_elapsed).then_some(delay)
+}
+
+/// Whether a retry may still be sent once its wait is over, when the call's tries have then taken
+/// `elapsed` (`None`: the time cannot be measured): only if that is at most
+/// [`RetryPolicy::max_elapsed`]. [`next_retry`] judged the retry by the wait it asked for; a
+/// timer that fires late, or a host that was asleep, can still carry the retry past the
+/// deadline, and then the outcome before the wait reaches the caller instead.
+pub(crate) fn may_send_after_wait(policy: &RetryPolicy, elapsed: Option<Duration>) -> bool {
+    elapsed.is_some_and(|elapsed| elapsed <= policy.max_elapsed)
 }
 
 /// The doubling wait before retry number `retry`: `base_delay * 2^retry`, at most `max_delay`.
@@ -148,6 +186,58 @@ mod tests {
         assert!(next_delay(&policy, 2, Outcome::ConnectFailed).is_some());
         assert_eq!(next_delay(&policy, 3, Outcome::ConnectFailed), None);
         assert_eq!(next_delay(&RetryPolicy::NONE, 0, Outcome::ConnectFailed), None);
+    }
+
+    #[test]
+    fn a_retry_starting_exactly_at_the_deadline_is_sent_and_one_later_is_not() {
+        let policy = RetryPolicy::default();
+        let first = Duration::from_millis(200);
+        let at_deadline = DEFAULT_MAX_ELAPSED.saturating_sub(first);
+        let one_later = at_deadline.saturating_add(Duration::from_millis(1));
+        let one_unit_later = at_deadline.saturating_add(Duration::from_nanos(1));
+        let failed = Outcome::ConnectFailed;
+        assert_eq!(next_retry(&policy, (0, at_deadline), failed), Some(first));
+        assert_eq!(next_retry(&policy, (0, one_later), failed), None);
+        assert_eq!(next_retry(&policy, (0, one_unit_later), failed), None);
+        assert_eq!(next_retry(&policy, (0, Duration::ZERO), failed), Some(first));
+    }
+
+    #[test]
+    fn the_deadline_counts_a_retry_after_wait_too() {
+        let policy = RetryPolicy::default();
+        let asked = Duration::from_secs(30);
+        let busy = answered(429, Some("30"));
+        let at_deadline = DEFAULT_MAX_ELAPSED.saturating_sub(asked);
+        assert_eq!(next_retry(&policy, (1, at_deadline), busy), Some(asked));
+        let past = at_deadline.saturating_add(Duration::from_millis(1));
+        assert_eq!(next_retry(&policy, (1, past), busy), None);
+    }
+
+    #[test]
+    fn the_deadline_never_brings_back_a_retry_next_delay_refuses() {
+        let policy = RetryPolicy::default();
+        assert_eq!(next_retry(&policy, (3, Duration::ZERO), Outcome::ConnectFailed), None);
+        assert_eq!(next_retry(&policy, (0, Duration::ZERO), answered(500, None)), None);
+        let never = (0, Duration::ZERO);
+        assert_eq!(next_retry(&RetryPolicy::NONE, never, Outcome::ConnectFailed), None);
+        assert_eq!(next_retry(&policy, (0, Duration::MAX), Outcome::ConnectFailed), None);
+    }
+
+    #[test]
+    fn after_the_wait_a_retry_is_sent_up_to_the_deadline_and_not_after() {
+        let policy = RetryPolicy::default();
+        let past = DEFAULT_MAX_ELAPSED.saturating_add(Duration::from_nanos(1));
+        assert!(may_send_after_wait(&policy, Some(DEFAULT_MAX_ELAPSED)));
+        assert!(may_send_after_wait(&policy, Some(Duration::ZERO)));
+        assert!(!may_send_after_wait(&policy, Some(past)));
+        assert!(!may_send_after_wait(&policy, None));
+    }
+
+    #[test]
+    fn the_default_deadline_is_ten_minutes_and_none_has_none() {
+        // Ten minutes, the deadline #45 chose.
+        assert_eq!(RetryPolicy::default().max_elapsed, Duration::from_secs(600));
+        assert_eq!(RetryPolicy::NONE.max_elapsed, Duration::ZERO);
     }
 
     #[test]

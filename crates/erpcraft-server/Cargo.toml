@@ -135,6 +135,10 @@ name = "failover_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "current_password_api"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "attachments_api"
 required-features = ["postgres-tests"]
 
