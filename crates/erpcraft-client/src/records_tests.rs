@@ -127,11 +127,12 @@ async fn a_write_that_reached_no_server_is_known_undone() {
     assert!(refused.idempotency_key().is_some());
 }
 
-/// One retry, after long enough a wait for the test's server to have closed its port.
+/// One retry, after a short wait (the test's server closes its port before its last answer,
+/// so nothing depends on the wait's length).
 const ONE_RETRY: crate::RetryPolicy = crate::RetryPolicy {
     max_retries: 1,
-    base_delay: Duration::from_millis(300),
-    max_delay: Duration::from_millis(300),
+    base_delay: Duration::from_millis(10),
+    max_delay: Duration::from_millis(10),
     max_retry_after: Duration::from_secs(1),
     max_elapsed: Duration::from_secs(60),
 };
@@ -145,7 +146,7 @@ async fn a_write_whose_retry_found_no_server_after_a_503_is_still_unknown() {
         headers: String::new(),
         body: String::new(),
     };
-    // The server answers the first try `503` and closes its port: the retry is refused.
+    // The server closes its port, then answers the first try `503`: the retry is refused.
     let server = serve(listener, vec![unavailable]);
     let error = client.create("companies", &acme()).await.unwrap_err();
     let sent = server.join().unwrap();
@@ -167,6 +168,36 @@ async fn a_write_whose_every_try_found_no_server_is_known_undone() {
     let refused = client.create("companies", &acme()).await.unwrap_err();
     assert!(matches!(refused, ClientError::Transport { .. }), "{refused:?}");
     assert!(!refused.outcome_unknown());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_success_whose_body_was_cut_short_was_applied() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    let body = envelope(&json!(acme()));
+    let server = serve(listener, vec![Canned::CutShort { status: "201 Created", body }]);
+    let error = client.create("companies", &acme()).await.unwrap_err();
+    server.join().unwrap();
+    let ClientError::BodyUnread { status: 201, source: crate::UnreadCause::Failed(_), .. } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert!(!error.outcome_unknown(), "a 201 means the write was applied");
+    assert!(error.idempotency_key().is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_error_whose_body_was_cut_short_is_unknown() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    let body = "{\"data\": null".to_owned();
+    let cut = Canned::CutShort { status: "503 Service Unavailable", body };
+    let server = serve(listener, vec![cut]);
+    let error = client.create("companies", &acme()).await.unwrap_err();
+    server.join().unwrap();
+    assert!(matches!(error, ClientError::BodyUnread { status: 503, .. }), "{error:?}");
+    assert!(error.outcome_unknown());
+    assert!(error.idempotency_key().is_some());
 }
 
 /// A record type read as a plain JSON object, for the typed layer's calls.

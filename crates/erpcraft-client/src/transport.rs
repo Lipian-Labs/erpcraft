@@ -200,8 +200,8 @@ impl Transport {
 
     /// [`Transport::read`] of an answer held through a wait, waiting at most `held_body_wait`
     /// for it: a body that can no longer be read (natively the try's timeout runs on through the
-    /// wait; the server may have closed the connection) or does not arrive in time is
-    /// [`ClientError::BodyUnread`], with the answer's status and request id.
+    /// wait; the server may have closed the connection), as for any answer, or that does not
+    /// arrive in time is [`ClientError::BodyUnread`], with the answer's status and request id.
     async fn read_held(
         &self,
         response: reqwest::Response,
@@ -209,22 +209,21 @@ impl Transport {
     ) -> Result<Answer, ClientError> {
         let status = response.status().as_u16();
         let request_id = header(response.headers(), REQUEST_ID_HEADER);
-        let unread = |source| ClientError::BodyUnread {
-            status,
-            request_id,
-            source,
-            idempotency_key: prepared.key.clone(),
-        };
         match within(self.held_body_wait, self.read(response, prepared)).await {
-            Some(Err(ClientError::Transport { source, .. })) => {
-                Err(unread(UnreadCause::Failed(source)))
-            }
             Some(read) => read,
-            None => Err(unread(UnreadCause::TimedOut(self.held_body_wait))),
+            None => Err(ClientError::BodyUnread {
+                status,
+                request_id,
+                source: UnreadCause::TimedOut(self.held_body_wait),
+                idempotency_key: prepared.key.clone(),
+            }),
         }
     }
 
-    /// The answer's status, the headers that matter, and its body, up to the limit.
+    /// The answer's status, the headers that matter, and its body, up to the limit. A body that
+    /// fails to arrive whole (cut short, the try's timeout) is [`ClientError::BodyUnread`] with
+    /// the answer's status, not [`ClientError::Transport`]: the status still tells whether the
+    /// write was applied (a `201` whose body was lost was).
     async fn read(
         &self,
         response: reqwest::Response,
@@ -245,10 +244,14 @@ impl Transport {
         if announced.is_some_and(|length| length > self.max_body) {
             return Err(too_large());
         }
-        let body = read_body(response, self.max_body)
-            .await
-            .map_err(|error| transport_error(error, prepared))?
-            .ok_or_else(too_large)?;
+        let unread = |source| ClientError::BodyUnread {
+            status,
+            request_id: request_id.clone(),
+            source: UnreadCause::Failed(source),
+            idempotency_key: prepared.key.clone(),
+        };
+        let body =
+            read_body(response, self.max_body).await.map_err(unread)?.ok_or_else(too_large)?;
         let key = prepared.key.clone();
         Ok(Answer { status, request_id, replayed, version, body, key, call_uncertain: false })
     }
