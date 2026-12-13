@@ -3,7 +3,7 @@
 //! percent-encoded, so a name with `/`, `?`, `#`, spaces or any other character reaches the
 //! server whole. A record type's path is the plural the server routes by (`companies`).
 
-use erpcraft_api::ListQuery;
+use erpcraft_api::{ListQuery, record_type_path};
 
 use crate::error::ClientError;
 
@@ -37,6 +37,16 @@ pub(crate) fn record_path(record_type: &str, record: RecordRef<'_>) -> Result<St
         RecordRef::Name(name) => Ok(format!("{collection}/{}", name_segment(name)?)),
         RecordRef::Id(id) => Ok(format!("{collection}/by-id/{id}")),
     }
+}
+
+/// The path of a record type's description, by the record type's identifier: lower case
+/// letters, digits and `_`, as every record type's name is, so it needs no encoding.
+pub(crate) fn record_type_description_path(name: &str) -> Result<String, ClientError> {
+    let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+    if name.is_empty() || !name.bytes().all(allowed) {
+        return Err(ClientError::InvalidPath(name.to_owned()));
+    }
+    Ok(record_type_path(name))
 }
 
 /// A list's query string, with its leading `?`, or nothing when the query is empty.
@@ -120,6 +130,16 @@ mod tests {
             assert!(matches!(refused, Err(ClientError::InvalidPath(_))), "{record_type:?}");
         }
         assert_eq!(collection_path("tenant_settings").unwrap(), "/api/v1/tenant_settings");
+    }
+
+    #[test]
+    fn a_record_types_description_is_named_by_its_identifier() {
+        let path = record_type_description_path("tenant_settings").unwrap();
+        assert_eq!(path, "/api/v1/meta/record-types/tenant_settings");
+        for name in ["", "Company", "tenant-settings", "a/b", "..", "a%2Fb"] {
+            let refused = record_type_description_path(name);
+            assert!(matches!(refused, Err(ClientError::InvalidPath(_))), "{name:?}");
+        }
     }
 
     #[test]

@@ -28,6 +28,9 @@
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.
+//! - **Record type descriptions.** [`Client::record_types`] lists the record types the caller
+//!   has any right on and [`Client::record_type`] describes one (list and form views, the
+//!   caller's rights, each field's access), for a UI's generic screens.
 //! - **Idempotent writes.** Every write sends an idempotency key, made once per call from the
 //!   system's random bytes and repeated on each retry; [`Written::replayed`] says when the
 //!   server answered from an earlier try.
@@ -47,6 +50,7 @@ mod credentials;
 mod elapsed;
 mod error;
 mod key;
+mod meta;
 mod path;
 mod records;
 mod retry;
@@ -57,7 +61,9 @@ mod wire;
 
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
-pub use erpcraft_api::{Change, FeedCursor, Operation, Record, Target};
+pub use erpcraft_api::{
+    Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary, Target,
+};
 pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;
 pub use path::RecordRef;
