@@ -22,9 +22,15 @@
 //!   it, skip storing it, commit, and lose it. A caller that stops waiting leaves the pass
 //!   running. Failures are logged at WARN (with the id of the request that started the task,
 //!   if one did); the content stays queued for the next pass.
-//! - [`DetachedSweeps::stop`] (from `AppState::stop_cleanup`) makes every pass stop before its
-//!   next content, never inside one. `AppState::attachment_sweeps_settled` waits until no pass
-//!   runs or is owed, without guessing at a time.
+//! - Sweeping is off unless the files configuration switches it on (`ERPCRAFT_FILES_SWEEP=on`,
+//!   `FilesConfig::sweep`): off, no pass of any kind runs, no task is spawned, asking for a pass
+//!   returns at once, and the queue keeps what deletes put in it for when it is switched on. Until
+//!   the store fences its deletes, a database session lost during a store delete plus an upload
+//!   of identical content in that window loses that upload's content; off, nothing is removed.
+//! - [`DetachedSweeps::stop`] (from `AppState::stop_cleanup`, and from the clean-up job when the
+//!   last app state is dropped) makes every pass stop before its next content, never inside one.
+//!   `AppState::attachment_sweeps_settled` waits until no pass runs or is owed, without guessing
+//!   at a time.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +59,8 @@ pub(crate) struct DetachedSweeps {
 /// What every handle shares.
 struct Shared {
     state: watch::Sender<Sweeps>,
-    /// The attachment service, or `None` when no content store is configured (no sweeps).
+    /// The attachment service, or `None` when no content store is configured or sweeping is off:
+    /// then no pass ever runs.
     files: Option<Arc<Attachments>>,
     pool: PgPool,
     /// Set by [`DetachedSweeps::stop`]: every pass stops before its next content.
@@ -67,8 +74,10 @@ impl std::fmt::Debug for DetachedSweeps {
 }
 
 impl DetachedSweeps {
-    /// The sweeps over `pool` with `files`; none run without an attachment service.
-    pub(crate) fn new(pool: PgPool, files: Option<Arc<Attachments>>) -> Self {
+    /// The sweeps over `pool` with `files` when `switched_on` (`FilesConfig::sweep`); none run
+    /// without an attachment service or when switched off.
+    pub(crate) fn new(pool: PgPool, files: Option<Arc<Attachments>>, switched_on: bool) -> Self {
+        let files = files.filter(|_| switched_on);
         let state = watch::channel(Sweeps::default()).0;
         let shared = Shared { state, files, pool, stopping: AtomicBool::new(false) };
         Self { shared: Arc::new(shared) }
@@ -101,7 +110,7 @@ impl DetachedSweeps {
     }
 
     /// Asks for `pass`, starts the task when nothing runs, and gives the number of the pass to
-    /// wait for; `None` without an attachment service.
+    /// wait for; `None`, touching nothing, without an attachment service or with sweeping off.
     fn ask(&self, pass: Pass, started_by: Option<&str>) -> Option<u64> {
         let files = self.shared.files.clone()?;
         let mut asked = None;

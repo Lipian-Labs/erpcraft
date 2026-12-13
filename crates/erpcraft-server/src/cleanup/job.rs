@@ -28,8 +28,11 @@
 //! request that deleted one. The sweeps are single-flight: the job joins a full pass already
 //! running, or is owed one after a short pass. `AppState::stop_cleanup` also makes the passes
 //! stop before their next content, never inside one, so a stop lets the content being swept
-//! finish and starts no other. Sweeps of two servers at once take different contents or skip a
-//! busy one (its advisory lock), which the next sweep takes.
+//! finish and starts no other; so does dropping the last app state, which closes this job's stop
+//! channel: the job, waiting for a pass or between runs, carries it into the sweeps' stop flag
+//! (`until_stopped`) before it ends. With sweeping off (`FilesConfig::sweep`) no pass runs.
+//! Sweeps of two servers at once take different contents or skip a busy one (its advisory lock),
+//! which the next sweep takes.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -102,15 +105,36 @@ async fn run(
     (stopped, sweeps): (watch::Receiver<bool>, DetachedSweeps),
 ) {
     let closed = pool.close_event();
+    let owner = stopped.clone();
     let (pool, config, sweeps) = (&pool, &config, &sweeps);
     let sweep = move |stopped: watch::Receiver<bool>| async move {
         let report = run_once(pool, config, || stopping(&stopped)).await;
         if report.is_ok() && !stopping(&stopped) {
-            sweeps.full().await;
+            until_stopped(sweeps.full(), stopped, || sweeps.stop()).await;
         }
         report
     };
     Schedule { interval: config.interval, stopped, closed, run: sweep }.drive().await;
+    // Ended by a stop or by the owner's drop: a pass after a delete still running stops too.
+    if stopping(&owner) {
+        sweeps.stop();
+    }
+}
+
+/// Waits for `wait` unless the job is stopped or its handle dropped first: then calls `on_stop`
+/// and returns without it. Dropping `wait` (a wait for a sweep pass) stops the wait, not the
+/// pass; `on_stop` (the sweeps' stop) makes the pass stop before its next content.
+async fn until_stopped(
+    wait: impl Future<Output = ()>,
+    mut stopped: watch::Receiver<bool>,
+    on_stop: impl FnOnce(),
+) {
+    tokio::select! {
+        biased;
+        () = wait => {}
+        // `Ok` once stopped, `Err` once the sender is dropped: either way the job must end.
+        _ = stopped.wait_for(|stop| *stop) => on_stop(),
+    }
 }
 
 /// Whether the job must end: stopped, or its handle dropped.
@@ -227,7 +251,7 @@ mod tests {
             let mut count = calls.borrow_mut();
             *count = count.saturating_add(1);
             if *count >= 2 {
-                stop.send_replace(true);
+                stop.send(true).unwrap();
             }
             ready(Err(CleanupError::IdempotencyKeys(sqlx::Error::PoolTimedOut)))
         };
@@ -241,7 +265,7 @@ mod tests {
         let seen = RefCell::new(Vec::new());
         let run = |during: watch::Receiver<bool>| {
             seen.borrow_mut().push(stopping(&during));
-            stop.send_replace(true);
+            stop.send(true).unwrap();
             seen.borrow_mut().push(stopping(&during));
             ready(done())
         };
@@ -252,7 +276,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_before_the_first_interval_means_no_run() {
         let (stop, stopped) = watch::channel(false);
-        stop.send_replace(true);
+        stop.send(true).unwrap();
         let calls = RefCell::new(0_u32);
         let run = |_: watch::Receiver<bool>| {
             *calls.borrow_mut() = 1;
@@ -283,5 +307,32 @@ mod tests {
         assert!(!stopping(&stopped));
         drop(stop);
         assert!(stopping(&stopped));
+    }
+
+    /// Runs [`until_stopped`] over `wait` and says whether it called `on_stop`.
+    async fn stopped_while(wait: impl Future<Output = ()>, stopped: watch::Receiver<bool>) -> bool {
+        let called = std::cell::Cell::new(false);
+        until_stopped(wait, stopped, || called.set(true)).await;
+        called.get()
+    }
+
+    #[tokio::test]
+    async fn the_owners_drop_during_a_wait_for_a_pass_stops_the_pass() {
+        let (stop, stopped) = watch::channel(false);
+        drop(stop);
+        assert!(stopped_while(pending(), stopped).await);
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_a_wait_for_a_pass_stops_the_pass() {
+        let (stop, stopped) = watch::channel(false);
+        stop.send(true).unwrap();
+        assert!(stopped_while(pending(), stopped).await);
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_ends_while_the_job_runs_is_not_stopped() {
+        let (_stop, stopped) = watch::channel(false);
+        assert!(!stopped_while(ready(()), stopped).await);
     }
 }

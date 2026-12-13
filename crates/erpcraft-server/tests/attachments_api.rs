@@ -53,8 +53,15 @@ impl Raw {
     }
 }
 
-/// The app with an in-memory store, and the store.
-async fn with_store(config: Config) -> (Fixture, ObjectContentStore) {
+/// The app with an in-memory store and sweeping switched on (`ERPCRAFT_FILES_SWEEP=on`), and the
+/// store.
+async fn with_store(mut config: Config) -> (Fixture, ObjectContentStore) {
+    config.files.sweep = true;
+    with_store_as(config).await
+}
+
+/// The app with an in-memory store and `config` as it is, and the store.
+async fn with_store_as(config: Config) -> (Fixture, ObjectContentStore) {
     let store = ObjectContentStore::in_memory();
     (Fixture::with_content_store(config, store.clone()).await, store)
 }
@@ -322,6 +329,25 @@ async fn content_two_files_share_survives_the_delete_of_one() {
     assert!(store.exists(&text_key()).await.unwrap());
     let download = get_raw(&fixture, &user, &format!("{}/content", location(&second))).await;
     assert_eq!((download.status, download.body.as_ref()), (StatusCode::OK, TEXT));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn with_sweeping_off_a_deleted_files_content_stays_stored_and_queued() {
+    // The default configuration: sweeping off.
+    let (fixture, store) = with_store_as(Config::default()).await;
+    let user = manager(&fixture).await;
+    let created = upload(&fixture, (&user, TEST_CO, "notes.txt"), (TEXT, "up-1")).await;
+    let file = location(&created);
+    let deleted = fixture.write(&user, (Method::DELETE, &file), (None, "del-1")).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    fixture.state.run_cleanup_once().await.unwrap();
+    swept(&fixture).await;
+    let read = fixture.call(&user, (Method::GET, &file), None).await;
+    assert_eq!((read.status, read.code()), (StatusCode::NOT_FOUND, Some("NOT_FOUND")));
+    assert_eq!(fixture.db.count("attachment").await, 0);
+    assert_eq!(queued(&fixture).await, 1);
+    assert!(store.exists(&text_key()).await.unwrap());
     fixture.finish().await;
 }
 

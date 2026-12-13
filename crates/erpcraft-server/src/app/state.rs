@@ -121,7 +121,7 @@ impl AppState {
         let routes = RouteTable::build(&schema)?;
         let attachments = store.map(|store| Arc::new(attachment_service(store, &schema, &config)));
         let feed = ChangeFeed::start(pool.clone(), &schema, &config.change_feed)?;
-        let sweeps = DetachedSweeps::new(pool.clone(), attachments.clone());
+        let sweeps = DetachedSweeps::new(pool.clone(), attachments.clone(), config.files.sweep);
         let cleanup = CleanupJob::start(pool.clone(), &config.cleanup, sweeps.clone())?;
         let records = Records::new(schema);
         let inner = Inner {
@@ -170,6 +170,8 @@ impl AppState {
     /// second at once. The pass runs on a task of its own: a caller that times this out or drops
     /// it stops waiting, but the pass runs to its end (counted by
     /// [`AppState::attachment_sweeps_settled`]). For an embedding application's own scheduler.
+    /// With sweeping off (`FilesConfig::sweep`, the default) no pass runs and this returns once
+    /// the rows are cleaned up.
     ///
     /// # Errors
     /// [`CleanupError`] naming the table whose delete failed.
@@ -184,6 +186,7 @@ impl AppState {
     /// [`AppState::run_cleanup_once`] asked for, a further pass owed included. Requests do not
     /// wait for those passes; a test waits here before it looks at the queue or the store, and
     /// the binary waits here at shutdown so that no pass is cut short when the runtime ends.
+    /// With sweeping off (`FilesConfig::sweep`, the default) none ever runs: it returns at once.
     pub async fn attachment_sweeps_settled(&self) {
         self.inner.sweeps.settled().await;
     }

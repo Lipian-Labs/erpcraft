@@ -3,8 +3,9 @@
 //! S3-compatible bucket), and the largest upload; and the environment variables that set it.
 //!
 //! With no store set, the server starts and the attachment routes answer `503
-//! ATTACHMENTS_NOT_CONFIGURED`. The S3 keys are secrets: `Debug` never shows them and no error
-//! repeats a value read.
+//! ATTACHMENTS_NOT_CONFIGURED`. Removing content no row names any more (the sweep) is off unless
+//! `ERPCRAFT_FILES_SWEEP=on` (see [`FilesConfig::sweep`]). The S3 keys are secrets: `Debug`
+//! never shows them and no error repeats a value read.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -29,6 +30,8 @@ const S3_SECRET_ACCESS_KEY: &str = "ERPCRAFT_S3_SECRET_ACCESS_KEY";
 const S3_PREFIX: &str = "ERPCRAFT_S3_PREFIX";
 /// `true` (the default) for path-style addressing, `false` for virtual-hosted.
 const S3_PATH_STYLE: &str = "ERPCRAFT_S3_PATH_STYLE";
+/// `on` to remove content no attachment row names any more, `off` (the default) to keep it.
+const FILES_SWEEP: &str = "ERPCRAFT_FILES_SWEEP";
 
 /// The S3 variables other than the bucket: any of them set without a bucket is a mistake.
 const S3_OTHERS: [&str; 6] =
@@ -45,11 +48,21 @@ pub struct FilesConfig {
     /// The largest upload, in bytes: a larger request body is refused (`413`) before it is read
     /// in full. 25 MiB by default (erpcraft-files' `DEFAULT_MAX_FILE_SIZE`).
     pub max_upload_size: u64,
+    /// Whether content no attachment row names any more is removed from the store (the sweep,
+    /// after deletes and on the clean-up job's schedule); `false` by default
+    /// (`ERPCRAFT_FILES_SWEEP=on` sets it). Off, deleting an attachment or its record still
+    /// deletes the rows and queues their content, which then only takes space; switched on
+    /// later, the sweep removes what was queued. On, one case can lose content until the store
+    /// fences its deletes: the sweep's database session ends (a failover, a network cut, a killed
+    /// process) while the store is removing a content, and in that window an upload of identical
+    /// content (the same tenant, the same bytes) finds the object, skips storing it, and commits;
+    /// the removal then lands and the new attachment has no content. It takes both at once.
+    pub sweep: bool,
 }
 
 impl Default for FilesConfig {
     fn default() -> Self {
-        Self { store: None, max_upload_size: DEFAULT_MAX_FILE_SIZE }
+        Self { store: None, max_upload_size: DEFAULT_MAX_FILE_SIZE, sweep: false }
     }
 }
 
@@ -100,17 +113,21 @@ impl fmt::Debug for S3StoreConfig {
 impl FilesConfig {
     /// Sets the store from the environment (`ERPCRAFT_FILES_DIR`, or `ERPCRAFT_S3_*`, read
     /// through `lookup`, which gives a variable's value by name); with neither, the store stays as
-    /// it is.
+    /// it is. Sets [`FilesConfig::sweep`] from `ERPCRAFT_FILES_SWEEP` (`on` or `off`) when set.
     ///
     /// # Errors
     /// [`SettingsError::Invalid`] for a blank value, a path-style flag that is not `true` or
-    /// `false`, or a folder and a bucket both set (named as `ERPCRAFT_FILES_DIR`);
+    /// `false`, a sweep setting that is not `on` or `off`, or a folder and a bucket both set
+    /// (named as `ERPCRAFT_FILES_DIR`);
     /// [`SettingsError::Missing`] for a bucket without its key pair, or another S3 variable
     /// without a bucket. Values are never repeated.
     pub fn read_env(
         &mut self,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<(), SettingsError> {
+        if let Some(sweep) = sweep_setting(&lookup)? {
+            self.sweep = sweep;
+        }
         let folder = present(&lookup, FILES_DIR)?;
         // Two stores are one mistake, said before anything the S3 settings lack.
         if folder.is_some() && lookup(S3_BUCKET).is_some() {
@@ -164,6 +181,16 @@ fn present(
         Some(text) if text.trim().is_empty() => Err(SettingsError::Invalid(name)),
         Some(text) => Ok(Some(text.trim().to_owned())),
         None => Ok(None),
+    }
+}
+
+/// `ERPCRAFT_FILES_SWEEP`: `on` or `off`, `None` when unset.
+fn sweep_setting(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<bool>, SettingsError> {
+    match present(lookup, FILES_SWEEP)?.as_deref() {
+        None => Ok(None),
+        Some("on") => Ok(Some(true)),
+        Some("off") => Ok(Some(false)),
+        Some(_) => Err(SettingsError::Invalid(FILES_SWEEP)),
     }
 }
 
@@ -249,6 +276,17 @@ mod tests {
         let mut style = s3_pairs();
         style.push((S3_PATH_STYLE, "maybe"));
         assert_eq!(read(&style).unwrap_err(), SettingsError::Invalid(S3_PATH_STYLE));
+    }
+
+    #[test]
+    fn the_sweep_is_off_unless_switched_on_and_only_on_or_off_is_taken() {
+        assert!(!read(&[]).unwrap().sweep, "off by default");
+        assert!(read(&[(FILES_SWEEP, "on")]).unwrap().sweep);
+        assert!(!read(&[(FILES_SWEEP, "off")]).unwrap().sweep);
+        for wrong in ["true", "ON", "yes", " "] {
+            let refused = read(&[(FILES_SWEEP, wrong)]).unwrap_err();
+            assert_eq!(refused, SettingsError::Invalid(FILES_SWEEP), "{wrong:?}");
+        }
     }
 
     #[test]
