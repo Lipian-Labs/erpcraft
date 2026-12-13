@@ -75,7 +75,7 @@ impl HomeScreen {
             .find(|summary| summary.name == key)
             .ok_or_else(|| CommandError::NoSuchRow(key.to_owned()))?;
         let screen = match summary.kind {
-            RecordTypeKind::Single => Screen::Form(FormScreen::single(summary)),
+            RecordTypeKind::Single => Screen::Form(Box::new(FormScreen::single(summary))),
             RecordTypeKind::Standalone | RecordTypeKind::Unknown => {
                 Screen::List(ListScreen::opening(summary))
             }

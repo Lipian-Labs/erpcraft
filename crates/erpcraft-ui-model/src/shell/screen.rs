@@ -21,7 +21,7 @@ pub(super) enum Screen {
     /// A record type's list.
     List(ListScreen),
     /// A record's form.
-    Form(FormScreen),
+    Form(Box<FormScreen>),
 }
 
 /// What follows from a command or an answer.
@@ -51,6 +51,8 @@ pub(super) struct Arrival {
 pub(super) struct Change {
     /// The record type's name.
     pub(super) record_type: String,
+    /// The record's id, if the feed gave it.
+    pub(super) id: Option<i64>,
     /// The record's name.
     pub(super) name: String,
     /// What happened.
@@ -142,14 +144,43 @@ impl Screen {
         }
     }
 
+    /// The change feed lost track: a list or form counts itself out of date by its own rules.
+    /// The home screen (record types, not records) and the sign-in form are left as they are.
+    pub(super) fn reset(&mut self) -> Next {
+        match self {
+            Self::List(screen) => {
+                screen.mark_stale();
+                Next::Stay(screen.refresh_if_stale())
+            }
+            Self::Form(screen) => screen.reset(),
+            Self::SignIn(_) | Self::Home(_) => Next::Stay(None),
+        }
+    }
+
     /// The screen is open again after Back: shows `arrival`'s notice (or none), and a list
-    /// drops a deleted row and loads its first page again if records changed meanwhile.
+    /// drops a deleted row and loads its first page again if records changed meanwhile; a form
+    /// reads its record again by its stale rules.
     pub(super) fn arrive(&mut self, arrival: Arrival) -> Option<Ask> {
         self.status_mut().notice = arrival.notice;
-        let Self::List(list) = self else { return None };
-        if let Some(name) = arrival.removed {
-            list.remove_row(&name);
+        match self {
+            Self::List(list) => {
+                if let Some(name) = arrival.removed {
+                    list.remove_row(&name);
+                }
+                list.refresh_if_stale()
+            }
+            Self::Form(form) => form.arrive(),
+            Self::SignIn(_) | Self::Home(_) => None,
         }
-        list.refresh_if_stale()
+    }
+
+    /// The change feed lost track while the screen was in the history: a list or form counts
+    /// itself out of date, and acts on it when Back returns to it.
+    pub(super) fn mark_out_of_date(&mut self) {
+        match self {
+            Self::List(list) => list.mark_stale(),
+            Self::Form(form) => form.mark_stale(),
+            Self::SignIn(_) | Self::Home(_) => {}
+        }
     }
 }

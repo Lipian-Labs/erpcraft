@@ -9,7 +9,7 @@ use erpcraft_api::{
 };
 use erpcraft_ui_model::{
     Action, ActionState, Answer, Command, CommandError, Credentials, Effect, Event, Failure,
-    FieldState, RecordBody, Request, RequestId, SectionState, Shell,
+    FieldState, RecordBody, RecordTarget, RecordVersion, Request, RequestId, SectionState, Shell,
 };
 use serde_json::{Value, json};
 
@@ -182,7 +182,41 @@ pub fn globex() -> RecordBody {
 }
 
 pub fn effect(id: u64, request: Request) -> Effect {
-    Effect { id: RequestId(id), request }
+    Effect { id: RequestId(id), request, retry_of: None }
+}
+
+/// Request `id`, a repeat of attempt `first`.
+pub fn retry(id: u64, request: Request, first: u64) -> Effect {
+    Effect { id: RequestId(id), request, retry_of: Some(RequestId(first)) }
+}
+
+pub fn version(token: &str) -> RecordVersion {
+    RecordVersion::new(token).unwrap()
+}
+
+/// A record answered with no version.
+pub fn record(record: RecordBody) -> Answer {
+    Answer::Record { record, version: None }
+}
+
+/// A record answered with the version `token`.
+pub fn versioned(record: RecordBody, token: &str) -> Answer {
+    Answer::Record { record, version: Some(version(token)) }
+}
+
+/// ACME's change of `changes`, by id, on the version `token`.
+pub fn update_acme(changes: Value, token: &str) -> Request {
+    Request::Update {
+        path: "companies".to_owned(),
+        record: RecordTarget::Id(1),
+        changes: body(changes),
+        expect: Some(version(token)),
+    }
+}
+
+/// ACME read again, by id.
+pub fn read_acme() -> Request {
+    Request::Read { path: "companies".to_owned(), record: RecordTarget::Id(1) }
 }
 
 pub fn act(action: Action, label: &str, enabled: bool) -> ActionState {
@@ -306,12 +340,20 @@ pub fn at_company_list(rights: Rights) -> Shell {
     shell
 }
 
-/// At ACME's form, loaded (request 5).
+/// At ACME's form, loaded at the version `v1` (request 5).
 pub fn at_acme_form(rights: Rights) -> Shell {
+    at_acme_form_at(rights, Some("v1"))
+}
+
+/// At ACME's form, loaded with the version `token`, or with none (request 5). The list row is
+/// read by name; the id comes with the record.
+pub fn at_acme_form_at(rights: Rights, token: Option<&str>) -> Shell {
     let mut shell = at_company_list(rights);
-    let read = Request::Read { path: "companies".to_owned(), name: "ACME".to_owned() };
+    let read =
+        Request::Read { path: "companies".to_owned(), record: RecordTarget::Name("ACME".into()) };
     assert_eq!(open(&mut shell, "ACME").unwrap(), vec![effect(5, read)]);
-    assert_eq!(answer(&mut shell, 5, Answer::Record(acme())), vec![]);
+    let loaded = Answer::Record { record: acme(), version: token.map(version) };
+    assert_eq!(answer(&mut shell, 5, loaded), vec![]);
     shell
 }
 
@@ -344,8 +386,7 @@ pub fn at_settings_form() -> Shell {
     let described = Answer::Described(Box::new(settings_description()));
     let read = Request::ReadSingle { path: "tenant-settings".to_owned() };
     assert_eq!(answer(&mut shell, 3, described), vec![effect(4, read)]);
-    let record = Answer::Record(body(json!({"default_language": "en"})));
-    assert_eq!(answer(&mut shell, 4, record), vec![]);
+    assert_eq!(answer(&mut shell, 4, record(body(json!({"default_language": "en"})))), vec![]);
     shell
 }
 

@@ -34,8 +34,30 @@ pub(super) const SESSION_ENDED: &str = "Your session has ended. Sign in again.";
 pub(super) const SAVED: &str = "Saved.";
 /// A form's record was deleted by the user.
 pub(super) const DELETED: &str = "Deleted.";
-/// An edited form's record was changed by someone else.
+/// An edited form's record was changed by someone else, and the form has no version to check a
+/// save against (the server sent none): saving writes the changed fields over the other change.
 pub(super) const CHANGED_ON_SERVER: &str = "This record was changed on the server. Save to write your changes over it, or Discard to load the new version.";
+/// An edited form's record was changed by someone else; saves state the version, so the server
+/// refuses one made on the old version and the form then loads the new one under the drafts.
+pub(super) const CHANGED_ON_SERVER_CHECKED: &str = "This record was changed on the server. Your changes are kept: saving will load the new version under them first, and Discard drops them.";
+/// A save was refused because the record changed since it was read (`PRECONDITION_FAILED`).
+pub(super) const SAVE_CONFLICT: &str = "Someone else changed this record since it was loaded, so your changes were not saved. It is being loaded again with your changes kept on top: check them and save again.";
+/// A delete was refused because the record changed since it was read.
+pub(super) const DELETE_CONFLICT: &str = "Someone else changed this record since it was loaded, so it was not deleted. It is being loaded again: delete it again if you still want to.";
+/// A save or delete was sent and its answer was lost.
+pub(super) const OUTCOME_UNKNOWN: &str = "It is not known whether the change was saved: the answer was lost. Try again to send the same change (it is not applied twice), or Reload to see the record as it is.";
+/// A delete was sent and its answer was lost.
+pub(super) const OUTCOME_UNKNOWN_DELETE: &str = "It is not known whether the record was deleted: the answer was lost. Try again to send the same delete (it is not applied twice), or Reload to see whether it is still there.";
+/// A new record's create was sent and its answer was lost: there is nothing to read here.
+pub(super) const OUTCOME_UNKNOWN_NEW: &str = "It is not known whether the record was created: the answer was lost. Try again to send the same record (it is not created twice), or go Back to the list to see whether it is there. Discard empties this form and gives the change up.";
+/// A write whose outcome is not known can no longer be sent again safely.
+pub(super) const CANNOT_RETRY: &str = "It is not known whether the change was made, and it can no longer be sent again safely. Reload to check whether it is there, and make it again if it is not.";
+/// A new record's create whose outcome is not known can no longer be sent again safely.
+pub(super) const CANNOT_RETRY_NEW: &str = "It is not known whether the record was created, and it can no longer be sent again safely. Go Back to the list to check whether it is there, and create it again if it is not.";
+/// A retry of a write could not be sent; the first attempt's outcome is still not known.
+pub(super) const RETRY_NOT_SENT: &str = "The change could not be sent again, and it is still not known whether it was saved. Check the connection and try again.";
+/// Sign-out could not be confirmed by the server.
+pub(super) const SIGN_OUT_UNCONFIRMED: &str = "You are signed out here. The server could not confirm that the session ended; it ends by itself when it expires.";
 /// An edited single record's form was changed by someone else: it is written whole, so saving
 /// would undo the other change; it must be loaded again first.
 pub(super) const SINGLE_CHANGED_ON_SERVER: &str = "This record was changed on the server. Discard to load the new version, then make your changes again.";
@@ -54,6 +76,7 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::Save => "Save",
         Action::Discard => "Discard",
         Action::Delete => "Delete",
+        Action::Retry => "Try again",
     }
 }
 

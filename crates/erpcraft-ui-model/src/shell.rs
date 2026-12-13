@@ -52,8 +52,13 @@ struct AbandonedWrite {
     id: RequestId,
     /// The record type it writes.
     record_type: String,
+    /// The record's id, when the form knew it.
+    record_id: Option<i64>,
     /// The record's name, for a stored record (none for a new one or a single record).
     name: Option<String>,
+    /// It was a retry of a write whose outcome was already not known when the form was left:
+    /// an answer that settles nothing (`form::leaves_unknown`) leaves it possibly applied.
+    unresolved: bool,
 }
 
 /// The most abandoned writes remembered; past it the oldest is forgotten (its answer then
@@ -124,32 +129,45 @@ impl Shell {
                 let next = self.screen.answer(purpose, outcome);
                 self.follow(next)
             }
-            Event::Changed { record_type, name, change } => {
-                let change = Change { record_type, name, kind: change };
+            Event::Changed { record_type, id, name, change } => {
+                let change = Change { record_type, id, name, kind: change };
                 self.mark_lists_behind(&change.record_type);
                 let next = self.screen.changed(&change);
+                self.follow(next)
+            }
+            Event::Reset => {
+                for screen in &mut self.history {
+                    screen.mark_out_of_date();
+                }
+                let next = self.screen.reset();
                 self.follow(next)
             }
         }
     }
 
     /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
-    /// delete that went through or may have (the server could not be reached, so whether it
-    /// was applied is unknown). Then it counts as a change to its record: every list of its
-    /// record type is stale and the open one loads its first page again, and an open form of
-    /// the same record (the same name, or the single record) goes stale as for a change the
-    /// feed announced. A late read changes nothing.
+    /// delete that went through or may have: [`Failure::OutcomeUnknown`], or, for a retry of a
+    /// write already not known, an answer that settles nothing (`Unreachable`, `CannotRetry`, a
+    /// rate limit), since the first attempt may have landed after the list behind was loaded.
+    /// A first attempt that was `Unreachable` was certainly not applied. Then it counts as a
+    /// change to its record:
+    /// every list of its record type is stale and the open one loads its first page again, and
+    /// an open form of the same record (the same id, else the same name, or the single record)
+    /// goes stale as for a change the feed announced. A late read changes nothing.
     fn late_answer(&mut self, id: RequestId, outcome: &Result<Answer, Failure>) -> Vec<Effect> {
         let Some(position) = self.abandoned.iter().position(|write| write.id == id) else {
             return Vec::new();
         };
         let Some(write) = self.abandoned.remove(position) else { return Vec::new() };
-        if !matches!(outcome, Ok(_) | Err(Failure::Unreachable)) {
+        let may_have_landed = matches!(outcome, Ok(_) | Err(Failure::OutcomeUnknown))
+            || (write.unresolved && form::leaves_unknown(outcome));
+        if !may_have_landed {
             return Vec::new();
         }
         // A delete is taken as an update too: if it landed, the form's read says so.
         let change = Change {
             record_type: write.record_type,
+            id: write.record_id,
             name: write.name.unwrap_or_default(),
             kind: ChangeKind::Updated,
         };
@@ -215,10 +233,13 @@ impl Shell {
         {
             let record_type = form.record_type().to_owned();
             let name = form.record_name().map(str::to_owned);
+            let record_id = form.record_id();
+            let unresolved = form.write_unresolved();
             if self.abandoned.len() >= MAX_ABANDONED_WRITES {
                 self.abandoned.pop_front();
             }
-            self.abandoned.push_back(AbandonedWrite { id, record_type, name });
+            let write = AbandonedWrite { id, record_type, record_id, name, unresolved };
+            self.abandoned.push_back(write);
         }
         self.screen = previous;
         if touched && let Screen::List(list) = &mut self.screen {
@@ -255,7 +276,7 @@ impl Shell {
         self.last_request = self.last_request.saturating_add(1);
         let id = RequestId(self.last_request);
         self.screen.status_mut().waiting = Some(status::Waiting { id, purpose: ask.purpose });
-        vec![Effect { id, request: ask.request }]
+        vec![Effect { id, request: ask.request, retry_of: ask.retry_of }]
     }
 }
 

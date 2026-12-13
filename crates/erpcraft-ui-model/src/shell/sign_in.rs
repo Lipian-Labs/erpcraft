@@ -130,8 +130,19 @@ impl SignInScreen {
                 let ask = Ask::new(Purpose::RecordTypes, Request::RecordTypes);
                 Next::Replace(Screen::Home(HomeScreen::default()), Some(ask))
             }
-            // Signing out ends at this form whatever the server answered.
-            (Purpose::SignOut, _) => Next::Stay(None),
+            // Signing out ends at this form whatever the server answered. When it is not known
+            // that the server ended the session, the user is told, and can still sign in.
+            (Purpose::SignOut, outcome) => {
+                let unconfirmed = matches!(
+                    outcome,
+                    Ok(Answer::SessionEnded { revoked: false })
+                        | Err(Failure::Unreachable | Failure::OutcomeUnknown)
+                );
+                if unconfirmed {
+                    self.status.info(text::SIGN_OUT_UNCONFIRMED);
+                }
+                Next::Stay(None)
+            }
             (_, outcome) => {
                 self.status.unexpected(&outcome);
                 Next::Stay(None)

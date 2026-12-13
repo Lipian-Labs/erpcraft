@@ -7,7 +7,10 @@
 #![cfg(test)]
 
 mod changes;
+mod feed;
 mod form;
 mod navigation;
+mod recovery;
 mod sign_in;
 mod support;
+mod writes;

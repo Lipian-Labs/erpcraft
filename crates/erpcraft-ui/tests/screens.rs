@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The screens in a headless window: a scripted model gives the snapshot and records the
-//! commands and events it gets, a scripted backend records the requests and answers at once.
+//! commands and events it gets, a scripted backend records the effects it is handed and answers
+//! at once.
 //! Each test draws a snapshot, acts as a user would (a click, typing, a key) and checks what
 //! reached the model and the backend. No timing, no network.
 
@@ -13,8 +14,9 @@ use erpcraft_ui::{
     TITLE_ID, action_id, field_error_id, field_id,
 };
 use erpcraft_ui_model::{
-    Action, ActionState, Answer, ColumnState, Command, CommandError, Effect, Event, FieldState,
-    Notice, NoticeLevel, Request, RequestId, Route, RowState, SectionState, Snapshot, TableState,
+    Action, ActionState, Answer, ColumnState, Command, CommandError, Effect, Event, Failure,
+    FieldState, Notice, NoticeLevel, RecordTarget, RecordVersion, Request, RequestId, Route,
+    RowState, SectionState, Snapshot, TableState,
 };
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
@@ -26,30 +28,43 @@ use serde_json::{Value, json};
 struct Log {
     commands: Vec<Command>,
     events: Vec<Event>,
-    requests: Vec<Request>,
+    effects: Vec<Effect>,
 }
 
 /// What the scripted model and backend answer.
 struct Script {
     snapshot: Snapshot,
     reply: Result<Vec<Effect>, CommandError>,
+    /// Actions answered with these effects in place of `reply`.
+    replies: Vec<(Action, Vec<Effect>)>,
+    /// The snapshot shown once an event has come, if it changes.
+    after_event: Option<Snapshot>,
     answer: Outcome,
 }
 
 impl Script {
     /// A script showing `snapshot`, taking every command with no effect.
     fn showing(snapshot: Snapshot) -> Self {
-        Self { snapshot, reply: Ok(Vec::new()), answer: Ok(Answer::Done) }
+        Self {
+            snapshot,
+            reply: Ok(Vec::new()),
+            replies: Vec::new(),
+            after_event: None,
+            answer: Ok(Answer::Done),
+        }
     }
 }
 
 /// Gives the script's snapshot and keeps drafts as the screen model does: a taken `SetField`
 /// shows exactly the value sent (a secret never shows), and `Discard` puts the script's
-/// snapshot back.
+/// snapshot back. An action the script has its own effects for gives those; an event shows the
+/// script's next snapshot, if it has one.
 struct ScriptedModel {
     script: Snapshot,
     snapshot: Snapshot,
     reply: Result<Vec<Effect>, CommandError>,
+    replies: Vec<(Action, Vec<Effect>)>,
+    after_event: Option<Snapshot>,
     log: Rc<RefCell<Log>>,
 }
 
@@ -60,6 +75,11 @@ impl ScreenModel for ScriptedModel {
 
     fn dispatch(&mut self, command: Command) -> Result<Vec<Effect>, CommandError> {
         self.log.borrow_mut().commands.push(command.clone());
+        if let Command::Invoke { action } = &command
+            && let Some((_, effects)) = self.replies.iter().find(|(own, _)| own == action)
+        {
+            return Ok(effects.clone());
+        }
         let reply = self.reply.clone();
         if reply.is_ok() {
             match command {
@@ -79,6 +99,9 @@ impl ScreenModel for ScriptedModel {
 
     fn handle(&mut self, event: Event) -> Vec<Effect> {
         self.log.borrow_mut().events.push(event);
+        if let Some(next) = self.after_event.take() {
+            self.snapshot = next;
+        }
         Vec::new()
     }
 }
@@ -89,8 +112,8 @@ struct ScriptedBackend {
 }
 
 impl Backend for ScriptedBackend {
-    fn run(&self, request: Request) -> PendingOutcome {
-        self.log.borrow_mut().requests.push(request);
+    fn run(&self, effect: Effect) -> PendingOutcome {
+        self.log.borrow_mut().effects.push(effect);
         Box::pin(std::future::ready(self.answer.clone()))
     }
 }
@@ -103,6 +126,8 @@ fn open(cx: &mut TestAppContext, script: Script) -> (WindowHandle<Root>, Rc<RefC
         script: script.snapshot.clone(),
         snapshot: script.snapshot,
         reply: script.reply,
+        replies: script.replies,
+        after_event: script.after_event,
         log: log.clone(),
     };
     let backend = ScriptedBackend { answer: script.answer, log: log.clone() };
@@ -277,9 +302,13 @@ fn clicking_a_checkbox_asks_for_the_other_value(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn an_action_runs_its_request_and_hands_the_answer_back(cx: &mut TestAppContext) {
-    let request = Request::Delete { path: "companies".to_owned(), name: "Acme Ltd".to_owned() };
-    let effect = Effect { id: RequestId(7), request: request.clone() };
-    let script = Script { reply: Ok(vec![effect]), ..Script::showing(company_form()) };
+    let request = Request::Delete {
+        path: "companies".to_owned(),
+        record: RecordTarget::Id(7),
+        expect: RecordVersion::new("1765612345678901"),
+    };
+    let effect = Effect { id: RequestId(7), request, retry_of: None };
+    let script = Script { reply: Ok(vec![effect.clone()]), ..Script::showing(company_form()) };
     let (window, log) = open(cx, script);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -289,7 +318,7 @@ fn an_action_runs_its_request_and_hands_the_answer_back(cx: &mut TestAppContext)
     cx.run_until_parked();
     let log = log.borrow();
     assert_eq!(log.commands, vec![Command::Invoke { action: Action::Save }]);
-    assert_eq!(log.requests, vec![request]);
+    assert_eq!(log.effects, vec![effect]);
     assert_eq!(log.events, vec![Event::Answered { id: RequestId(7), outcome: Ok(Answer::Done) }]);
 }
 
@@ -453,4 +482,69 @@ fn a_sent_sign_in_form_empties_the_password(cx: &mut TestAppContext) {
     .unwrap();
     let expected = Command::SetField { name: "password".to_owned(), value: json!("x") };
     assert_eq!(log.borrow().commands.last(), Some(&expected));
+}
+
+/// A company's form after a save whose outcome is not known: every field read-only, and Retry,
+/// Reload and Discard.
+fn company_form_outcome_unknown() -> Snapshot {
+    let mut snapshot = company_form();
+    for field in snapshot.sections.iter_mut().flat_map(|section| section.fields.iter_mut()) {
+        field.read_only = true;
+    }
+    snapshot.notice = Some(Notice {
+        level: NoticeLevel::Error,
+        text: "The save may or may not have been applied.".to_owned(),
+    });
+    snapshot.actions = vec![
+        action(Action::Retry, "Retry", true),
+        action(Action::Reload, "Reload", true),
+        action(Action::Discard, "Discard", true),
+    ];
+    snapshot
+}
+
+#[gpui_kit::test]
+fn retry_after_an_outcome_not_known_runs_the_same_write_as_a_retry(cx: &mut TestAppContext) {
+    let save = Effect {
+        id: RequestId(7),
+        request: Request::Update {
+            path: "companies".to_owned(),
+            record: RecordTarget::Id(1),
+            changes: serde_json::Map::from_iter([("abbr".to_owned(), json!("AC"))]),
+            expect: RecordVersion::new("1765612345678901"),
+        },
+        retry_of: None,
+    };
+    let retry = Effect { id: RequestId(8), retry_of: Some(RequestId(7)), ..save.clone() };
+    let script = Script {
+        replies: vec![(Action::Save, vec![save.clone()]), (Action::Retry, vec![retry.clone()])],
+        after_event: Some(company_form_outcome_unknown()),
+        answer: Err(Failure::OutcomeUnknown),
+        ..Script::showing(company_form())
+    };
+    let (window, log) = open(cx, script);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(action_id(Action::Retry)).is_none());
+        window.click(action_id(Action::Save), cx);
+    })
+    .unwrap();
+    // The backend's answer reaches the model, which now offers Retry.
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(action_id(Action::Save)).is_none());
+        assert_ne!(window.find(action_id(Action::Retry)).disabled(), Some(true));
+        window.click(action_id(Action::Retry), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let log = log.borrow();
+    assert_eq!(
+        log.commands,
+        vec![Command::Invoke { action: Action::Save }, Command::Invoke { action: Action::Retry }]
+    );
+    assert_eq!(log.effects, vec![save, retry]);
+    let unknown = |id| Event::Answered { id: RequestId(id), outcome: Err(Failure::OutcomeUnknown) };
+    assert_eq!(log.events, vec![unknown(7), unknown(8)]);
 }
