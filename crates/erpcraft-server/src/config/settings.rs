@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::cleanup::CleanupConfig;
 use super::feed::FeedConfig;
+use super::files::FilesConfig;
 use super::limits::{RateLimits, RetryPolicy};
 use super::proxies::TrustedProxies;
 
@@ -80,6 +81,9 @@ pub struct Config {
     pub cleanup: CleanupConfig,
     /// The reverse proxies whose `X-Forwarded-For` names the client; none by default.
     pub trusted_proxies: TrustedProxies,
+    /// Where attachments' content is stored, and the largest upload; no store by default
+    /// (attachments off).
+    pub files: FilesConfig,
 }
 
 impl Default for Config {
@@ -94,6 +98,7 @@ impl Default for Config {
             change_feed: FeedConfig::default(),
             cleanup: CleanupConfig::default(),
             trusted_proxies: TrustedProxies::default(),
+            files: FilesConfig::default(),
         }
     }
 }

@@ -16,12 +16,16 @@
 //! - The change feed (#14) is a WebSocket at `erpcraft_api::CHANGES_PATH`: signed-in users
 //!   subscribe to record types or records and are told, as JSON text frames, which records
 //!   they may read changed. It reads the audit log, so it keeps no state of its own either.
+//! - Attachments are uploaded, listed, downloaded and deleted through erpcraft-files, with
+//!   their content in a store every server reaches ([`FilesConfig`]: a shared folder or S3).
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
-//!   rate-limit windows on an interval ([`CleanupConfig`]).
+//!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
+//!   row needs any more.
 //! - The binary (`main.rs`) reads its [`Settings`] from the environment, builds the pool and
 //!   serves; it never runs migrations.
 
 mod app;
+mod attachments;
 mod auth;
 mod changes;
 mod cleanup;
@@ -39,8 +43,9 @@ pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
 pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
-    CleanupConfig, Config, DEFAULT_LISTEN, FeedConfig, InvalidRange, IpRange, PoolSettings,
-    RateLimits, RetryPolicy, Settings, SettingsError, TrustedProxies,
+    CleanupConfig, Config, ContentStoreConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION, FeedConfig,
+    FilesConfig, InvalidRange, IpRange, PoolSettings, RateLimits, RetryPolicy, S3StoreConfig,
+    Settings, SettingsError, TrustedProxies,
 };
 pub use db::connect_lazy;
 pub use idempotency::REPLAYED_HEADER;

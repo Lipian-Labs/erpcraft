@@ -3,14 +3,15 @@
 //! needs any more. The API server (#65) calls it; it has no routes.
 //!
 //! Its methods live with their subject (`upload`, `read` for download and list, `remove` for
-//! delete and the sweep); this file holds the types they share. Who may do what is decided on
-//! the record the file belongs to, through `erpcraft-permissions`: write to upload or delete (as
-//! Frappe's `has_permission` for File asks write of the attached document), read to download
-//! or list. The attachment record type's own rules govern only the generic record API.
+//! delete, `sweep` for the sweep); this file holds the types they share. Who may do what is
+//! decided on the record the file belongs to, through `erpcraft-permissions`: write to upload or
+//! delete (as Frappe's `has_permission` for File asks write of the attached document), read to
+//! download or list. The attachment record type's own rules govern only the generic record API.
 
 mod read;
 mod remove;
 mod row;
+mod sweep;
 mod upload;
 
 use bytes::Bytes;
@@ -24,7 +25,7 @@ use crate::digest::{ContentKey, Sha256Digest};
 use crate::error::FileError;
 use crate::store::ContentStore;
 
-pub use remove::SweepReport;
+pub use sweep::SweepReport;
 
 /// The attachment service over one content store, for every tenant.
 #[derive(Debug)]

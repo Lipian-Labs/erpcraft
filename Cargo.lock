@@ -614,6 +614,7 @@ dependencies = [
  "erpcraft-client",
  "erpcraft-core",
  "erpcraft-db",
+ "erpcraft-files",
  "erpcraft-meta",
  "erpcraft-permissions",
  "erpcraft-records",

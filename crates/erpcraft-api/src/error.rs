@@ -68,6 +68,9 @@ pub enum ErrorCode {
     Internal,
     /// The server cannot reach what it needs right now (the database); try again.
     Unavailable,
+    /// This server has no file store configured, so attachments can't be uploaded, listed or
+    /// downloaded; an administrator must set one.
+    AttachmentsNotConfigured,
 }
 
 impl ErrorCode {
@@ -84,7 +87,7 @@ impl ErrorCode {
             Self::ValidationFailed | Self::IdempotencyKeyReused => 422,
             Self::RateLimited => 429,
             Self::Internal => 500,
-            Self::Unavailable => 503,
+            Self::Unavailable | Self::AttachmentsNotConfigured => 503,
         }
     }
 }
@@ -100,6 +103,9 @@ mod tests {
         let read: ErrorCode = serde_json::from_str(r#""RATE_LIMITED""#).unwrap();
         assert_eq!(read, ErrorCode::RateLimited);
         assert_eq!(read.status(), 429);
+        let files = serde_json::to_string(&ErrorCode::AttachmentsNotConfigured).unwrap();
+        assert_eq!(files, r#""ATTACHMENTS_NOT_CONFIGURED""#);
+        assert_eq!(ErrorCode::AttachmentsNotConfigured.status(), 503);
     }
 
     #[test]

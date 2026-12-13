@@ -6,6 +6,7 @@ use axum::extract::rejection::BytesRejection;
 use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_auth::clock::Timestamp;
+use erpcraft_files::FileError;
 use erpcraft_records::RecordError;
 use thiserror::Error;
 
@@ -99,6 +100,14 @@ pub(crate) enum ServerError {
     /// The readiness check's query failed, whatever the reason: not ready.
     #[error("the readiness check failed")]
     ReadinessFailed(#[source] sqlx::Error),
+    /// The attachment service refused or failed: a file that failed a check (shown with its
+    /// message, which is safe), or a failure of the store or the database. Its refusals and
+    /// missing records reach the client as the record routes' (`crate::attachments`).
+    #[error("the attachment service failed")]
+    Files(#[source] FileError),
+    /// No content store is configured, so attachments are off.
+    #[error("no content store is configured")]
+    AttachmentsNotConfigured,
     /// Something that should not happen; the text says what, for the log.
     #[error("internal error: {0}")]
     Internal(&'static str),
@@ -128,9 +137,9 @@ impl ServerError {
     pub(crate) fn is_serialization_failure(&self) -> bool {
         match self {
             Self::Records(error) => error.is_serialization_failure(),
-            Self::Database(error) | Self::Auth(AuthError::Database(error)) => {
-                is_serialization_failure(error)
-            }
+            Self::Database(error)
+            | Self::Auth(AuthError::Database(error))
+            | Self::Files(FileError::Database(error)) => is_serialization_failure(error),
             _ => false,
         }
     }

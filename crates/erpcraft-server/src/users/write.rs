@@ -12,8 +12,8 @@
 //! current password of users changing their own (`super::password`), whose proof the
 //! transaction ties to the stored hash.
 //!
-//! The retry loop ([`run`]) is the twin of `crate::records`' `write.rs` `run`: a change to one is
-//! made to both.
+//! The retry loop ([`run`]) is the twin of `crate::records`' and `crate::attachments`' `write.rs`
+//! `run`: a change to one is made to all.
 
 use axum::http::StatusCode;
 use axum::response::Response;

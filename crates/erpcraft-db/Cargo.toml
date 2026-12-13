@@ -88,6 +88,10 @@ name = "attachments"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "attachment_sweep"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "tenant_settings"
 required-features = ["postgres-tests"]
 

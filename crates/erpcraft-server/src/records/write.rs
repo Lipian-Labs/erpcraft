@@ -9,6 +9,11 @@
 //!
 //! A write the permission check refuses is answered as a missing record when the caller may
 //! not read the record either (`super::refusal`), asked in the same transaction.
+//!
+//! Deleting a record deletes its attachment rows with it (a database trigger), which queues
+//! their content for erpcraft-files' sweep; after a delete commits, the attachment sweep is
+//! handed to a task of its own (`crate::attachments`), outside the transaction: the response
+//! does not wait for it, and it never fails the request.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -92,12 +97,18 @@ struct Plan {
 }
 
 async fn write(state: &AppState, context: &RecordContext, input: Input) -> Response {
+    let operation = input.operation;
     let outcome = match prepare(context, input) {
         Ok(plan) => run(state, context, &plan).await,
         Err(error) => Err(error),
     };
     match outcome {
-        Ok((reply, replayed)) => reply.respond(&context.request_id, replayed),
+        Ok((reply, replayed)) => {
+            if operation == Operation::Delete && !replayed {
+                state.detached_sweeps().after_delete(&context.request_id);
+            }
+            reply.respond(&context.request_id, replayed)
+        }
         Err(error) => error_response(&error, &context.request_id),
     }
 }

@@ -9,6 +9,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 - **`ApiError`** has a machine-readable `ErrorCode` (written `UPPER_SNAKE_CASE`), a message safe to show, and `details` naming the fields at fault. `ErrorCode::status` is the one HTTP status each code travels with.
 - **`ListQuery`** is a list's query string: an opaque `cursor` and a `limit` (20 by default, 100 at most; a larger one is refused).
 - **`Record`** is a JSON object keyed by field name: links carry the target's name, money is a decimal string, table fields are arrays of row objects.
+- **`AttachmentInfo`** is a file attached to a record as the attachment routes show it: id, name, file name, size, content type, SHA-256, whether it is private, and the record it belongs to. `ErrorCode::AttachmentsNotConfigured` (503) answers those routes on a server with no file store.
 - **`SignInRequest`, `RefreshRequest`, `SessionResponse`** are the sign-in routes' bodies. Their `Debug` shows no field, since each holds a secret.
 - **Header names:** `IDEMPOTENCY_KEY_HEADER` (every write carries one) and `REQUEST_ID_HEADER`, both at most `MAX_KEY_LENGTH` bytes. `TENANT_HEADER` names the caller's tenant on every request that carries a token.
 
@@ -17,6 +18,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | File | What it holds |
 |---|---|
 | `src/lib.rs` | Crate root: `Record`, the header names, re-exports |
+| `src/attachments.rs` | The attachment routes' shapes: `AttachmentInfo` (a file's metadata), `UploadQuery` (`?file_name=`), `ATTACHMENTS_SEGMENT`, `FILES_PATH` and `CONTENT_SEGMENT` |
 | `src/changes.rs` | The change feed's WebSocket messages: `ClientMessage`, `ServerMessage`, `Target`, `Change`, `Operation`, `FeedCursor` |
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` and its HTTP status |
