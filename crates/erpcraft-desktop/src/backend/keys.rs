@@ -8,7 +8,11 @@
 //! The server keeps a key's stored answer for its key lifetime, never less than an hour
 //! (erpcraft-server's `MIN_IDEMPOTENCY_LIFETIME`), and takes the key as new after that, so a
 //! later retry of a committed create would create it again. A retry is therefore sent only
-//! while its key is younger than [`REPLAY_WINDOW`]; past it, or when the key is gone (dropped
+//! while its key is younger than [`REPLAY_WINDOW`] by both the monotonic clock and the wall
+//! clock: the monotonic one does not count time the machine was suspended (on Linux), while
+//! the server's stored answer goes on ageing; the wall clock can be set back, and a key it says
+//! was made in the future has an age no one knows, so it counts as too old. Past the window,
+//! or when the key is gone (dropped
 //! as one of more than [`MAX_KEPT`], or never kept), the retry is not sent and the model is
 //! answered [`Failure::CannotRetry`].
 //!
@@ -19,7 +23,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use erpcraft_api::ErrorCode;
 use erpcraft_client::{ClientError, IdempotencyKey};
@@ -43,17 +47,45 @@ pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(25 * 60);
 
 /// Where the time a key was made, and the time a retry starts, come from.
 pub(super) trait Clock: Send + Sync {
-    /// The time now.
+    /// The monotonic time now (it may stand still while the machine is suspended).
     fn now(&self) -> Instant;
+    /// The wall-clock time now (it goes on during a suspension, and may be set back).
+    fn wall(&self) -> SystemTime;
 }
 
-/// The system's monotonic clock.
+/// The system's clocks.
 struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
     }
+
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// A moment on both clocks.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    /// Now, on `clock`.
+    fn of(clock: &dyn Clock) -> Self {
+        Self { monotonic: clock.now(), wall: clock.wall() }
+    }
+}
+
+/// How long ago `made` was, at `now`: the longer of the two clocks' measures, or `None` when
+/// the wall clock says `made` is still to come (it was set back), so the age is not known.
+fn key_age(made: Moment, now: Moment) -> Option<Duration> {
+    let monotonic = now.monotonic.saturating_duration_since(made.monotonic);
+    let wall = now.wall.duration_since(made.wall).ok()?;
+    Some(monotonic.max(wall))
 }
 
 /// Why a write was not sent.
@@ -62,11 +94,12 @@ pub(super) enum PrepareError {
     /// A retry's first attempt has no key kept (dropped as one of too many, or never kept).
     #[error("the first attempt's idempotency key is no longer kept")]
     KeyGone,
-    /// A retry's key is so old that the server may no longer hold its stored answer.
-    #[error("the first attempt's idempotency key is {age:?} old, past the replay window")]
+    /// A retry's key is so old that the server may no longer hold its stored answer, or its age
+    /// is not known (the wall clock was set back since it was made).
+    #[error("the first attempt's idempotency key is past the replay window (age {age:?})")]
     KeyTooOld {
-        /// How old the key is.
-        age: Duration,
+        /// How old the key is, by the clock that says it is older; `None` when not known.
+        age: Option<Duration>,
     },
     /// No key could be made for a first attempt.
     #[error("no idempotency key could be made")]
@@ -105,7 +138,7 @@ pub(super) struct WriteKey {
 struct Kept {
     first: RequestId,
     key: IdempotencyKey,
-    made: Instant,
+    made: Moment,
 }
 
 /// The keys of the writes not yet settled, by first attempt, oldest first.
@@ -143,7 +176,7 @@ impl WriteKeys {
             return Ok(WriteKey { attempt: WriteAttempt { first, retry: true }, key });
         }
         let key = IdempotencyKey::random().map_err(PrepareError::NoKey)?;
-        let made = self.clock.now();
+        let made = Moment::of(self.clock.as_ref());
         self.with(|kept| {
             if kept.len() >= MAX_KEPT {
                 kept.pop_front();
@@ -165,12 +198,12 @@ impl WriteKeys {
     /// The key kept under `first`, while it is young enough to be sent again; a key too old is
     /// dropped.
     fn kept_key(&self, first: RequestId) -> Result<IdempotencyKey, PrepareError> {
-        let now = self.clock.now();
+        let now = Moment::of(self.clock.as_ref());
         self.with(|kept| {
             let entry =
                 kept.iter().find(|entry| entry.first == first).ok_or(PrepareError::KeyGone)?;
-            let age = now.saturating_duration_since(entry.made);
-            if age < REPLAY_WINDOW {
+            let age = key_age(entry.made, now);
+            if age.is_some_and(|age| age < REPLAY_WINDOW) {
                 return Ok(entry.key.clone());
             }
             kept.retain(|entry| entry.first != first);
@@ -201,24 +234,44 @@ fn settles_retry(outcome: &Outcome) -> bool {
     }
 }
 
-/// A clock the tests move by hand.
+/// Clocks the tests move by hand, each on its own.
 #[cfg(test)]
 pub(super) struct FakeClock {
     start: Instant,
     elapsed: Mutex<Duration>,
+    wall: Mutex<SystemTime>,
 }
 
 #[cfg(test)]
 impl FakeClock {
-    /// A clock standing still.
+    /// Clocks standing still.
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self { start: Instant::now(), elapsed: Mutex::default() })
+        let wall = Mutex::new(SystemTime::now());
+        Arc::new(Self { start: Instant::now(), elapsed: Mutex::default(), wall })
     }
 
-    /// Moves the clock on by `by`.
+    /// Moves both clocks on by `by`.
     pub(super) fn advance(&self, by: Duration) {
+        self.advance_monotonic(by);
+        self.advance_wall(by);
+    }
+
+    /// Moves the monotonic clock on by `by`.
+    pub(super) fn advance_monotonic(&self, by: Duration) {
         let mut elapsed = self.elapsed.lock().unwrap_or_else(PoisonError::into_inner);
         *elapsed = elapsed.saturating_add(by);
+    }
+
+    /// Moves the wall clock on by `by`, as during a suspension.
+    pub(super) fn advance_wall(&self, by: Duration) {
+        let mut wall = self.wall.lock().unwrap_or_else(PoisonError::into_inner);
+        *wall = wall.checked_add(by).unwrap_or(*wall);
+    }
+
+    /// Sets the wall clock back by `by`.
+    pub(super) fn set_wall_back(&self, by: Duration) {
+        let mut wall = self.wall.lock().unwrap_or_else(PoisonError::into_inner);
+        *wall = wall.checked_sub(by).unwrap_or(*wall);
     }
 }
 
@@ -227,6 +280,10 @@ impl Clock for FakeClock {
     fn now(&self) -> Instant {
         let elapsed = *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner);
         self.start.checked_add(elapsed).unwrap_or(self.start)
+    }
+
+    fn wall(&self) -> SystemTime {
+        *self.wall.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -314,26 +371,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_retry_inside_the_replay_window_is_sent_with_the_key() {
+    /// Keys on fake clocks, with write 1's key made.
+    fn keys_on_fake_clocks() -> (Arc<FakeClock>, WriteKeys, IdempotencyKey) {
         let clock = FakeClock::new();
         let keys = WriteKeys::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
         let first = first_key(&keys, 1);
+        (clock, keys, first)
+    }
+
+    /// Whether `prepared` is refused as too old, with `age`.
+    fn too_old(prepared: &Result<WriteKey, PrepareError>, expected: Option<Duration>) -> bool {
+        matches!(prepared, Err(PrepareError::KeyTooOld { age }) if *age == expected)
+    }
+
+    #[test]
+    fn a_retry_inside_the_replay_window_on_both_clocks_is_sent_with_the_key() {
+        let (clock, keys, first) = keys_on_fake_clocks();
         clock.advance(Duration::from_secs(24 * 60 + 59));
         assert_eq!(retry_key(&keys, 2, 1).unwrap().key, first);
     }
 
     #[test]
     fn a_retry_past_the_replay_window_cannot_be_made() {
-        let clock = FakeClock::new();
-        let keys = WriteKeys::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-        let _first = first_key(&keys, 1);
+        let (clock, keys, _first) = keys_on_fake_clocks();
         clock.advance(Duration::from_secs(25 * 60));
-        let too_old = retry_key(&keys, 2, 1);
-        assert!(matches!(too_old, Err(PrepareError::KeyTooOld { age }) if age.as_secs() == 1500));
-        assert_eq!(PrepareError::KeyTooOld { age: Duration::ZERO }.failure(), Failure::CannotRetry);
+        assert!(too_old(&retry_key(&keys, 2, 1), Some(Duration::from_secs(1500))));
+        assert_eq!(PrepareError::KeyTooOld { age: None }.failure(), Failure::CannotRetry);
         // The key is dropped: a later retry finds none.
         assert!(matches!(retry_key(&keys, 3, 1), Err(PrepareError::KeyGone)));
+    }
+
+    #[test]
+    fn a_suspension_the_monotonic_clock_missed_is_counted_by_the_wall_clock() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.advance_wall(Duration::from_secs(25 * 60));
+        assert!(too_old(&retry_key(&keys, 2, 1), Some(Duration::from_secs(1500))));
+    }
+
+    #[test]
+    fn a_wall_clock_that_stood_still_does_not_hide_the_monotonic_age() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.advance_monotonic(Duration::from_secs(25 * 60));
+        assert!(too_old(&retry_key(&keys, 2, 1), Some(Duration::from_secs(1500))));
+    }
+
+    #[test]
+    fn a_wall_clock_set_back_leaves_the_age_unknown_and_too_old() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.set_wall_back(Duration::from_secs(1));
+        assert!(too_old(&retry_key(&keys, 2, 1), None));
     }
 
     #[test]
