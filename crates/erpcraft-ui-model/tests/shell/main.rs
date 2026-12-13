@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The shell driven through its public seam only (`dispatch`, `handle`, `snapshot`), with no
+//! window, no network and no clock: whole flows, compared with snapshots and effects written by
+//! hand.
+
+// Marks the whole crate as test code, so clippy.toml's test allowances cover the helpers too.
+#![cfg(test)]
+
+mod changes;
+mod form;
+mod navigation;
+mod sign_in;
+mod support;

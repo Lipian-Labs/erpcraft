@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The open screen, one of four, and what a screen can ask the shell to do next.
+
+use serde_json::Value;
+
+use crate::{Action, ActionState, Answer, ChangeKind, CommandError, Failure, Notice, Snapshot};
+
+use super::form::FormScreen;
+use super::home::HomeScreen;
+use super::list::ListScreen;
+use super::sign_in::SignInScreen;
+use super::status::{Ask, Purpose, Status};
+
+/// A screen's state.
+#[derive(Debug)]
+pub(super) enum Screen {
+    /// The sign-in form.
+    SignIn(SignInScreen),
+    /// The record types.
+    Home(HomeScreen),
+    /// A record type's list.
+    List(ListScreen),
+    /// A record's form.
+    Form(FormScreen),
+}
+
+/// What follows from a command or an answer.
+#[derive(Debug)]
+pub(super) enum Next {
+    /// The same screen, with the request it makes, if any.
+    Stay(Option<Ask>),
+    /// Another screen on top of this one (Back returns here), with the request it makes.
+    Open(Screen, Option<Ask>),
+    /// Another screen instead of this one and everything before it.
+    Replace(Screen, Option<Ask>),
+    /// Back to the screen before.
+    Leave(Arrival),
+}
+
+/// What the screen gone back to is told.
+#[derive(Debug, Default)]
+pub(super) struct Arrival {
+    /// The notice it shows.
+    pub(super) notice: Option<Notice>,
+    /// The record deleted, whose row a list drops.
+    pub(super) removed: Option<String>,
+}
+
+/// A change the feed announced.
+#[derive(Debug)]
+pub(super) struct Change {
+    /// The record type's name.
+    pub(super) record_type: String,
+    /// The record's name.
+    pub(super) name: String,
+    /// What happened.
+    pub(super) kind: ChangeKind,
+}
+
+impl Screen {
+    pub(super) fn status(&self) -> &Status {
+        match self {
+            Self::SignIn(screen) => &screen.status,
+            Self::Home(screen) => &screen.status,
+            Self::List(screen) => &screen.status,
+            Self::Form(screen) => &screen.status,
+        }
+    }
+
+    pub(super) fn status_mut(&mut self) -> &mut Status {
+        match self {
+            Self::SignIn(screen) => &mut screen.status,
+            Self::Home(screen) => &mut screen.status,
+            Self::List(screen) => &mut screen.status,
+            Self::Form(screen) => &mut screen.status,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        match self {
+            Self::SignIn(screen) => screen.snapshot(),
+            Self::Home(screen) => screen.snapshot(),
+            Self::List(screen) => screen.snapshot(),
+            Self::Form(screen) => screen.snapshot(),
+        }
+    }
+
+    pub(super) fn actions(&self) -> Vec<ActionState> {
+        match self {
+            Self::SignIn(screen) => screen.actions(),
+            Self::Home(screen) => screen.actions(),
+            Self::List(screen) => screen.actions(),
+            Self::Form(screen) => screen.actions(),
+        }
+    }
+
+    /// Keeps a field's value; a form may then ask to read its record again.
+    pub(super) fn set_field(
+        &mut self,
+        name: &str,
+        value: Value,
+    ) -> Result<Option<Ask>, CommandError> {
+        match self {
+            Self::SignIn(screen) => screen.set_field(name, value).map(|()| None),
+            Self::Form(screen) => screen.set_field(name, value),
+            Self::Home(_) | Self::List(_) => Err(CommandError::NoSuchField(name.to_owned())),
+        }
+    }
+
+    pub(super) fn open_row(&self, key: &str) -> Result<Next, CommandError> {
+        match self {
+            Self::Home(screen) => screen.open_row(key),
+            Self::List(screen) => screen.open_row(key),
+            Self::SignIn(_) | Self::Form(_) => Err(CommandError::NoSuchRow(key.to_owned())),
+        }
+    }
+
+    /// Does a screen's own action (not Back or Sign out, which the shell does).
+    pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
+        match self {
+            Self::SignIn(screen) => screen.invoke(action),
+            Self::Home(screen) => screen.invoke(action),
+            Self::List(screen) => screen.invoke(action),
+            Self::Form(screen) => screen.invoke(action),
+        }
+    }
+
+    pub(super) fn answer(&mut self, purpose: Purpose, outcome: Result<Answer, Failure>) -> Next {
+        match self {
+            Self::SignIn(screen) => screen.answer(purpose, outcome),
+            Self::Home(screen) => screen.answer(purpose, outcome),
+            Self::List(screen) => screen.answer(purpose, outcome),
+            Self::Form(screen) => screen.answer(purpose, outcome),
+        }
+    }
+
+    pub(super) fn changed(&mut self, change: &Change) -> Next {
+        match self {
+            Self::List(screen) => screen.changed(change),
+            Self::Form(screen) => screen.changed(change),
+            Self::SignIn(_) | Self::Home(_) => Next::Stay(None),
+        }
+    }
+
+    /// The screen is open again after Back: shows `arrival`'s notice (or none), and a list
+    /// drops a deleted row and loads its first page again if records changed meanwhile.
+    pub(super) fn arrive(&mut self, arrival: Arrival) -> Option<Ask> {
+        self.status_mut().notice = arrival.notice;
+        let Self::List(list) = self else { return None };
+        if let Some(name) = arrival.removed {
+            list.remove_row(&name);
+        }
+        list.refresh_if_stale()
+    }
+}

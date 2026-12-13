@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Every text the screens show that does not come from the server or a record type, in one
+//! place, so a translation later has one file to replace.
+
+use crate::Action;
+
+use super::value_check::Issue;
+
+/// The sign-in form's title.
+pub(super) const SIGN_IN_TITLE: &str = "Sign in";
+/// The home screen's title.
+pub(super) const HOME_TITLE: &str = "Record types";
+/// The sign-in form's tenant field.
+pub(super) const TENANT_LABEL: &str = "Tenant";
+/// The sign-in form's email field.
+pub(super) const EMAIL_LABEL: &str = "Email";
+/// The sign-in form's password field.
+pub(super) const PASSWORD_LABEL: &str = "Password";
+/// The home table's first column: a record type's label.
+pub(super) const RECORD_TYPE_COLUMN: &str = "Record type";
+/// The home table's second column: a record type's name.
+pub(super) const NAME_COLUMN: &str = "Name";
+/// The prefix of a new record's form title (`New Company`).
+pub(super) const NEW_PREFIX: &str = "New";
+
+/// A request that got no answer.
+pub(super) const UNREACHABLE: &str =
+    "The server could not be reached. Check the connection and try again.";
+/// An answer of the wrong kind.
+pub(super) const UNEXPECTED: &str = "The server's answer could not be understood. Try again.";
+/// The session ended under the user.
+pub(super) const SESSION_ENDED: &str = "Your session has ended. Sign in again.";
+/// A form was saved.
+pub(super) const SAVED: &str = "Saved.";
+/// A form's record was deleted by the user.
+pub(super) const DELETED: &str = "Deleted.";
+/// An edited form's record was changed by someone else.
+pub(super) const CHANGED_ON_SERVER: &str = "This record was changed on the server. Save to write your changes over it, or Discard to load the new version.";
+/// An edited single record's form was changed by someone else: it is written whole, so saving
+/// would undo the other change; it must be loaded again first.
+pub(super) const SINGLE_CHANGED_ON_SERVER: &str = "This record was changed on the server. Discard to load the new version, then make your changes again.";
+/// An open form's record was deleted by someone else.
+pub(super) const DELETED_ON_SERVER: &str = "This record was deleted on the server.";
+
+/// An action's label, as a button shows it.
+pub(super) fn action_label(action: Action) -> &'static str {
+    match action {
+        Action::SignIn => "Sign in",
+        Action::SignOut => "Sign out",
+        Action::Back => "Back",
+        Action::Reload => "Reload",
+        Action::LoadMore => "Load more",
+        Action::New => "New",
+        Action::Save => "Save",
+        Action::Discard => "Discard",
+        Action::Delete => "Delete",
+    }
+}
+
+/// Why a field's type does not take what it holds, as the field's error shows it.
+pub(super) fn issue_text(issue: Issue) -> String {
+    match issue {
+        Issue::NotText => "Enter text.".to_owned(),
+        Issue::TooLong(max_length) => format!("Enter at most {max_length} characters."),
+        Issue::NotWholeNumber => "Enter a whole number.".to_owned(),
+        Issue::NotAmount => {
+            "Enter the amount in minor units: digits only, with a minus sign if it is negative."
+                .to_owned()
+        }
+        Issue::NotDate => "Enter a date as YYYY-MM-DD.".to_owned(),
+        Issue::NotYesNo => "Choose yes or no.".to_owned(),
+        Issue::NotAnOption => "Choose one of the options.".to_owned(),
+        Issue::NotEditable => "This field cannot be changed here.".to_owned(),
+    }
+}

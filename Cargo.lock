@@ -636,6 +636,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "erpcraft-ui-model"
+version = "0.0.0"
+dependencies = [
+ "erpcraft-api",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

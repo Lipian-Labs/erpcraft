@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! ERPCraft's screens as data.
+//!
+//! [`Shell`] is the whole application's state: which screen is open and what it holds. It draws
+//! nothing and talks to nobody. Three things go in and out:
+//!
+//! - [`Shell::snapshot`] gives a [`Snapshot`]: everything the open screen shows (its title, its
+//!   fields with their values and states, its rows, the actions allowed now). A drawing layer
+//!   paints it; a test, an accessibility layer or an agent reads it.
+//! - [`Shell::dispatch`] takes a [`Command`]: what a user can do (type into a field, press an
+//!   action, open a row). Buttons, the keyboard and an outside caller all send the same commands.
+//! - Both `dispatch` and [`Shell::handle`] return [`Effect`]s: the requests the shell wants made
+//!   (sign in, load a page, save a record). Whoever runs the shell makes them, with
+//!   `erpcraft-client`, and gives each outcome back as an [`Event`] through `handle`.
+//!
+//! So the shell is a pure state machine: the same commands and events always give the same
+//! snapshots and effects, on the desktop, in the browser and in a test with no window.
+//!
+//! The types in this file are the seam between the model and whatever draws it; the state
+//! machine itself lives in the modules beside it.
+
+use erpcraft_api::{ApiError, FieldKind, RecordTypeDescription, RecordTypeSummary};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+mod shell;
+
+pub use shell::Shell;
+
+/// A record's body: a JSON object, its fields as its record type defines them.
+pub type RecordBody = Map<String, Value>;
+
+/// Which screen is open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "screen", rename_all = "snake_case")]
+pub enum Route {
+    /// The sign-in form.
+    SignIn,
+    /// The record types the user may see: the shell's home.
+    Home,
+    /// The list of one record type's records.
+    List {
+        /// The record type's name (`company`).
+        record_type: String,
+    },
+    /// One record's form.
+    Form {
+        /// The record type's name.
+        record_type: String,
+        /// The record's name, or `None` for a record being created and for a single record
+        /// type's one record, which has no name.
+        name: Option<String>,
+    },
+}
+
+/// Everything the open screen shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The screen.
+    pub route: Route,
+    /// Its title, as a window or a page would show it.
+    pub title: String,
+    /// True while a request the screen is waiting for is out; inputs are then not taken.
+    pub busy: bool,
+    /// What the screen has to tell the user (a refusal, a saved notice), if anything.
+    pub notice: Option<Notice>,
+    /// The inputs, in order: the sign-in form's, or a record form's by section.
+    pub sections: Vec<SectionState>,
+    /// The rows, on a screen that lists something.
+    pub table: Option<TableState>,
+    /// What can be done now, in the order a toolbar would show it.
+    pub actions: Vec<ActionState>,
+}
+
+/// A message to the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    /// How it should be shown.
+    pub level: NoticeLevel,
+    /// The text, safe to show.
+    pub text: String,
+}
+
+/// How serious a [`Notice`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    /// Something worked.
+    Info,
+    /// Something was refused or failed.
+    Error,
+}
+
+/// A group of inputs under one heading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionState {
+    /// The heading, if the section has one.
+    pub label: Option<String>,
+    /// The inputs.
+    pub fields: Vec<FieldState>,
+}
+
+/// One input and what it holds now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldState {
+    /// The field's name: what [`Command::SetField`] names.
+    pub name: String,
+    /// Its label.
+    pub label: String,
+    /// Its type, so the drawing layer picks the input and formats the value.
+    pub kind: FieldKind,
+    /// Its value: exactly what [`Command::SetField`] last put there, else the value the record
+    /// holds (`null` when empty). A value the field's type does not take is still shown, with
+    /// `error` saying why. A secret is never put here: a password field's value is always
+    /// `null` in a snapshot.
+    pub value: Value,
+    /// Whether it must be filled before the form can be saved.
+    pub required: bool,
+    /// Whether the user may not change it (the record type says so, or the user's rights do).
+    pub read_only: bool,
+    /// Whether its text must not be shown as typed (a password).
+    pub secret: bool,
+    /// What is wrong with its value, if the form or the server said so. A form is not saved
+    /// while a value it holds fails its field's type.
+    pub error: Option<String>,
+}
+
+/// The rows of a list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableState {
+    /// The columns.
+    pub columns: Vec<ColumnState>,
+    /// The rows loaded so far, in the server's order.
+    pub rows: Vec<RowState>,
+    /// Whether the server has more rows than are loaded.
+    pub has_more: bool,
+}
+
+/// A column of a [`TableState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColumnState {
+    /// The field the column shows.
+    pub field: String,
+    /// Its heading.
+    pub label: String,
+    /// Its type.
+    pub kind: FieldKind,
+}
+
+/// A row of a [`TableState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RowState {
+    /// What [`Command::OpenRow`] names: a record's name, or a record type's on the home screen.
+    pub key: String,
+    /// The cells, one per column, in the columns' order.
+    pub cells: Vec<Value>,
+}
+
+/// Something that can be done on the open screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionState {
+    /// The action.
+    pub action: Action,
+    /// Its label.
+    pub label: String,
+    /// False when it is shown but cannot be used now (nothing changed, a request is out).
+    pub enabled: bool,
+}
+
+/// The actions screens offer. A screen lists the ones it has in [`Snapshot::actions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Send the sign-in form.
+    SignIn,
+    /// End the session and go to the sign-in form.
+    SignOut,
+    /// Go to the screen before this one.
+    Back,
+    /// Load the screen's data again.
+    Reload,
+    /// Load the next page of a list.
+    LoadMore,
+    /// Open an empty form for a new record of the list's record type.
+    New,
+    /// Save the form: create the record, or write its changes.
+    Save,
+    /// Drop the form's unsaved changes.
+    Discard,
+    /// Delete the form's record.
+    Delete,
+}
+
+/// What a user, or anything standing in for one, can do.
+///
+/// `Debug` never prints a [`Command::SetField`]'s value, which may be a password. The serde
+/// form does hold it: a host must not log the serialized commands of the sign-in screen.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    /// Put `value` into the field `name` of the open screen. On a shown field the user may
+    /// change, the value is kept as sent, whatever it is, and the field's `error` says if its
+    /// type does not take it.
+    SetField {
+        /// The field.
+        name: String,
+        /// The new value, in the field's JSON form.
+        value: Value,
+    },
+    /// Do `action`.
+    Invoke {
+        /// The action; it must be listed and enabled in the snapshot.
+        action: Action,
+    },
+    /// Open the row `key` of the screen's table.
+    OpenRow {
+        /// The row's key.
+        key: String,
+    },
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetField { name, value: _ } => {
+                formatter.debug_struct("SetField").field("name", name).finish_non_exhaustive()
+            }
+            Self::Invoke { action } => {
+                formatter.debug_struct("Invoke").field("action", action).finish()
+            }
+            Self::OpenRow { key } => formatter.debug_struct("OpenRow").field("key", key).finish(),
+        }
+    }
+}
+
+/// Why a [`Command`] was not taken. Nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    /// The open screen has no such field.
+    #[error("this screen has no field `{0}`")]
+    NoSuchField(String),
+    /// The field may not be changed.
+    #[error("the field `{0}` cannot be changed")]
+    ReadOnly(String),
+    /// The value is larger than any field holds: more than 64 KiB (counted over every string,
+    /// key and element in it) or more than 32 levels of arrays and objects. It is refused before
+    /// any other check, without being stored, and taken apart without recursion. JSON parsed by
+    /// serde_json is at most 128 levels deep; a deeper value can only come from a host that builds
+    /// `Value`s itself.
+    #[error("the value for the field `{0}` is too large")]
+    TooLarge(String),
+    /// The open screen does not offer the action, or it is not enabled now.
+    #[error("that action is not available now")]
+    NotAvailable(Action),
+    /// The screen's table has no such row, or the screen has no table.
+    #[error("this screen has no row `{0}`")]
+    NoSuchRow(String),
+    /// A request is out; the screen takes nothing until it comes back.
+    #[error("the screen is busy")]
+    Busy,
+}
+
+/// A request the shell wants made. Each carries a [`RequestId`] its [`Event`] gives back, so an
+/// answer that comes after the user moved on is told apart and dropped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    /// The request's number.
+    pub id: RequestId,
+    /// What to do.
+    pub request: Request,
+}
+
+/// The number of a request, unique within one [`Shell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RequestId(pub u64);
+
+/// What the sign-in form sends. `Debug` never prints the password, and the type has no serde
+/// form, so it cannot be written anywhere by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    /// The tenant's name.
+    pub tenant: String,
+    /// The email as typed.
+    pub email: String,
+    /// The password as typed.
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("tenant", &self.tenant)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an [`Effect`] asks for. Every one maps to one call of `erpcraft-client`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Sign in. The password is in the request and nowhere else in the shell afterwards.
+    SignIn(Credentials),
+    /// End the session.
+    SignOut,
+    /// The record types the user may see.
+    RecordTypes,
+    /// One record type's description.
+    Describe {
+        /// The record type's name.
+        record_type: String,
+    },
+    /// A page of a record type's records.
+    List {
+        /// The record type's API path segment (`companies`).
+        path: String,
+        /// Where the page starts: the cursor of the page before, or `None` for the first.
+        cursor: Option<String>,
+    },
+    /// One record, by name.
+    Read {
+        /// The record type's API path segment.
+        path: String,
+        /// The record's name.
+        name: String,
+    },
+    /// A single record type's one record (it has no name).
+    ReadSingle {
+        /// The record type's API path segment (`tenant-settings`).
+        path: String,
+    },
+    /// Replace a single record type's one record with `body` (single record types are written
+    /// whole, with `PUT`).
+    ReplaceSingle {
+        /// The record type's API path segment.
+        path: String,
+        /// The whole record: the one loaded, with the user's changes.
+        body: RecordBody,
+    },
+    /// Create a record.
+    Create {
+        /// The record type's API path segment.
+        path: String,
+        /// The new record's body.
+        body: RecordBody,
+    },
+    /// Change a record: only the fields in `changes`.
+    Update {
+        /// The record type's API path segment.
+        path: String,
+        /// The record's name.
+        name: String,
+        /// The changed fields and their new values.
+        changes: RecordBody,
+    },
+    /// Delete a record.
+    Delete {
+        /// The record type's API path segment.
+        path: String,
+        /// The record's name.
+        name: String,
+    },
+}
+
+/// The outcome of an [`Effect`], or something the server told the shell unasked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A request came back.
+    Answered {
+        /// The request's number, from its [`Effect`].
+        id: RequestId,
+        /// What came back.
+        outcome: Result<Answer, Failure>,
+    },
+    /// The change feed says a record changed.
+    Changed {
+        /// The record type's name.
+        record_type: String,
+        /// The record's name.
+        name: String,
+        /// What happened to it.
+        change: ChangeKind,
+    },
+}
+
+/// What a successful request gave, one variant per [`Request`] that gives something.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// [`Request::SignIn`] worked. The tokens stay with the client: the shell never sees them.
+    SignedIn,
+    /// [`Request::SignOut`], [`Request::Delete`]: done, nothing to show.
+    Done,
+    /// [`Request::RecordTypes`].
+    RecordTypes(Vec<RecordTypeSummary>),
+    /// [`Request::Describe`].
+    Described(Box<RecordTypeDescription>),
+    /// [`Request::List`].
+    Page {
+        /// The records.
+        records: Vec<RecordBody>,
+        /// The next page's cursor, or `None` on the last page.
+        cursor: Option<String>,
+    },
+    /// [`Request::Read`], [`Request::ReadSingle`], [`Request::Create`], [`Request::Update`],
+    /// [`Request::ReplaceSingle`]: the record as it is now.
+    Record(RecordBody),
+}
+
+/// A request that did not work.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failure {
+    /// The server answered with an error: its code, a message safe to show, and the fields.
+    Refused(ApiError),
+    /// The session is over (the tokens were refused and could not be refreshed).
+    SignedOut,
+    /// The server could not be reached, or its answer could not be read.
+    Unreachable,
+}
+
+/// What a change-feed event says happened to a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// It was created.
+    Created,
+    /// It was changed.
+    Updated,
+    /// It was deleted.
+    Deleted,
+}
