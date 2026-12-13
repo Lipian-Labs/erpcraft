@@ -2,6 +2,11 @@
 //! A form's writes: the save and delete requests (addressed by id, stating the version read),
 //! their outcomes, a write refused because the record changed since it was read, and a write
 //! whose outcome is not known, which Retry sends again exactly.
+//!
+//! A logical write runs from its first attempt until it resolves: an answer that settles it
+//! (success, or a refusal that stopped it), or the user giving it up. An answer to a retry that
+//! says nothing of the first attempt (`Unreachable`, a rate limit, `CannotRetry`) settles
+//! nothing.
 
 use erpcraft_api::{ApiError, ErrorCode};
 use serde_json::Value;
@@ -70,32 +75,82 @@ impl FormScreen {
         outcome: Result<Answer, Failure>,
     ) -> Next {
         let sent = self.sent.take();
-        let seen = std::mem::take(&mut self.seen);
+        let retry = sent.as_ref().is_some_and(|sent| sent.first.is_some());
+        if retry && leaves_unknown(&outcome) {
+            return self.retry_unsettled(outcome);
+        }
         match (purpose, outcome) {
             (Purpose::Save, Ok(Answer::Record { record, version })) => {
-                self.saved(record, version, &seen)
+                // A retry's answer may be the one stored for the first attempt, older than the
+                // record now is: it is read again.
+                self.stale |= retry;
+                self.saved(record, version)
             }
             (Purpose::Delete, Ok(Answer::Done)) => {
-                self.unknown = None;
+                self.settle();
                 self.leave(text::DELETED, NoticeLevel::Info)
             }
             (purpose, Err(Failure::Refused(error))) => {
-                self.unknown = None;
+                self.settle();
                 self.refused_write(purpose, &error)
             }
             (_, Err(Failure::OutcomeUnknown)) => {
                 self.outcome_unknown(sent);
                 Next::Stay(None)
             }
-            (_, Err(Failure::Unreachable)) if self.unknown.is_some() => {
-                // The retry was not sent: the first attempt's outcome is still not known.
-                self.status.error(text::RETRY_NOT_SENT);
-                Next::Stay(None)
-            }
             (_, outcome) => {
+                // A first attempt that failed this way was not applied. An answer of the wrong
+                // kind to a retry tells nothing of the first attempt, which stays not known.
+                if !retry {
+                    self.settle();
+                }
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
             }
+        }
+    }
+
+    /// A retry was answered with something that says nothing of the first attempt, which stays
+    /// not known: not sent (`Unreachable`), stopped by a rate limit before the record was
+    /// touched (the server's message is shown), or no longer repeatable (`CannotRetry`: Retry
+    /// goes).
+    fn retry_unsettled(&mut self, outcome: Result<Answer, Failure>) -> Next {
+        match outcome {
+            Err(Failure::CannotRetry) => {
+                if let Some(unknown) = &mut self.unknown {
+                    unknown.retryable = false;
+                }
+                let notice = self.unknown_notice();
+                self.status.error(notice);
+            }
+            Err(Failure::Refused(error)) => self.status.error(error.message),
+            _ => self.status.error(text::RETRY_NOT_SENT),
+        }
+        Next::Stay(None)
+    }
+
+    /// The logical write resolved without a record to show: nothing is not known any more,
+    /// the changes seen for it are forgotten, and a new record's form forgets a reset kept for
+    /// its create.
+    fn settle(&mut self) {
+        self.unknown = None;
+        self.seen = SeenChanges::default();
+        if self.target == Target::New {
+            self.stale = false;
+        }
+    }
+
+    /// The notice for a write whose outcome is not known, by what it was and whether it may be
+    /// sent again.
+    fn unknown_notice(&self) -> &'static str {
+        let retryable = self.unknown.as_ref().is_none_or(|unknown| unknown.retryable);
+        let deleting = self.unknown.as_ref().is_some_and(|u| u.purpose == Purpose::Delete);
+        match (self.target == Target::New, retryable) {
+            (true, true) => text::OUTCOME_UNKNOWN_NEW,
+            (true, false) => text::CANNOT_RETRY_NEW,
+            (false, false) => text::CANNOT_RETRY,
+            (false, true) if deleting => text::OUTCOME_UNKNOWN_DELETE,
+            (false, true) => text::OUTCOME_UNKNOWN,
         }
     }
 
@@ -115,19 +170,15 @@ impl FormScreen {
 
     /// The save went through: the form shows the record as stored, under the name, id and
     /// version it came back with. A change the feed announced before the answer came may not be
-    /// in it, so the record is then read again; so is one `seen` to another record while the
-    /// save was out, if the answer shows it was this one.
-    fn saved(
-        &mut self,
-        record: RecordBody,
-        version: Option<RecordVersion>,
-        seen: &SeenChanges,
-    ) -> Next {
+    /// in it, so the record is then read again; so is one seen to another record while the
+    /// save was out or not known, if the answer shows it was this one.
+    fn saved(&mut self, record: RecordBody, version: Option<RecordVersion>) -> Next {
         let id = record.get(super::ID_KEY).and_then(Value::as_i64);
-        if seen.any_about(id, record.get(NAME_KEY).and_then(Value::as_str)) {
+        if self.seen.any_about(id, record.get(NAME_KEY).and_then(Value::as_str)) {
             self.stale = true;
         }
         self.unknown = None;
+        self.seen = SeenChanges::default();
         self.drafts.clear();
         self.take_record(record, version);
         self.errors.clear();
@@ -142,6 +193,8 @@ impl FormScreen {
     fn refused_write(&mut self, purpose: Purpose, error: &ApiError) -> Next {
         if error.code == ErrorCode::PreconditionFailed {
             self.stale = true;
+            // Save and Delete wait until the new version has been read.
+            self.read_owed = true;
             let notice = if purpose == Purpose::Delete {
                 text::DELETE_CONFLICT
             } else {
@@ -165,11 +218,14 @@ impl FormScreen {
     fn outcome_unknown(&mut self, sent: Option<SentWrite>) {
         let first = sent.as_ref().and_then(|sent| sent.first).or(self.status.last_answered);
         if let (Some(sent), Some(first)) = (sent, first) {
-            self.unknown =
-                Some(UnknownWrite { purpose: sent.purpose, request: sent.request, first });
+            let (purpose, request) = (sent.purpose, sent.request);
+            let unknown =
+                UnknownWrite { purpose, request, first, retryable: true, giving_up: false };
+            self.unknown = Some(unknown);
         }
         self.touched = true;
-        self.status.error(text::OUTCOME_UNKNOWN);
+        let notice = self.unknown_notice();
+        self.status.error(notice);
     }
 
     /// The save was refused: each field the server named gets its issue (a child row's field
@@ -195,5 +251,14 @@ impl FormScreen {
                 .or_insert(issue);
         }
         self.status.error(notice);
+    }
+}
+
+/// Whether `outcome`, as the answer to a retry, leaves the first attempt not known.
+fn leaves_unknown(outcome: &Result<Answer, Failure>) -> bool {
+    match outcome {
+        Err(Failure::Unreachable | Failure::CannotRetry) => true,
+        Err(Failure::Refused(error)) => error.code == ErrorCode::RateLimited,
+        Ok(_) | Err(Failure::SignedOut | Failure::OutcomeUnknown) => false,
     }
 }

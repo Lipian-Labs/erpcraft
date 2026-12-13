@@ -278,6 +278,11 @@ pub struct Effect {
     /// was not known. The request is exactly that attempt's; whoever runs the shell sends it
     /// with the first attempt's idempotency key, so a server that applied it answers with the
     /// stored result instead of applying it twice. `None` for every other request.
+    ///
+    /// The key must be kept until the write is settled. These answers to a retry settle
+    /// nothing, so the form may retry again with the same key: `Failure::Unreachable`,
+    /// `Failure::OutcomeUnknown`, and `Failure::Refused` with `ErrorCode::RateLimited`. When the
+    /// key can no longer be used, answer the retry with [`Failure::CannotRetry`].
     pub retry_of: Option<RequestId>,
 }
 
@@ -466,6 +471,11 @@ pub enum Failure {
     /// [`Request::Delete`]) may have been applied: it was sent, but its answer was lost or
     /// could not be read. The form offers [`Action::Retry`].
     OutcomeUnknown,
+    /// Only ever the answer to a retry ([`Effect::retry_of`] is `Some`): the first attempt can
+    /// no longer be repeated safely (its idempotency key is gone, or older than the server's
+    /// replay window), so it was not sent. The write's outcome stays not known; the form stops
+    /// offering Retry and tells the user to check whether the change is there.
+    CannotRetry,
 }
 
 /// What a change-feed event says happened to a record.

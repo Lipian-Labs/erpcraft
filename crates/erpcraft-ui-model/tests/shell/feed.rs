@@ -22,7 +22,7 @@ fn change(shell: &mut Shell, id: Option<i64>, name: &str) -> Vec<Effect> {
     })
 }
 
-fn first_page() -> Request {
+pub fn first_page() -> Request {
     Request::List { path: "companies".to_owned(), cursor: None }
 }
 
@@ -46,7 +46,7 @@ fn a_form_that_does_not_know_its_id_yet_matches_by_name() {
 }
 
 /// At a new Company's form, Initech's create sent as request 5.
-fn creating_initech() -> Shell {
+pub fn creating_initech() -> Shell {
     let mut shell = at_company_list(all_rights());
     invoke(&mut shell, Action::New).unwrap();
     set(&mut shell, "company_name", json!("Initech")).unwrap();
@@ -55,7 +55,7 @@ fn creating_initech() -> Shell {
     shell
 }
 
-fn initech() -> erpcraft_ui_model::Answer {
+pub fn initech() -> erpcraft_ui_model::Answer {
     record(body(json!({"id": 3, "name": "INITECH", "company_name": "Initech", "abbr": "IN"})))
 }
 

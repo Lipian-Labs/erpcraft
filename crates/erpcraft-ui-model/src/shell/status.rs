@@ -104,6 +104,7 @@ impl Status {
             Failure::SignedOut => self.error(text::SESSION_ENDED),
             Failure::Unreachable => self.error(text::UNREACHABLE),
             Failure::OutcomeUnknown => self.error(text::OUTCOME_UNKNOWN),
+            Failure::CannotRetry => self.error(text::CANNOT_RETRY),
         }
     }
 

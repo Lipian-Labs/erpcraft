@@ -15,7 +15,7 @@ use crate::support::{
     open, read_acme, retry, set, settings_description, update_acme, value_of, version, versioned,
 };
 
-fn error(text: &str) -> Option<Notice> {
+pub fn error(text: &str) -> Option<Notice> {
     Some(Notice { level: NoticeLevel::Error, text: text.to_owned() })
 }
 
@@ -23,7 +23,7 @@ fn info(text: &str) -> Option<Notice> {
     Some(Notice { level: NoticeLevel::Info, text: text.to_owned() })
 }
 
-fn precondition_failed() -> Failure {
+pub fn precondition_failed() -> Failure {
     Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, "The record has changed."))
 }
 
@@ -31,7 +31,7 @@ const SAVE_CONFLICT: &str = "Someone else changed this record since it was loade
 const OUTCOME_UNKNOWN: &str = "It is not known whether the change was saved: the answer was lost. Try again to send the same change (it is not applied twice), or Reload to see the record as it is.";
 
 /// ACME with `employees` set to `employees` and the other fields as stored.
-fn acme_with(employees: i64) -> serde_json::Map<String, serde_json::Value> {
+pub fn acme_with(employees: i64) -> serde_json::Map<String, serde_json::Value> {
     let mut record = acme();
     record.insert("employees".to_owned(), json!(employees));
     record
@@ -139,7 +139,7 @@ fn a_versioned_single_record_out_of_date_may_still_be_saved_and_is_checked() {
 }
 
 /// At ACME's form, a save of `employees` 40 sent as request 6 and its outcome lost.
-fn after_a_lost_save() -> Shell {
+pub fn after_a_lost_save() -> Shell {
     let mut shell = at_acme_form(all_rights());
     set(&mut shell, "employees", json!(40)).unwrap();
     invoke(&mut shell, Action::Save).unwrap();
@@ -189,7 +189,11 @@ fn a_retry_sends_the_same_write_and_always_points_at_the_first_attempt() {
     let text = "The change could not be sent again, and it is still not known whether it was saved. Check the connection and try again.";
     assert_eq!(shell.snapshot().notice, error(text));
     assert_eq!(invoke(&mut shell, Action::Retry).unwrap(), vec![retry(9, update, 6)]);
-    assert_eq!(answer(&mut shell, 9, versioned(acme_with(40), "v2")), vec![]);
+    // The answer may be the one stored for the first attempt: the record is read again.
+    assert_eq!(
+        answer(&mut shell, 9, versioned(acme_with(40), "v2")),
+        vec![effect(10, read_acme())]
+    );
     assert_eq!(shell.snapshot().notice, info("Saved."));
     assert_eq!(enabled(&shell, Action::Retry), None);
     assert!(!field_of(&shell, "employees").read_only);

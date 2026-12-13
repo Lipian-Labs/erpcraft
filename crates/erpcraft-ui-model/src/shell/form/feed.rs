@@ -48,8 +48,11 @@ impl FormScreen {
             return Next::Stay(None);
         }
         if !self.is_about(change) {
-            let saving = self.sent.as_ref().is_some_and(|sent| sent.purpose == Purpose::Save);
-            if saving && change.kind != ChangeKind::Created {
+            // Out, or not known: the save is unresolved either way.
+            let sending = self.sent.as_ref().is_some_and(|sent| sent.purpose == Purpose::Save);
+            let unresolved =
+                self.unknown.as_ref().is_some_and(|unknown| unknown.purpose == Purpose::Save);
+            if (sending || unresolved) && change.kind != ChangeKind::Created {
                 self.seen.remember(change.id, &change.name);
             }
             return Next::Stay(None);
@@ -62,9 +65,11 @@ impl FormScreen {
     }
 
     /// The change feed lost track: the record may have changed, so the form counts itself out
-    /// of date. A new record has nothing stored to be out of date.
+    /// of date. A new record has nothing stored to be out of date, unless its create is out or
+    /// its outcome not known: the reset is then kept, and the create's answer followed by a read.
     pub(in super::super) fn reset(&mut self) -> Next {
         if self.target == Target::New {
+            self.stale = self.sent.is_some() || self.unknown.is_some();
             return Next::Stay(None);
         }
         self.out_of_date()

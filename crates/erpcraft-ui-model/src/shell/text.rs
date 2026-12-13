@@ -46,6 +46,14 @@ pub(super) const SAVE_CONFLICT: &str = "Someone else changed this record since i
 pub(super) const DELETE_CONFLICT: &str = "Someone else changed this record since it was loaded, so it was not deleted. It is being loaded again: delete it again if you still want to.";
 /// A save or delete was sent and its answer was lost.
 pub(super) const OUTCOME_UNKNOWN: &str = "It is not known whether the change was saved: the answer was lost. Try again to send the same change (it is not applied twice), or Reload to see the record as it is.";
+/// A delete was sent and its answer was lost.
+pub(super) const OUTCOME_UNKNOWN_DELETE: &str = "It is not known whether the record was deleted: the answer was lost. Try again to send the same delete (it is not applied twice), or Reload to see whether it is still there.";
+/// A new record's create was sent and its answer was lost: there is nothing to read here.
+pub(super) const OUTCOME_UNKNOWN_NEW: &str = "It is not known whether the record was created: the answer was lost. Try again to send the same record (it is not created twice), or go Back to the list to see whether it is there. Discard empties this form and gives the change up.";
+/// A write whose outcome is not known can no longer be sent again safely.
+pub(super) const CANNOT_RETRY: &str = "It is not known whether the change was made, and it can no longer be sent again safely. Reload to check whether it is there, and make it again if it is not.";
+/// A new record's create whose outcome is not known can no longer be sent again safely.
+pub(super) const CANNOT_RETRY_NEW: &str = "It is not known whether the record was created, and it can no longer be sent again safely. Go Back to the list to check whether it is there, and create it again if it is not.";
 /// A retry of a write could not be sent; the first attempt's outcome is still not known.
 pub(super) const RETRY_NOT_SENT: &str = "The change could not be sent again, and it is still not known whether it was saved. Check the connection and try again.";
 /// Sign-out could not be confirmed by the server.

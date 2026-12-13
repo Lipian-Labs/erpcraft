@@ -61,6 +61,12 @@ struct UnknownWrite {
     request: Request,
     /// The first attempt, which every retry repeats.
     first: RequestId,
+    /// Whether it may still be sent again: false once the runner answered a retry with
+    /// [`Failure::CannotRetry`].
+    retryable: bool,
+    /// The user pressed Reload to give it up: a read that succeeds ends the state, one that
+    /// fails keeps it.
+    giving_up: bool,
 }
 
 /// A form's state.
@@ -88,13 +94,18 @@ pub(super) struct FormScreen {
     /// A change was announced while a read was out: that read's answer may be older than the
     /// change, so the form stays stale after it.
     changed_while_reading: bool,
+    /// A write was refused because the record changed since it was read, and the read of the
+    /// new version has not succeeded yet: Save and Delete wait for it, Reload is enabled over
+    /// the drafts.
+    read_owed: bool,
     /// The save or delete out, if one is.
     sent: Option<SentWrite>,
     /// The save or delete whose outcome is not known, if any: the fields are read-only and
     /// Retry sends it again.
     unknown: Option<UnknownWrite>,
-    /// Changes to other records of this type seen while a save was out: one of them may be
-    /// about the record the save names (a new record's, a renamed one's).
+    /// Changes to other records of this type seen while a save was out or its outcome not
+    /// known, kept until the save resolves: one of them may be about the record the save names
+    /// (a new record's, a renamed one's).
     seen: feed::SeenChanges,
     /// A save or delete went through, or may have: the list behind must load again.
     touched: bool,
@@ -115,6 +126,7 @@ impl FormScreen {
             errors: BTreeMap::new(),
             stale: false,
             changed_while_reading: false,
+            read_owed: false,
             sent: None,
             unknown: None,
             seen: feed::SeenChanges::default(),
@@ -192,27 +204,30 @@ impl FormScreen {
         }
     }
 
-    /// Back, Reload, Save, Discard, Retry (only while a write's outcome is not known), Delete
-    /// (only on a stored record, with the delete right), Sign out.
+    /// Back, Reload, Save, Discard, Retry (only while a write's outcome is not known and it may
+    /// be sent again), Delete (only on a stored record, with the delete right), Sign out. While
+    /// a write's outcome is not known or a fresh read is owed, Save and Delete wait and Reload
+    /// is enabled over the drafts (never on a new record, which has nothing to read).
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
         let drafted = !self.drafts.is_empty();
         let unknown = self.unknown.is_some();
+        let held = unknown || self.read_owed;
         let description = self.description.as_deref();
         let readable = description.is_none() || self.target != Target::New;
-        let may_save = !unknown && description.is_some_and(|d| self.may_save(d));
+        let may_save = !held && description.is_some_and(|d| self.may_save(d));
         let mut actions = vec![
             offer(Action::Back, true, busy),
-            offer(Action::Reload, readable && (unknown || !drafted), busy),
+            offer(Action::Reload, readable && (held || !drafted), busy),
             offer(Action::Save, may_save, busy),
             offer(Action::Discard, drafted || unknown, busy),
         ];
-        if unknown {
+        if self.unknown.as_ref().is_some_and(|unknown| unknown.retryable) {
             actions.push(offer(Action::Retry, true, busy));
         }
         let may_delete = description.is_some_and(|d| effective(d.rights, d.owner_only).delete);
         if may_delete && matches!(self.target, Target::Existing(_)) {
-            actions.push(offer(Action::Delete, self.loaded.is_some() && !unknown, busy));
+            actions.push(offer(Action::Delete, self.loaded.is_some() && !held, busy));
         }
         actions.push(offer(Action::SignOut, true, busy));
         actions
@@ -249,22 +264,24 @@ impl FormScreen {
     }
 
     /// Reload, Save, Discard, Delete, Retry. Reload and Discard also give up on a write whose
-    /// outcome is not known: Reload reads the record with the drafts kept on top, Discard drops
-    /// the drafts and reads it.
+    /// outcome is not known: Reload reads the record with the drafts kept on top, and ends the
+    /// state only once that read succeeds; Discard ends it at once, drops the drafts and reads
+    /// a stored record (a new record's form is just emptied).
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
         let ask = match action {
             Action::Reload => {
                 let ask = self.reload_ask();
-                if ask.is_some() {
-                    self.unknown = None;
+                if ask.is_some()
+                    && let Some(unknown) = &mut self.unknown
+                {
+                    unknown.giving_up = true;
                 }
                 ask
             }
             Action::Save => self.save_ask(),
             Action::Discard => {
-                if self.unknown.take().is_some() {
-                    // The write may have landed: what is loaded may be old.
-                    self.mark_stale();
+                if self.unknown.is_some() {
+                    self.give_up_write();
                 }
                 self.drafts.clear();
                 self.errors.clear();
@@ -294,18 +311,18 @@ impl FormScreen {
                 Next::Stay(self.read())
             }
             (Purpose::Read, Ok(Answer::Record { record, version })) => {
-                // Current as of this answer, unless a change was announced after it was asked.
-                self.stale = std::mem::take(&mut self.changed_while_reading);
-                self.take_record(record, version);
-                self.errors.clear();
-                Next::Stay(self.refresh_if_stale())
+                self.read_answered(record, version)
             }
             (Purpose::Save | Purpose::Delete, outcome) => self.write_answered(purpose, outcome),
             (purpose, outcome) => {
                 // A read that did not come leaves `stale` as it was (set by any change
-                // announced meanwhile), so the old record is never taken as current.
+                // announced meanwhile), so the old record is never taken as current; a write
+                // whose outcome is not known stays so, and a read owed is still owed.
                 if purpose == Purpose::Read {
                     self.changed_while_reading = false;
+                    if let Some(unknown) = &mut self.unknown {
+                        unknown.giving_up = false;
+                    }
                 }
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
@@ -381,6 +398,37 @@ impl FormScreen {
     fn record_target(&self) -> Option<RecordTarget> {
         let Target::Existing(name) = &self.target else { return None };
         Some(self.id.map_or_else(|| RecordTarget::Name(name.clone()), RecordTarget::Id))
+    }
+
+    /// A read came back. With drafts on top (a read after a stale write, or one giving up a
+    /// write whose outcome is not known), an answer a change announced meanwhile may be older
+    /// than is not measured against them: the record is read again and the drafts kept whole.
+    /// Otherwise the record is taken, current unless a change was announced after it was
+    /// asked; a read owed is paid, and a write being given up is given up.
+    fn read_answered(&mut self, record: RecordBody, version: Option<RecordVersion>) -> Next {
+        let changed = std::mem::take(&mut self.changed_while_reading);
+        if changed && !self.drafts.is_empty() {
+            self.stale = true;
+            return Next::Stay(self.read());
+        }
+        if self.unknown.as_ref().is_some_and(|unknown| unknown.giving_up) {
+            self.give_up_write();
+        }
+        // After the give-up: this answer is the read it asked for.
+        self.stale = changed;
+        self.read_owed = false;
+        self.take_record(record, version);
+        self.errors.clear();
+        Next::Stay(self.refresh_if_stale())
+    }
+
+    /// Ends the not-known state of a write the user gave up: the changes seen for it are
+    /// forgotten, a stored record is out of date (the write may have landed), and a new
+    /// record's form forgets a reset kept for a create that is no longer followed.
+    fn give_up_write(&mut self) {
+        self.unknown = None;
+        self.seen = feed::SeenChanges::default();
+        self.stale = self.target != Target::New;
     }
 
     /// Takes a record as the server sent it: its body, id, version and name (a new record's
