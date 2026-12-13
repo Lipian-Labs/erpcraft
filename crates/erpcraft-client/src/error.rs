@@ -190,10 +190,9 @@ pub enum ClientError {
         limit: usize,
     },
     /// The call's last try failed as `last`, which alone would say the write was not applied
-    /// (no connection, or a refusal that can come before the server looks the key up: any but
-    /// `403`, `409` and `412`, such as `401`, `413` or `429`), but an earlier try of the same
-    /// call may have applied it (a server error,
-    /// or no answer after sending). The outcome is unknown: send it again with the key
+    /// (no connection, or any refusal: a status alone does not prove the server looked the key
+    /// up), but an earlier try of the same call may have applied it (a server error, or no
+    /// answer after sending). The outcome is unknown: send it again with the key
     /// ([`ClientError::idempotency_key`], `last`'s). The status, code, request id and key are
     /// `last`'s.
     #[error("an earlier try may have been applied; the last one failed")]
