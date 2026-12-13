@@ -6,6 +6,8 @@ You need Postgres 16 or later (the roles are granted `WITH SET`, which came in 1
 
 `cargo build --release` in the repository's folder puts the three programs in `target/release/`. Either run them from there by path (`target/release/erpcraft-admin`), or copy them onto the `PATH`, which the commands below assume:
 
+On Linux the desktop program needs some development packages before it builds; `crates/erpcraft-desktop/README.md` lists them. The set-up program and the server need none.
+
 ```sh
 cargo build --release
 sudo install -m 755 target/release/erpcraft-admin target/release/erpcraft-server /usr/local/bin/
@@ -41,7 +43,7 @@ ALTER DATABASE erpcraft OWNER TO erpcraft_runner;
 
 `\password` is `psql`'s: it asks for the new password twice without showing it and sends it hashed, so it lands neither in the `psql` history nor in the server's log, as a `PASSWORD '...'` literal could.
 
-On Postgres 15 and later the `public` schema belongs to `pg_database_owner`, so owning the database is enough; on a schema owned by someone else, `ALTER SCHEMA public OWNER TO erpcraft_runner` in that database. `erpcraft_owner` may have no member but the runner: the migrations refuse to run otherwise. Never give the runner's password to the server, which connects as a role of its own (step 4).
+On Postgres 15 and later the `public` schema belongs to `pg_database_owner`, so owning the database is enough; on a schema owned by someone else, `ALTER SCHEMA public OWNER TO erpcraft_runner` in that database. This guide keeps to `public`. If the runner's search path names another schema, the migrations and their record go there, and the server's login role (step 4) must find the same schema first: `ALTER ROLE erpcraft_server IN DATABASE erpcraft SET search_path = <schema>`, then check `/readyz` as in step 8, which answers `503` when the server cannot see the migrations. `erpcraft_owner` may have no member but the runner: the migrations refuse to run otherwise. Never give the runner's password to the server, which connects as a role of its own (step 4).
 
 `erpcraft-admin` reads the runner's URL from `ERPCRAFT_ADMIN_DATABASE_URL` and nowhere else: never from an argument, which other users of the machine can see. It never prints the URL, and no error repeats it. The URL holds the runner's password, so type it at a prompt that keeps it out of the shell history, in the shell you run steps 3 to 6 from, and only there:
 
