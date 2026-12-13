@@ -15,6 +15,9 @@ pub(crate) enum Canned {
     Answer { status: &'static str, headers: String, body: String },
     /// Read the request, then close the connection without answering: the answer is lost.
     Lost,
+    /// Answer with this status and the start of `body`, announcing more than is sent, then
+    /// close: the body is cut short after the status arrived.
+    CutShort { status: &'static str, body: String },
 }
 
 impl Canned {
@@ -49,26 +52,45 @@ pub(crate) fn closed_base() -> String {
     format!("http://{address}")
 }
 
-/// Accepts one connection per answer in `answers` and answers it so, then closes the listener
-/// (a further request finds no server). Gives back what the requests sent.
+/// Accepts one connection per answer in `answers` and answers it so. The listener is closed
+/// once the last connection is accepted, before its answer is written, so a request the client
+/// sends after reading the last answer (a retry) is certainly refused, with no timing to it.
+/// Gives back what the requests sent.
 pub(crate) fn serve(listener: TcpListener, answers: Vec<Canned>) -> JoinHandle<Vec<Sent>> {
     thread::spawn(move || {
+        let last = answers.len().saturating_sub(1);
+        let mut listener = Some(listener);
         let mut sent = Vec::new();
-        for canned in answers {
-            let (stream, _) = listener.accept().unwrap();
+        for (index, canned) in answers.into_iter().enumerate() {
+            let (stream, _) = listener.as_ref().unwrap().accept().unwrap();
+            if index == last {
+                drop(listener.take());
+            }
             let mut reader = BufReader::new(stream);
             sent.push(read_request(&mut reader));
-            if let Canned::Answer { status, headers, body } = canned {
-                let head = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\n");
-                let length = body.len();
-                let answer = format!(
-                    "{head}connection: close\r\n{headers}content-length: {length}\r\n\r\n{body}"
-                );
-                reader.get_mut().write_all(answer.as_bytes()).unwrap();
-            }
+            answer(reader.get_mut(), canned);
         }
         sent
     })
+}
+
+/// Writes `canned` to `stream` (nothing for a lost answer); the stream is closed when dropped.
+fn answer(stream: &mut std::net::TcpStream, canned: Canned) {
+    let (status, headers, body, announced) = match canned {
+        Canned::Lost => return,
+        Canned::Answer { status, headers, body } => {
+            let length = body.len();
+            (status, headers, body, length)
+        }
+        Canned::CutShort { status, body } => {
+            let length = body.len().saturating_mul(2).saturating_add(1);
+            (status, String::new(), body, length)
+        }
+    };
+    let head = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\n");
+    let answer =
+        format!("{head}connection: close\r\n{headers}content-length: {announced}\r\n\r\n{body}");
+    stream.write_all(answer.as_bytes()).unwrap();
 }
 
 /// One request's head and body.

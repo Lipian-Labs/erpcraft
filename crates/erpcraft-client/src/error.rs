@@ -50,7 +50,8 @@ pub enum ClientError {
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
-    /// The request never got an answer: no connection, a timeout, TLS, or a body cut short.
+    /// The request never got an answer: no connection, a timeout, TLS. (A body cut short after
+    /// its status arrived is [`ClientError::BodyUnread`].)
     /// Whether a write was applied is unknown: send it again with the same key.
     #[error("the request could not be sent or its answer not received")]
     Transport {
@@ -60,11 +61,13 @@ pub enum ClientError {
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
-    /// An answer came, with this status, but its body could not be read: it was held unread
-    /// through the wait before a retry, the call's deadline passed during the wait, and by then
-    /// the body was gone (the try's timeout ran out, or the server closed the connection) or did
-    /// not arrive within a few seconds. Whether a write was applied is unknown: send it again
-    /// with the same key.
+    /// An answer came, with this status, but its body could not be read: it was cut short or the
+    /// try's timeout ran out while it was read, or it was held unread through the wait before a
+    /// retry, the call's deadline passed during the wait, and by then the body was gone (the
+    /// try's timeout ran out, or the server closed the connection) or did not arrive within a
+    /// few seconds. The status tells what came of a write: a success status means it was
+    /// applied, a server error leaves it unknown (send it again with the same key), any other
+    /// status means it was refused ([`ClientError::outcome_unknown`]).
     #[error("the server answered {status}, but its body could not be read")]
     BodyUnread {
         /// The HTTP status of the answer.
@@ -187,8 +190,9 @@ pub enum ClientError {
         limit: usize,
     },
     /// The call's last try failed as `last`, which alone would say the write was not applied
-    /// (no connection, or a refusal that can come before the server looks the key up: `401`,
-    /// `408`, `429`), but an earlier try of the same call may have applied it (a server error,
+    /// (no connection, or a refusal that can come before the server looks the key up: any but
+    /// `403`, `409` and `412`, such as `401`, `413` or `429`), but an earlier try of the same
+    /// call may have applied it (a server error,
     /// or no answer after sending). The outcome is unknown: send it again with the key
     /// ([`ClientError::idempotency_key`], `last`'s). The status, code, request id and key are
     /// `last`'s.
