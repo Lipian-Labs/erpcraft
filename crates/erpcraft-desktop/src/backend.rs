@@ -5,18 +5,22 @@
 //! client, in memory: nothing is written to disk.
 //!
 //! A request refused because the access token expired is tried once more after a refresh;
-//! the server checks the token before anything else, so the refused try did nothing. Only
-//! under the session it started under, though: the backend counts the sign-ins and sign-outs
-//! it starts (a session generation), and a request refused after the count moved neither
-//! refreshes nor is sent again. It ends in [`Failure::SignedOut`], which the model drops as a
-//! late answer. Otherwise a request made as one tenant and refused after a sign-out and a
-//! sign-in as another would refresh the other tenant's session and be sent again as them.
+//! the server checks the token before anything else, so the refused try did nothing.
 //!
-//! What remains: the count is checked before the refresh and again before the second send,
-//! but the client reads its credentials only when it sends. A sign-out or sign-in that starts
-//! between the last check and that read still has the request refreshed or sent under the
-//! session that follows. Closing that needs the client to bind a call to one session (issue
-//! #72); its public surface does not let a caller do that yet.
+//! Every request is sent only under the session it was asked for under. The backend counts
+//! the sign-ins and sign-outs it starts (a session generation, moved on in [`Backend::run`]
+//! before the request's task starts), and the task checks the count before the first send,
+//! before a refresh and again before the second send. Once the count has moved, the request
+//! sends nothing more and ends in [`Failure::SignedOut`], which the model drops as a late
+//! answer. Otherwise a request asked for as one tenant whose task runs, or is refused, after a
+//! sign-out and a sign-in as another would be sent, refreshed and sent again as the other.
+//! A sign-out overtaken this way is not sent either (it would end the next session), so the
+//! session it was for stays valid on the server until it expires.
+//!
+//! What remains: the client reads its credentials only when it sends. A sign-out or sign-in
+//! that starts between a check and that read still has the request sent or refreshed under
+//! the session that follows. Closing that needs the client to bind a call to one session
+//! (issue #72); its public surface does not let a caller do that yet.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,9 +80,13 @@ struct Attempt {
 }
 
 impl Attempt {
-    /// Makes `request`; on an expired session, refreshes it and tries once more, both only while
-    /// no sign-in or sign-out has started since (the module's docs say what window remains).
+    /// Makes `request`; on an expired session, refreshes it and tries once more. Each step only
+    /// while no sign-in or sign-out has started since `run` (the module's docs say what window
+    /// remains).
     async fn perform(&self, request: Request) -> Outcome {
+        if superseded(self.started, self.now()) {
+            return Err(Failure::SignedOut);
+        }
         let refusal = match call(&self.client, &request).await {
             Ok(answer) => return Ok(answer),
             Err(error) if matches!(request, Request::SignIn(_)) => {
@@ -101,8 +109,19 @@ impl Attempt {
 
     /// What follows `refusal`, with the session generation as it is now.
     fn after(&self, refusal: &ClientError) -> Next {
-        after_refusal(self.started, self.sessions.load(Ordering::SeqCst), refusal)
+        after_refusal(self.started, self.now(), refusal)
     }
+
+    /// The session generation now.
+    fn now(&self) -> u64 {
+        self.sessions.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether a sign-in or sign-out has started since a request asked for under session
+/// generation `started`, the generation being `now`; such a request sends nothing more.
+fn superseded(started: u64, now: u64) -> bool {
+    started != now
 }
 
 /// What follows a refused request other than a sign-in.
@@ -122,7 +141,7 @@ fn after_refusal(started: u64, now: u64, refusal: &ClientError) -> Next {
     if refusal.code() != Some(ErrorCode::Unauthenticated) {
         return Next::Fail(failure(refusal, false));
     }
-    if started != now {
+    if superseded(started, now) {
         return Next::Fail(Failure::SignedOut);
     }
     Next::Renew
@@ -228,6 +247,16 @@ mod loopback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_superseded_once_a_sign_in_or_sign_out_has_started() {
+        assert!(!superseded(0, 0));
+        assert!(!superseded(4, 4));
+        assert!(superseded(0, 1));
+        assert!(superseded(3, 5));
+        // The count wraps; a wrapped count has still moved.
+        assert!(superseded(u64::MAX, 0));
+    }
 
     #[test]
     fn an_expired_token_is_renewed_under_the_same_session() {

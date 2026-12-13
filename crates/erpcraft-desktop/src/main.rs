@@ -8,6 +8,8 @@
 
 mod address;
 mod backend;
+#[cfg(any(target_os = "linux", test))]
+mod display;
 
 use std::cell::Cell;
 use std::io::Write as _;
@@ -40,6 +42,10 @@ enum StartError {
     /// The client refused the URL, or could not be built.
     #[error("{0}")]
     Client(#[source] ClientError),
+    /// On Linux, the environment names no display server (GPUI would start headless).
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    NoDisplay(#[from] display::NoDisplay),
     /// The window could not be opened (no display, no graphics device); the reason is GPUI's.
     #[error("the window could not be opened: {0}")]
     Window(String),
@@ -57,10 +63,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// Reads the server's URL, starts the runtime and the client, and runs the window until it is
-/// closed.
+/// Reads the server's URL, checks there is a display (Linux), starts the runtime and the
+/// client, and runs the window until it is closed.
 fn start() -> Result<(), StartError> {
     let url = server_url_from_environment()?;
+    #[cfg(target_os = "linux")]
+    display::display_from_environment()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

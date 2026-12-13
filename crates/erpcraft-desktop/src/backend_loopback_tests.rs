@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The session guard through the real client, against a server on this machine the test opens.
-//! It answers a sign-in and a refresh with a session and anything else `401`. When the request
-//! the test names arrives, the server moves the backend's session generation on before
-//! answering, as a sign-out or sign-in started at that moment would. The requests it was sent
-//! show whether the backend refreshed or sent the request again afterwards.
+//! It answers a sign-in and a refresh with a session and anything else `401`. The backend's
+//! session generation is moved on, as a sign-out or sign-in started at that moment would, either
+//! by the server when the request the test names arrives (before it answers), or by the test
+//! after `run` returned and before the request's task ran. The runtime is a current-thread one,
+//! so a spawned task runs only while the test drives the runtime: the second order is certain.
+//! The requests the server was sent show what the backend sent after the move.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -105,13 +107,28 @@ fn backend(runtime: &Runtime, address: SocketAddr) -> ClientBackend {
     ClientBackend::new(client, runtime.handle().clone())
 }
 
-/// Signs in, then lists companies, with the server moving the session generation on when
-/// `bump_on` arrives. The list's outcome, and the requests the server was sent.
-fn list_after_sign_in(bump_on: Option<&'static str>) -> (Outcome, Vec<String>) {
-    let runtime = Builder::new_multi_thread().enable_all().build().unwrap();
+/// When the session generation moves on.
+#[derive(Clone, Copy)]
+enum Move {
+    /// Never: the session stays the one the list was asked for under.
+    Never,
+    /// After `run` returned for the list, before its task ran.
+    BeforeTheTaskRuns,
+    /// When the server receives this request (first time), before it answers.
+    When(&'static str),
+}
+
+/// Signs in, then lists companies, with the session generation moved on at `moment`. The
+/// list's outcome, and the requests the server was sent.
+fn list_after_sign_in(moment: Move) -> (Outcome, Vec<String>) {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let backend = backend(&runtime, address);
+    let bump_on = match moment {
+        Move::When(target) => Some(target),
+        Move::Never | Move::BeforeTheTaskRuns => None,
+    };
     let server = serve(listener, Arc::clone(&backend.sessions), bump_on);
     let credentials = Credentials {
         tenant: "acme".to_owned(),
@@ -121,22 +138,34 @@ fn list_after_sign_in(bump_on: Option<&'static str>) -> (Outcome, Vec<String>) {
     let signed_in = runtime.block_on(backend.run(Request::SignIn(credentials)));
     assert_eq!(signed_in, Ok(Answer::SignedIn));
     let list = Request::List { path: "companies".to_owned(), cursor: None };
-    let outcome = runtime.block_on(backend.run(list));
+    let pending = backend.run(list);
+    if matches!(moment, Move::BeforeTheTaskRuns) {
+        // Nothing drives the runtime between `run` and here, so the task has not started.
+        backend.sessions.fetch_add(1, Ordering::SeqCst);
+    }
+    let outcome = runtime.block_on(pending);
     // A connection that sends nothing ends the server.
     drop(TcpStream::connect(address).unwrap());
     (outcome, server.join().unwrap())
 }
 
 #[test]
+fn a_request_whose_session_moved_before_its_task_ran_sends_nothing() {
+    let (outcome, seen) = list_after_sign_in(Move::BeforeTheTaskRuns);
+    assert_eq!(outcome, Err(Failure::SignedOut));
+    assert_eq!(seen, [SIGN_IN]);
+}
+
+#[test]
 fn a_request_refused_after_the_session_moved_is_neither_refreshed_nor_sent_again() {
-    let (outcome, seen) = list_after_sign_in(Some(LIST));
+    let (outcome, seen) = list_after_sign_in(Move::When(LIST));
     assert_eq!(outcome, Err(Failure::SignedOut));
     assert_eq!(seen, [SIGN_IN, LIST]);
 }
 
 #[test]
 fn a_session_that_moved_during_the_refresh_is_not_sent_the_request_again() {
-    let (outcome, seen) = list_after_sign_in(Some(REFRESH));
+    let (outcome, seen) = list_after_sign_in(Move::When(REFRESH));
     assert_eq!(outcome, Err(Failure::SignedOut));
     assert_eq!(seen, [SIGN_IN, LIST, REFRESH]);
 }
@@ -144,7 +173,7 @@ fn a_session_that_moved_during_the_refresh_is_not_sent_the_request_again() {
 #[test]
 fn a_request_refused_under_its_own_session_is_refreshed_and_sent_again() {
     // The control: with nothing moving the session, the same server sees the second send.
-    let (outcome, seen) = list_after_sign_in(None);
+    let (outcome, seen) = list_after_sign_in(Move::Never);
     assert_eq!(outcome, Err(Failure::SignedOut));
     assert_eq!(seen, [SIGN_IN, LIST, REFRESH, LIST]);
 }
