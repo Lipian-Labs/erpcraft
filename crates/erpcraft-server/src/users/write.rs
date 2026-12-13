@@ -8,7 +8,9 @@
 //! (`RetryPolicy`). A retry with the same key and request replays the stored response.
 //!
 //! A new password is checked and hashed before the transaction ([`Change`] holds it hashed), so
-//! a retried transaction does not hash again and no lock is held while argon2 runs.
+//! a retried transaction does not hash again and no lock is held while argon2 runs; so is the
+//! current password of users changing their own (`super::password`), whose proof the
+//! transaction ties to the stored hash.
 //!
 //! The retry loop ([`run`]) is the twin of `crate::records`' `write.rs` `run`: a change to one is
 //! made to both.

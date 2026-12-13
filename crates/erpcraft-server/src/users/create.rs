@@ -2,8 +2,10 @@
 //! `POST /api/v1/users`: creates a user through erpcraft-auth's `create_user_on`, which checks
 //! and normalises the email (trimmed, lower-cased: it is also the user's name), the full name,
 //! the language and the time zone, and refuses an email another user of the tenant has. With a
-//! `password`, sets it in the same transaction (`set_password_on`). Needs Create on the User
-//! record type. Answers `201 Created` with a `Location` header and the user as
+//! `password`, sets it in the same transaction (`set_password_on`) and records it as a security
+//! event, set by the creator for the new user (`password_reset`, as an administrator's reset;
+//! `super::password`). Needs Create on the User record type. Answers `201 Created` with a
+//! `Location` header and the user as
 //! `GET /api/v1/users/{name}` reads them, never with the password or its hash. The user is read
 //! back with no second permission check once Create has passed, so a caller with Create but not
 //! Read still gets the user they made (as with the generic create, whose answer needs no Read).
@@ -22,6 +24,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::Response;
 use erpcraft_api::{NewUserRequest, UserType};
+use erpcraft_audit::SecurityEvent;
 use erpcraft_auth::Principal;
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, PreparedPassword, UserType as StoredUserType};
@@ -31,6 +34,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::access::may_create;
 use super::context::UserContext;
+use super::password::record_password_event;
 use super::stored::{audit_create, load_user};
 use super::write::{Change, Plan, from_auth, respond};
 use crate::app::AppState;
@@ -148,6 +152,8 @@ pub(crate) async fn create_user(
     if let Some(password) = &plan.password {
         let set = auth.set_password_on(tx, (tenant, id), password).await;
         set.map_err(|error| from_auth(state, error))?;
+        let event = SecurityEvent::PasswordReset { user: id, by: principal.user_id };
+        record_password_event(tx, tenant, event).await?;
     }
     let created = load_user(state, tx, (principal, id)).await?;
     audit_create(state, tx, (principal, &created)).await?;

@@ -13,6 +13,9 @@
 //! - Both decide read on the record as it is now, then hide in each row the old and new link
 //!   values the principal's user permissions refuse today (`null`, the field named in
 //!   [`HistoryEntry::hidden`]), never dropping a row.
+//! - [`record_security_event`] writes one row in `security_events` for what changes an
+//!   account's security but no field of its record (a password set: the user's own change or
+//!   an administrator's reset), on the caller's transaction like [`record`].
 //!
 //! The table, its insert-only trigger, the grants and the design for lawful erasure are in
 //! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
@@ -23,6 +26,7 @@
 mod error;
 mod hide;
 mod read;
+mod security;
 mod single;
 mod write;
 
@@ -30,5 +34,6 @@ pub use error::AuditLogError;
 pub use read::{
     DEFAULT_LIMIT, HistoryEntry, HistoryRequest, MAX_LIMIT, Page, StoredActor, history,
 };
+pub use security::{SecurityEvent, record_security_event};
 pub use single::single_history;
 pub use write::{Actor, AuditId, Entry, record};
