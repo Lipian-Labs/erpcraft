@@ -16,6 +16,9 @@
 //! - The change feed (#14) is a WebSocket at `erpcraft_api::CHANGES_PATH`: signed-in users
 //!   subscribe to record types or records and are told, as JSON text frames, which records
 //!   they may read changed. It reads the audit log, so it keeps no state of its own either.
+//! - The UI's generic screens are drawn from the descriptions of record types at
+//!   `erpcraft_api::RECORD_TYPES_PATH`: the record types a user has rights on, and one's list and
+//!   form views with the user's rights and each field's access.
 //! - Attachments are uploaded, listed, downloaded and deleted through erpcraft-files, with
 //!   their content in a store every server reaches ([`FilesConfig`]: a shared folder or S3).
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
@@ -34,6 +37,7 @@ mod db;
 mod edge;
 mod health;
 mod idempotency;
+mod meta;
 mod rate_limit;
 mod records;
 mod respond;

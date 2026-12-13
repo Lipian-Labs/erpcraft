@@ -89,7 +89,25 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
             "This server has no file store set up, so attachments are off. Ask an \
              administrator to set one.",
         ),
-        ServerError::Internal(_) => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
+        ServerError::Permissions(error) => permission_error(error),
+        ServerError::Meta(_) | ServerError::Internal(_) => {
+            ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE)
+        }
+        ServerError::NoSuchRecordType => {
+            ApiError::new(ErrorCode::NotFound, NO_SUCH_RECORD_TYPE_MESSAGE)
+        }
+    }
+}
+
+/// The text of a record type a caller may not see, whether or not it exists.
+const NO_SUCH_RECORD_TYPE_MESSAGE: &str = "No such record type.";
+
+/// What the client sees when the caller's rights could not be read: unavailable when the
+/// database can't be reached, internal otherwise.
+fn permission_error(error: &PermissionError) -> ApiError {
+    match error {
+        PermissionError::Database(error) => database_error(error),
+        _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
     }
 }
 
@@ -329,6 +347,17 @@ mod tests {
         assert_eq!(limit.code, ErrorCode::BadRequest);
         let gone = AuditLogError::Database(sqlx::Error::PoolTimedOut);
         assert_eq!(api_error(&ServerError::History(gone)).code, ErrorCode::Unavailable);
+    }
+
+    #[test]
+    fn an_unknown_record_type_is_404_and_lost_rights_are_unavailable_or_internal() {
+        let missing = api_error(&ServerError::NoSuchRecordType);
+        let expected = (ErrorCode::NotFound, 404, "No such record type.");
+        assert_eq!((missing.code, missing.code.status(), missing.message.as_str()), expected);
+        let gone = ServerError::Permissions(PermissionError::Database(sqlx::Error::PoolTimedOut));
+        assert_eq!(api_error(&gone).code, ErrorCode::Unavailable);
+        let odd = ServerError::Permissions(PermissionError::NotFound);
+        assert_eq!(api_error(&odd).code, ErrorCode::Internal);
     }
 
     #[test]

@@ -12,8 +12,10 @@ mod envelope;
 mod error;
 mod history;
 mod list;
+mod meta;
 mod session;
 mod users;
+mod views;
 
 pub use attachments::{
     ATTACHMENTS_SEGMENT, AttachmentInfo, CONTENT_SEGMENT, FILES_PATH, UploadQuery,
@@ -26,8 +28,13 @@ pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
+pub use meta::{
+    FieldAccess, RECORD_TYPES_PATH, RecordTypeDescription, RecordTypeKind, RecordTypeSummary,
+    Rights, record_type_path,
+};
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
+pub use views::{FieldKind, FormField, FormSection, FormView, ListColumn, ListView};
 
 /// A record as it travels: a JSON object keyed by field name. Link fields carry the target's
 /// name, money is a decimal string, and table fields are arrays of row objects.

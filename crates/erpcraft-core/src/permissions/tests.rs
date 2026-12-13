@@ -6,7 +6,7 @@
 use erpcraft_meta::PermissionType::{
     self, Amend, Cancel, Create, Delete, Export, Read, Report, Submit, Write,
 };
-use erpcraft_meta::{Field, NamingRule, PermissionRule, RecordType};
+use erpcraft_meta::{Field, NamingRule, PermissionRule, PermissionSet, RecordType};
 
 use super::*;
 
@@ -395,4 +395,33 @@ fn record_needed_comes_back_for_a_granted_change_on_a_type_that_allows_it() {
             assert_eq!(on_company, Err(on_a_plain_type), "{case}: {operation:?} on company");
         }
     }
+}
+
+#[test]
+fn type_rights_are_the_roles_rights_without_submit_on_a_plain_type() {
+    let invoice = invoice();
+    let company = crate::company();
+    let rules = [
+        PermissionRule::new("Clerk", &[Read, Write, Submit, Cancel, Amend, Report]),
+        PermissionRule::new(ALL_ROLE, &[Read, Delete]).if_owner(),
+        PermissionRule::new("Manager", &PermissionType::ALL),
+    ];
+    let user = actor(&["Clerk"], vec![]);
+    let on_invoice = Access { actor: &user, record_type: &invoice, rules: &rules }.type_rights();
+    let expected = PermissionSet::of(&[Read, Write, Delete, Submit, Cancel, Amend, Report]);
+    assert_eq!(on_invoice.granted, expected);
+    assert_eq!(on_invoice.owner_only, PermissionSet::of(&[Delete]));
+    let on_company = Access { actor: &user, record_type: &company, rules: &rules }.type_rights();
+    assert_eq!(on_company.granted, PermissionSet::of(&[Read, Write, Delete, Report]));
+    assert_eq!(on_company.owner_only, PermissionSet::of(&[Delete]));
+}
+
+#[test]
+fn a_disabled_user_has_no_type_rights() {
+    let invoice = invoice();
+    let rules = [PermissionRule::new(ALL_ROLE, &[Read])];
+    let mut user = actor(&[], vec![]);
+    user.roles = UserRoles::new(false, []);
+    let rights = Access { actor: &user, record_type: &invoice, rules: &rules }.type_rights();
+    assert!(rights.granted.is_empty() && rights.owner_only.is_empty());
 }

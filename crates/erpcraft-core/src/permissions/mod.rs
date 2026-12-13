@@ -6,6 +6,8 @@
 //! - [`Access::decide`] answers for one record or for the record type, with a [`Refusal`] saying
 //!   why not. It ports Frappe's `has_permission` (see the `decide` module for the order and what
 //!   is left out).
+//! - [`Access::type_rights`] says what the roles grant on the record type as a whole
+//!   ([`TypeRights`]), for a UI deciding which screens and buttons to show; it decides nothing.
 //! - [`Access::list_filter`] gives the rows of a record type the user may read, as conditions
 //!   for SQL ([`RowFilter`]); a list never holds a row [`Access::decide`] would refuse.
 //! - [`UserRoles`] builds the roles a user acts with: none if the user is disabled, never a
@@ -26,7 +28,7 @@ mod user_permission;
 #[cfg(test)]
 mod tests;
 
-pub use decide::{Access, Actor, Target};
+pub use decide::{Access, Actor, Target, TypeRights};
 pub use list::{RowCondition, RowFilter};
 pub use record::RecordFacts;
 pub use refusal::Refusal;

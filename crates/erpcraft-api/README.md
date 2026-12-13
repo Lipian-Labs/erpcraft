@@ -10,6 +10,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 - **`ListQuery`** is a list's query string: an opaque `cursor` and a `limit` (20 by default, 100 at most; a larger one is refused).
 - **`Record`** is a JSON object keyed by field name: links carry the target's name, money is a decimal string, table fields are arrays of row objects.
 - **`AttachmentInfo`** is a file attached to a record as the attachment routes show it: id, name, file name, size, content type, SHA-256, whether it is private, and the record it belongs to. `ErrorCode::AttachmentsNotConfigured` (503) answers those routes on a server with no file store.
+- **Record type descriptions** for the UI's generic screens: `RecordTypeSummary` (name, label, the path segment of its record routes, `RecordTypeKind` standalone or single, and the caller's `Rights` with those only owner rules grant) is one entry of `GET /api/v1/meta/record-types` (`RECORD_TYPES_PATH`); `RecordTypeDescription` (`record_type_path(name)`) adds the `ListView` (`null` for a single record type), the `FormView` and one `FieldAccess` per top-level field. The views mirror the JSON `erpcraft-meta`'s `list_view` and `form_view` write (`FieldKind`, `ListColumn`, `FormSection`, `FormField`), so the client reads them without depending on the record-type engine; the server checks in a test that both write the same JSON. A field type, record kind or right this crate does not know reads as `FieldKind::Unknown`, `RecordTypeKind::Unknown` or is ignored, and fields a later version adds have defaults, so server and client can be upgraded one at a time.
 - **`SignInRequest`, `RefreshRequest`, `SessionResponse`** are the sign-in routes' bodies. Their `Debug` shows no field, since each holds a secret.
 - **Header names:** `IDEMPOTENCY_KEY_HEADER` (every write carries one) and `REQUEST_ID_HEADER`, both at most `MAX_KEY_LENGTH` bytes. `TENANT_HEADER` names the caller's tenant on every request that carries a token.
 
@@ -23,6 +24,8 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` and its HTTP status |
 | `src/history.rs` | A record's history route: `HistoryEntry`, `HistoryActor`, `HISTORY_SEGMENT` |
+| `src/meta.rs` | The record type descriptions: `RecordTypeSummary`, `RecordTypeDescription`, `RecordTypeKind`, `Rights`, `FieldAccess`, `RECORD_TYPES_PATH` and `record_type_path` |
+| `src/views.rs` | The list and form views on the wire: `ListView`, `ListColumn`, `FormView`, `FormSection`, `FormField`, `FieldKind` (with `Unknown` for a newer server's field types) |
 | `src/list.rs` | `ListQuery`, `DEFAULT_LIMIT`, `MAX_LIMIT` |
 | `src/session.rs` | The sign-in routes' bodies |
 | `src/users.rs` | The user administration routes' bodies: `NewUserRequest`, `PasswordRequest` (the new password, and the current one a user changing their own must give), `UserType`, and the `PASSWORD_SEGMENT` and `DISABLE_SEGMENT` of their paths; `Debug` shows no password |
@@ -30,4 +33,5 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 ## Decisions
 
 - Times are ISO 8601 strings in UTC, not a time type: the crate stays free of a time library, and each side formats and parses with its own.
+- The view types are mirrored here rather than taken from `erpcraft-meta` with `Deserialize` added: the client would otherwise depend on the record-type engine (DDL, migrations, naming), which it has no use for. The price is two definitions of one shape; the server's test that both write the same JSON for every platform record type keeps them together.
 - A `limit` over the maximum is an error, not silently cut: a client that asks for 500 and gets 100 would think it has everything.
