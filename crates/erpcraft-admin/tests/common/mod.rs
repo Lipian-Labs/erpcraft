@@ -13,6 +13,8 @@ pub mod db;
 
 use std::io;
 
+use sqlx::Connection as _;
+
 use erpcraft_admin::migrate::apply;
 use erpcraft_admin::password::Terminal;
 use sqlx::PgConnection;

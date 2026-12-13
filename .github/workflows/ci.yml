@@ -186,14 +186,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (with the Postgres tests)
         run: >-
-          cargo clippy -p erpcraft-db -p erpcraft-records -p erpcraft-server --all-targets
-          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests
-      # The record store's and the server's tests need the database too; each crate has its own
+          cargo clippy -p erpcraft-db -p erpcraft-records -p erpcraft-server -p erpcraft-admin --all-targets
+          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests,erpcraft-admin/postgres-tests
+      # The record store's, the server's and the set-up program's tests need the database too; each crate has its own
       # `postgres-tests` feature.
       - name: Test against Postgres
         run: >-
-          cargo test -p erpcraft-db -p erpcraft-records -p erpcraft-server
-          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests
+          cargo test -p erpcraft-db -p erpcraft-records -p erpcraft-server -p erpcraft-admin
+          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests,erpcraft-admin/postgres-tests
 
   licences:
     name: Licences and SPDX headers

@@ -4,6 +4,9 @@
 //! signed in with afterwards; and the refusals (a duplicate, a weak password, an unknown tenant or
 //! role, a role short of privileges), each leaving nothing behind.
 
+// Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
+#![cfg(test)]
+
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};

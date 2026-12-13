@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 
+use sqlx::Connection as _;
 use sqlx::postgres::PgPool;
 
 use crate::cli::{Command, NewAdminUser, USAGE, parse};
