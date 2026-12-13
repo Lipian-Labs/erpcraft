@@ -54,9 +54,21 @@ impl<S: ContentStore> AttachmentService<S> {
         conn: &mut PgConnection,
         (principal, id): (Principal, i64),
     ) -> Result<Download, FileError> {
-        let attachment = load_attachment(conn, (principal.tenant_id, id)).await?;
-        let operation = (principal, attachment.record(), PermissionType::Read);
-        authorize_on_record(conn, &self.schema, operation).await?;
+        let attachment = self.get(conn, (principal, id)).await?;
+        self.content(attachment).await
+    }
+
+    /// The content of `attachment`, which [`get`](Self::get) gave (so the reader was allowed
+    /// it), checked against the row's size and digest as [`download`](Self::download) checks it.
+    ///
+    /// It takes no database connection: content is named by its digest and never changes, so a
+    /// caller can give its connection back before the store is asked, and a slow store then
+    /// holds none (`erpcraft-server`'s download route does so).
+    ///
+    /// # Errors
+    /// [`FileError::ContentMissing`] or [`FileError::ContentCorrupt`] if the store lost or
+    /// damaged it, or [`FileError::Storage`].
+    pub async fn content(&self, attachment: Attachment) -> Result<Download, FileError> {
         let content = match self.store.get(&attachment.content_key()).await {
             Ok(content) => content,
             Err(StorageError::NotFound) => return Err(FileError::ContentMissing),

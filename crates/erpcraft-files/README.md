@@ -62,7 +62,7 @@ It uses path-style addressing (which TrueNAS, MinIO and similar services need), 
 | `src/store/s3.rs` | `S3Config` and `S3Credentials`, with credentials kept out of `Debug` |
 | `src/service/mod.rs` | `AttachmentService`, `Upload`, `RecordRef`, `Attachment`, `Download`, and the permission check on the record |
 | `src/service/upload.rs` | `upload`, in its crash-safe order (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
-| `src/service/read.rs` | `get`, `download` and `list` (ported from Frappe's `file.py`, MIT) |
+| `src/service/read.rs` | `get`, `download`, `list`, and `content` (the content of an attachment `get` gave, with no database connection, so a slow store holds none) (ported from Frappe's `file.py`, MIT) |
 | `src/service/remove.rs` | `delete` (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
 | `src/service/sweep.rs` | `sweep`, `sweep_until` and `SweepReport`: the queue entry taken first, the rows counted after, deletes still open left for the next sweep (ported from Frappe's `file.py` and `file_manager.py`, MIT) |
 | `src/service/row.rs` | The shared SQL: loading rows, and the advisory lock on a tenant's content |

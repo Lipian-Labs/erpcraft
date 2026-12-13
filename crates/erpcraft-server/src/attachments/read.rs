@@ -4,8 +4,9 @@
 //!
 //! - `GET <record path>/attachments`: the record's files, oldest first (`list`);
 //! - `GET /api/v1/files/{id}`: one file's metadata (`get`);
-//! - `GET /api/v1/files/{id}/content`: its bytes (`download`, which checks them against the
-//!   row's size and SHA-256 first), as a download (`super::download`).
+//! - `GET /api/v1/files/{id}/content`: its bytes (`get`, then, with the transaction over and
+//!   its connection given back, `content`, which checks them against the row's size and SHA-256
+//!   first), as a download (`super::download`).
 //!
 //! A record or file the caller may not read, and another tenant's, is answered as a missing
 //! record (`super::refusal`).
@@ -98,7 +99,9 @@ async fn download(
     let files = attachments(state)?;
     let id = file_id(id)?;
     let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
-    let file = files.download(&mut tx, (context.principal, id)).await.map_err(read_failure)?;
+    let attachment = files.get(&mut tx, (context.principal, id)).await.map_err(read_failure)?;
+    // The connection goes back before the store is asked: a slow store must not hold one.
     tx.commit().await.map_err(ServerError::Database)?;
+    let file = files.content(attachment).await.map_err(read_failure)?;
     Ok(content_response(file))
 }

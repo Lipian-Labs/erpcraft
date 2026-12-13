@@ -210,7 +210,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/attachments/routes.rs` | `attachment_routes`: the routes on their paths, uploads with their own body limit |
 | `src/attachments/context.rs` | `FileContext`: what every attachment route starts from; the service or `503`, the record a path names and its id, a file's id |
 | `src/attachments/upload.rs` | `POST .../attachments`: the checks before the transaction (body, file, request hash), the upload through erpcraft-files |
-| `src/attachments/read.rs` | Listing a record's files, a file's metadata and its download, each in a read-only transaction |
+| `src/attachments/read.rs` | Listing a record's files, a file's metadata and its download, each in a read-only transaction; a download's content is fetched from the store after that transaction ends, so a slow store holds no pool connection |
 | `src/attachments/download.rs` | A file on the wire (`AttachmentInfo`) and a download's response and `Content-Disposition` |
 | `src/attachments/remove.rs` | `DELETE /api/v1/files/{id}` through erpcraft-files |
 | `src/attachments/write.rs` | The idempotent, retried transaction of an upload or a delete, `Plan` and `Change`, the sweep after a delete |
