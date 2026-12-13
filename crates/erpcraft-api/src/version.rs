@@ -24,10 +24,38 @@ pub const ETAG_HEADER: &str = "etag";
 /// The longest token a server sends or accepts, in bytes.
 pub const MAX_VERSION_LENGTH: usize = 64;
 
-/// A record's version, as the server gave it. Opaque: compare and send back.
+/// A record's version, as the server gave it. Opaque: compare and send back. Read from JSON
+/// only through [`RecordVersion::new`], so a token it refuses is refused there too.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(into = "String", try_from = "String")]
 pub struct RecordVersion(String);
+
+/// Why a string is not a [`RecordVersion`]: empty, longer than [`MAX_VERSION_LENGTH`], or with
+/// characters other than ASCII letters, digits, `-`, `_` and `.`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidVersion;
+
+impl std::fmt::Display for InvalidVersion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a record version is 1 to 64 ASCII letters, digits, '-', '_' or '.'")
+    }
+}
+
+impl std::error::Error for InvalidVersion {}
+
+impl TryFrom<String> for RecordVersion {
+    type Error = InvalidVersion;
+
+    fn try_from(token: String) -> Result<Self, Self::Error> {
+        Self::new(&token).ok_or(InvalidVersion)
+    }
+}
+
+impl From<RecordVersion> for String {
+    fn from(version: RecordVersion) -> Self {
+        version.0
+    }
+}
 
 impl RecordVersion {
     /// The version with token `token`: 1 to [`MAX_VERSION_LENGTH`] bytes of ASCII letters,
@@ -81,5 +109,16 @@ mod tests {
     fn a_version_is_written_as_its_token() {
         let version = RecordVersion::new("v1.a-b_c").unwrap();
         assert_eq!(serde_json::to_string(&version).unwrap(), "\"v1.a-b_c\"");
+    }
+
+    #[test]
+    fn only_a_valid_token_reads_from_json() {
+        let read: RecordVersion = serde_json::from_str("\"v1.a-b_c\"").unwrap();
+        assert_eq!(read, RecordVersion::new("v1.a-b_c").unwrap());
+        let oversized = format!("\"{}\"", "7".repeat(MAX_VERSION_LENGTH.saturating_add(1)));
+        for refused in ["\"a b\"", "\"\"", oversized.as_str()] {
+            let read = serde_json::from_str::<RecordVersion>(refused);
+            assert!(read.is_err(), "{refused}");
+        }
     }
 }

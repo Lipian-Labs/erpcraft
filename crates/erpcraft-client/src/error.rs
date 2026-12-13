@@ -186,6 +186,18 @@ pub enum ClientError {
         /// The most subscriptions one feed holds.
         limit: usize,
     },
+    /// The call's last try failed as `last`, which alone would say the write was not applied
+    /// (no connection, or a refusal that can come before the server looks the key up: `401`,
+    /// `408`, `429`), but an earlier try of the same call may have applied it (a server error,
+    /// or no answer after sending). The outcome is unknown: send it again with the key
+    /// ([`ClientError::idempotency_key`], `last`'s). The status, code, request id and key are
+    /// `last`'s.
+    #[error("an earlier try may have been applied; the last one failed")]
+    EarlierTryMayHaveApplied {
+        /// How the last try failed.
+        #[source]
+        last: Box<ClientError>,
+    },
     /// The change feed's WebSocket failed: no connection, TLS, the upgrade refused, or a frame
     /// that is binary, over the size limit or not a message of the feed. The feed reconnects by
     /// itself; this reaches a subscription only inside [`ClientError::FeedClosed`].
@@ -213,6 +225,7 @@ impl ClientError {
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
             Self::Api { error, .. } | Self::FeedRefused { error, .. } => Some(error.code),
+            Self::EarlierTryMayHaveApplied { last } => last.code(),
             _ => None,
         }
     }
@@ -234,6 +247,7 @@ impl ClientError {
             | Self::Decode { status, .. }
             | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => Some(*status),
+            Self::EarlierTryMayHaveApplied { last } => last.status(),
             _ => None,
         }
     }
@@ -244,6 +258,7 @@ impl ClientError {
             Self::Api { request_id, .. }
             | Self::Http { request_id, .. }
             | Self::BodyUnread { request_id, .. } => request_id.as_deref(),
+            Self::EarlierTryMayHaveApplied { last } => last.request_id(),
             _ => None,
         }
     }
@@ -253,7 +268,8 @@ impl ClientError {
     /// applies at most once while it keeps the key: the server's key lifetime, 24 hours by
     /// default and between one hour and seven days. After that the same key runs the change
     /// again, so the caller checks what the server holds before a retry later than the server's
-    /// lifetime (later than an hour, when the lifetime is not known).
+    /// lifetime (later than an hour, when the lifetime is not known). The server keeps keys per
+    /// tenant and user: send it again only signed in as the same user of the same tenant.
     pub fn idempotency_key(&self) -> Option<&IdempotencyKey> {
         match self {
             Self::Api { idempotency_key, .. }
@@ -263,21 +279,29 @@ impl ClientError {
             | Self::BodyTooLarge { idempotency_key, .. }
             | Self::Decode { idempotency_key, .. }
             | Self::Convert { idempotency_key, .. } => idempotency_key.as_ref(),
+            Self::EarlierTryMayHaveApplied { last } => last.idempotency_key(),
             _ => None,
         }
     }
 
-    /// Whether the request may or may not have taken effect: true exactly when nothing tells
-    /// either way. That is when no answer came for a request that may have been sent
-    /// ([`ClientError::Transport`] but for a failure before sending), and when the only answer
-    /// is a server error status (`5xx`, with or without the API's envelope, its body read or
-    /// not). An answer with a success status means it was applied (a body that could not be
-    /// read or converted then does not change that); a refusal with any other status (`4xx`,
-    /// `412` included) means it was not; and an error before anything was sent, or of the
-    /// change feed, means nothing was done. When it is true for a write, send it again with
-    /// its key ([`ClientError::idempotency_key`], which every such error of a record write
-    /// carries): the server applies it at most once and gives back its answer. Sign-in,
-    /// refresh and sign-out carry no key; for a refresh see
+    /// Whether the call may or may not have taken effect: true exactly when nothing tells
+    /// either way, over all its tries (the transport's own retries included). That is when no
+    /// answer came for a try that may have been sent ([`ClientError::Transport`] but for a
+    /// failure before sending), when the only answer is a server error status (`5xx`, with or
+    /// without the API's envelope, its body read or not), and when the last try alone would say
+    /// "not applied" but an earlier try of a keyed write may have applied it
+    /// ([`ClientError::EarlierTryMayHaveApplied`]). An answer with a success status means it was
+    /// applied (a body that could not be read or converted then does not change that); a
+    /// refusal with any other status (`4xx`, `412` included) means it was not, unless an
+    /// earlier try leaves it open as above; and an error before anything was sent, or of the
+    /// change feed, means nothing was done.
+    ///
+    /// When it is true for a write, send it again with its key ([`ClientError::idempotency_key`],
+    /// which every such error of a record write carries): the server applies it at most once
+    /// and gives back its answer. That holds only for the same tenant and user: the server
+    /// keeps keys per tenant and user, so a key is not portable to another principal, and a
+    /// caller that has since signed in as someone else must not send it again (it would be a
+    /// new write there). Sign-in, refresh and sign-out carry no key; for a refresh see
     /// [`ClientError::refresh_token_spent`].
     pub fn outcome_unknown(&self) -> bool {
         match self {
@@ -287,7 +311,19 @@ impl ClientError {
             | Self::BodyTooLarge { status, .. } => is_server_error(*status),
             Self::Transport { source, .. } => !crate::transport::certainly_unsent(source),
             Self::SignOutIncomplete { source, .. } => source.outcome_unknown(),
+            Self::EarlierTryMayHaveApplied { .. } => true,
             _ => false,
+        }
+    }
+
+    /// This error, the last try's, wrapped in [`ClientError::EarlierTryMayHaveApplied`] when a
+    /// try of the call may have applied the write (`uncertain`) and this error alone would not
+    /// say so.
+    pub(crate) fn after_uncertain_try(self, uncertain: bool) -> Self {
+        if uncertain && !self.outcome_unknown() {
+            Self::EarlierTryMayHaveApplied { last: Box::new(self) }
+        } else {
+            self
         }
     }
 

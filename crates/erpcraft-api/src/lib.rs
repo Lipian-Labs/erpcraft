@@ -35,7 +35,9 @@ pub use meta::{
 };
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
-pub use version::{ETAG_HEADER, IF_MATCH_HEADER, MAX_VERSION_LENGTH, RecordVersion};
+pub use version::{
+    ETAG_HEADER, IF_MATCH_HEADER, InvalidVersion, MAX_VERSION_LENGTH, RecordVersion,
+};
 pub use views::{FieldKind, FormField, FormSection, FormView, ListColumn, ListView};
 
 /// A record as it travels: a JSON object keyed by field name. Link fields carry the target's

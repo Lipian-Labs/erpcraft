@@ -38,9 +38,9 @@ impl Records {
     }
 
     /// Creates a record from `body`: every required field given, links by the target's name.
-    /// Returns it as stored (`id`, `name` and every field) with its version. A record type named by a numbering
-    /// series takes the series' next number in the caller's transaction, once nothing else can
-    /// refuse the create before the insert; the body may not carry `name` then.
+    /// Returns it as stored (`id`, `name` and every field) with its version. A record type named
+    /// by a numbering series takes the series' next number in the caller's transaction, once
+    /// nothing else can refuse the create before the insert; the body may not carry `name` then.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record type,
@@ -57,7 +57,16 @@ impl Records {
         ops::create(&self.schema, conn, (scope, body)).await
     }
 
-    /// Reads the record `key` names, with its version (read in the same statement).
+    /// Reads the record `key` names, with its version (read in the same statement as the
+    /// record's row; its child rows by the statements after).
+    ///
+    /// Under `READ COMMITTED` each statement sees its own snapshot, so a change of child rows
+    /// alone can commit between the row's read and the children's: the version returned is then
+    /// older than the children returned. That costs a needless `PreconditionFailed` on a later
+    /// write stating it, never a lost update. A caller that needs the two to match runs the read
+    /// in a transaction at `REPEATABLE READ` or above, as the HTTP `GET` of one record does
+    /// (`erpcraft-server`'s `records/read.rs`, through `db::begin_read_only`: `REPEATABLE READ,
+    /// READ ONLY`).
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a key that does not
@@ -145,9 +154,10 @@ impl Records {
     }
 
     /// The stored record `id` of standalone record type `record_type` in `tenant`, in the shape
-    /// [`Records::read`] gives (its version included), with **no permission check**: only for a caller that has already
-    /// authorized the operation itself (the server's user administration, which reads back the
-    /// user it just created or disabled); never for a request's own read.
+    /// [`Records::read`] gives (its version included), with **no permission check**: only for a
+    /// caller that has already authorized the operation itself (the server's user
+    /// administration, which reads back the user it just created or disabled); never for a
+    /// request's own read.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record

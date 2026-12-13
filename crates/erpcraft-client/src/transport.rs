@@ -17,6 +17,12 @@
 //! browser without `performance.now()`), the first try's outcome is returned and nothing is
 //! retried.
 //!
+//! A keyed write keeps, across its tries, whether any of them may have been applied
+//! ([`Mark`]): once one may have (a server error, no answer after sending), the outcome the
+//! call returns says so too ([`Answer::call_uncertain`], and
+//! [`ClientError::EarlierTryMayHaveApplied`] around an error that alone would not), until an
+//! answer after the key lookup settles it.
+//!
 //! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
 //! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
 //! announces a larger `Content-Length` is refused before it is read, and one without is checked
@@ -33,6 +39,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use crate::elapsed::{CallStart, Elapsed};
 use crate::error::{ClientError, UnreadCause};
 use crate::retry::{Outcome, RetryPolicy, may_send_after_wait, next_retry};
+use crate::uncertainty::Mark;
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
@@ -99,48 +106,72 @@ impl Transport {
         started: &(dyn Elapsed + Sync),
     ) -> Result<Answer, ClientError> {
         let mut retry = 0_u32;
+        // Whether a try of this keyed write may have been applied, as far as the tries so far
+        // tell; an unkeyed call is never retried after one that may have been.
+        let mut uncertain = false;
         loop {
-            let (wait, held) = match self.try_once(prepared, (retry, started)).await {
-                Try::Done(result) => return result,
+            let (outcome, mark) = self.try_once(prepared, (retry, started)).await;
+            uncertain = prepared.key.is_some() && mark.update(uncertain);
+            let (wait, held) = match outcome {
+                Try::Done(result) => return with_uncertainty(result, uncertain),
                 Try::Again { wait, held } => (wait, held),
             };
             sleep(wait).await;
             if !may_send_after_wait(&self.policy, started.elapsed()) {
-                return match held {
+                let result = match held {
                     Held::Answer(response) => self.read_held(response, prepared).await,
                     Held::Failed(error) => Err(error),
                 };
+                return with_uncertainty(result, uncertain);
             }
             retry = retry.saturating_add(1);
         }
     }
 
-    /// Try number `retry` (0 for the first) of `prepared`, and whether another may follow.
-    async fn try_once(&self, prepared: &Prepared, tries: (u32, &(dyn Elapsed + Sync))) -> Try {
+    /// Try number `retry` (0 for the first) of `prepared`, whether another may follow, and what
+    /// it tells about whether the write was applied.
+    async fn try_once(
+        &self,
+        prepared: &Prepared,
+        tries: (u32, &(dyn Elapsed + Sync)),
+    ) -> (Try, Mark) {
         let replayable = is_replayable(prepared);
         match self.request(prepared).send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
                 let retry_after = header(response.headers(), RETRY_AFTER.as_str());
                 let outcome = Outcome::Answered { status, retry_after: retry_after.as_deref() };
-                match self.wait_after(tries, outcome).filter(|_| replayable) {
+                let next = match self.wait_after(tries, outcome).filter(|_| replayable) {
                     // Held unread: the retry must not wait on the body.
                     Some(wait) => Try::Again { wait, held: Held::Answer(response) },
                     None => Try::Done(self.read(response, prepared).await),
-                }
+                };
+                (next, Mark::of_status(status))
             }
             Err(error) => {
-                let wait = if may_retry_failure(&error, replayable) {
-                    self.wait_after(tries, Outcome::ConnectFailed)
-                } else {
-                    None
-                };
-                let failed = transport_error(error, prepared);
-                match wait {
-                    Some(wait) => Try::Again { wait, held: Held::Failed(failed) },
-                    None => Try::Done(Err(failed)),
-                }
+                let mark = Mark::of_failure(certainly_unsent(&error));
+                (self.after_failure(error, (prepared, replayable), tries), mark)
             }
+        }
+    }
+
+    /// What follows a try of `prepared` that failed with `error`: a wait and another try, if
+    /// the failure and the policy allow one, else the failure.
+    fn after_failure(
+        &self,
+        error: reqwest::Error,
+        (prepared, replayable): (&Prepared, bool),
+        tries: (u32, &(dyn Elapsed + Sync)),
+    ) -> Try {
+        let wait = if may_retry_failure(&error, replayable) {
+            self.wait_after(tries, Outcome::ConnectFailed)
+        } else {
+            None
+        };
+        let failed = transport_error(error, prepared);
+        match wait {
+            Some(wait) => Try::Again { wait, held: Held::Failed(failed) },
+            None => Try::Done(Err(failed)),
         }
     }
 
@@ -218,7 +249,8 @@ impl Transport {
             .await
             .map_err(|error| transport_error(error, prepared))?
             .ok_or_else(too_large)?;
-        Ok(Answer { status, request_id, replayed, version, body, key: prepared.key.clone() })
+        let key = prepared.key.clone();
+        Ok(Answer { status, request_id, replayed, version, body, key, call_uncertain: false })
     }
 }
 
@@ -235,6 +267,19 @@ async fn within<F: Future>(limit: Duration, future: F) -> Option<F::Output> {
         timer.as_mut().poll(context).map(|()| None)
     })
     .await
+}
+
+/// The call's outcome, marked with whether a try of it may have been applied (`uncertain`): an
+/// answer carries the flag to its decoding, and an error that alone would say the write was not
+/// applied is wrapped in [`ClientError::EarlierTryMayHaveApplied`].
+fn with_uncertainty(
+    result: Result<Answer, ClientError>,
+    uncertain: bool,
+) -> Result<Answer, ClientError> {
+    match result {
+        Ok(answer) => Ok(Answer { call_uncertain: uncertain, ..answer }),
+        Err(error) => Err(error.after_uncertain_try(uncertain)),
+    }
 }
 
 /// `error` with the key of the request it failed.

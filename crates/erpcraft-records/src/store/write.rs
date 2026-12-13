@@ -148,8 +148,8 @@ pub(crate) async fn delete(
     let condition = if only_at.is_some() { DeleteIf::Version } else { DeleteIf::Any };
     let mut query =
         sqlx::query(AssertSqlSafe(delete_record(shape, condition))).bind(tenant).bind(id);
-    if let Some(Stamp(micros)) = only_at {
-        query = query.bind(micros);
+    if let Some(stamp) = only_at {
+        query = query.bind(stamp.micros);
     }
     let done = query
         .execute(&mut *conn)

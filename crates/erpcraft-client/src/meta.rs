@@ -125,13 +125,14 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_name_that_is_not_an_identifier_or_no_credentials_send_nothing() {
-        // Nothing listens on the discard port: a request would fail as a transport error.
-        let signed = Client::new("http://127.0.0.1:9").unwrap().with_api_key("acme", "key-1");
+        // Nothing listens on that port: a request would fail as a transport error.
+        let base = crate::loopback::closed_base();
+        let signed = Client::new(&base).unwrap().with_api_key("acme", "key-1");
         for name in ["", "Company", "../auth", "a-b", "a b", "a/b"] {
             let refused = signed.record_type(name).await;
             assert!(matches!(refused, Err(ClientError::InvalidPath(_))), "{name:?}");
         }
-        let anonymous = Client::new("http://127.0.0.1:9").unwrap();
+        let anonymous = Client::new(&base).unwrap();
         assert!(matches!(anonymous.record_types().await, Err(ClientError::NotSignedIn)));
         let refused = anonymous.record_type("company").await;
         assert!(matches!(refused, Err(ClientError::NotSignedIn)));

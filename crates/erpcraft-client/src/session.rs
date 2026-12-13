@@ -402,7 +402,8 @@ pub(crate) mod tests {
 
     #[test]
     fn signing_out_forgets_the_credentials_even_without_a_server() {
-        let client = Client::new("http://127.0.0.1:9").unwrap();
+        // Nothing is sent: only the store is changed.
+        let client = Client::new("https://erp.example").unwrap();
         let tenant = "acme".to_owned();
         let credentials = Credentials::Session { tenant, session: session("1") };
         client.session_state().with(|store| store.set(credentials));

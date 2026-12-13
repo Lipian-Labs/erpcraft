@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::credentials::tests::session;
 use crate::credentials::{AfterWait, Credentials};
-use crate::loopback::{Canned, envelope, listener_and_client, serve};
+use crate::loopback::{Canned, closed_base, envelope, listener_and_client, serve};
 
 fn sign_in(client: &Client, suffix: &str) {
     let credentials = Credentials::Session { tenant: "acme".to_owned(), session: session(suffix) };
@@ -25,7 +25,7 @@ fn held_refresh_token(client: &Client) -> Option<String> {
 
 #[test]
 fn a_client_without_credentials_cannot_be_bound() {
-    let client = Client::new("http://127.0.0.1:9").unwrap();
+    let client = Client::new(&closed_base()).unwrap();
     assert!(matches!(client.bound(), Err(ClientError::NotSignedIn)));
 }
 
@@ -55,9 +55,9 @@ async fn a_bound_client_signs_with_its_session_and_follows_its_refresh() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn after_a_new_sign_in_a_bound_client_sends_nothing() {
-    // Nothing listens on the discard port: a call that sent anything would fail as a transport
-    // error, not as `SessionChanged`.
-    let client = Client::new("http://127.0.0.1:9").unwrap();
+    // Nothing listens on that port: a call that sent anything would fail as a transport error,
+    // not as `SessionChanged`.
+    let client = Client::new(&closed_base()).unwrap();
     sign_in(&client, "1");
     let bound = client.bound().unwrap();
     // A clone signs in as someone else.
@@ -80,7 +80,7 @@ async fn after_a_new_sign_in_a_bound_client_sends_nothing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn after_a_sign_out_a_bound_client_neither_signs_nor_refreshes() {
-    let client = Client::new("http://127.0.0.1:9").unwrap();
+    let client = Client::new(&closed_base()).unwrap();
     sign_in(&client, "1");
     let bound = client.bound().unwrap();
     client.session_state().with(crate::credentials::Store::take);
@@ -92,7 +92,7 @@ async fn after_a_sign_out_a_bound_client_neither_signs_nor_refreshes() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_bound_refresh_never_presents_nor_spends_a_successors_token() {
-    let client = Client::new("http://127.0.0.1:9").unwrap();
+    let client = Client::new(&closed_base()).unwrap();
     sign_in(&client, "1");
     let bound = client.bound().unwrap();
     sign_in(&client, "successor");

@@ -39,6 +39,16 @@ pub(crate) fn listener_and_client() -> (TcpListener, Client) {
     (listener, client)
 }
 
+/// The base URL of a port of this machine nothing listens on: a free one is bound, its address
+/// taken and the listener dropped, so a connection to it is refused (no request is sent),
+/// without counting on a fixed port being closed.
+pub(crate) fn closed_base() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{address}")
+}
+
 /// Accepts one connection per answer in `answers` and answers it so, then closes the listener
 /// (a further request finds no server). Gives back what the requests sent.
 pub(crate) fn serve(listener: TcpListener, answers: Vec<Canned>) -> JoinHandle<Vec<Sent>> {
