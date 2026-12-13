@@ -19,7 +19,8 @@ mod value_check;
 use std::collections::VecDeque;
 
 use crate::{
-    Action, Answer, Command, CommandError, Effect, Event, Failure, Request, RequestId, Snapshot,
+    Action, Answer, ChangeKind, Command, CommandError, Effect, Event, Failure, Request, RequestId,
+    Snapshot,
 };
 
 use offer::usable_while_busy;
@@ -51,6 +52,8 @@ struct AbandonedWrite {
     id: RequestId,
     /// The record type it writes.
     record_type: String,
+    /// The record's name, for a stored record (none for a new one or a single record).
+    name: Option<String>,
 }
 
 /// The most abandoned writes remembered; past it the oldest is forgotten (its answer then
@@ -83,6 +86,12 @@ impl Shell {
     pub fn dispatch(&mut self, command: Command) -> Result<Vec<Effect>, CommandError> {
         match command {
             Command::SetField { name, value } => {
+                // First of all, so a value too large or too deep is never kept or dropped the
+                // usual way, which recurses once per level.
+                if !value_check::within_cap(&value) {
+                    value_check::release(value);
+                    return Err(CommandError::TooLarge(name));
+                }
                 self.refuse_if_busy()?;
                 let ask = self.screen.set_field(&name, value)?;
                 Ok(self.ask(ask))
@@ -126,8 +135,10 @@ impl Shell {
 
     /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
     /// delete that went through or may have (the server could not be reached, so whether it
-    /// was applied is unknown). Then every list of its record type is stale, and the open one
-    /// loads its first page again. A late read changes nothing.
+    /// was applied is unknown). Then it counts as a change to its record: every list of its
+    /// record type is stale and the open one loads its first page again, and an open form of
+    /// the same record (the same name, or the single record) goes stale as for a change the
+    /// feed announced. A late read changes nothing.
     fn late_answer(&mut self, id: RequestId, outcome: &Result<Answer, Failure>) -> Vec<Effect> {
         let Some(position) = self.abandoned.iter().position(|write| write.id == id) else {
             return Vec::new();
@@ -136,14 +147,15 @@ impl Shell {
         if !matches!(outcome, Ok(_) | Err(Failure::Unreachable)) {
             return Vec::new();
         }
-        self.mark_lists_behind(&write.record_type);
-        let Screen::List(list) = &mut self.screen else { return Vec::new() };
-        if list.record_type() != write.record_type {
-            return Vec::new();
-        }
-        list.mark_stale();
-        let ask = list.refresh_if_stale();
-        self.ask(ask)
+        // A delete is taken as an update too: if it landed, the form's read says so.
+        let change = Change {
+            record_type: write.record_type,
+            name: write.name.unwrap_or_default(),
+            kind: ChangeKind::Updated,
+        };
+        self.mark_lists_behind(&change.record_type);
+        let next = self.screen.changed(&change);
+        self.follow(next)
     }
 
     /// Refuses a command while a request is out.
@@ -202,10 +214,11 @@ impl Shell {
             && let Some(id) = form.pending_write()
         {
             let record_type = form.record_type().to_owned();
+            let name = form.record_name().map(str::to_owned);
             if self.abandoned.len() >= MAX_ABANDONED_WRITES {
                 self.abandoned.pop_front();
             }
-            self.abandoned.push_back(AbandonedWrite { id, record_type });
+            self.abandoned.push_back(AbandonedWrite { id, record_type, name });
         }
         self.screen = previous;
         if touched && let Screen::List(list) = &mut self.screen {

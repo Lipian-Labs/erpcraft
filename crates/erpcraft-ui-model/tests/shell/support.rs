@@ -348,3 +348,12 @@ pub fn at_settings_form() -> Shell {
     assert_eq!(answer(&mut shell, 4, record), vec![]);
     shell
 }
+
+/// `levels` arrays, one inside the other, around `null`, built without recursion.
+pub fn nested(levels: usize) -> Value {
+    let mut value = Value::Null;
+    for _ in 0..levels {
+        value = Value::Array(vec![value]);
+    }
+    value
+}

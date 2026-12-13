@@ -16,7 +16,7 @@ use super::offer::offer;
 use super::screen::{Next, Screen};
 use super::status::{Ask, Purpose, Status};
 use super::text;
-use super::value_check::{Issue, check, is_filled, within_cap};
+use super::value_check::{Issue, check, is_filled};
 
 /// The tenant field's name.
 pub(super) const TENANT: &str = "tenant";
@@ -99,7 +99,8 @@ impl SignInScreen {
         vec![offer(Action::SignIn, self.credentials().is_some(), self.status.busy())]
     }
 
-    /// Keeps `value` as one of the three fields, whatever it is, unless it is over the cap.
+    /// Keeps `value` as one of the three fields, whatever it is (the shell has already refused a
+    /// value over the cap).
     pub(super) fn set_field(&mut self, name: &str, value: Value) -> Result<(), CommandError> {
         let slot = match name {
             TENANT => &mut self.tenant,
@@ -107,9 +108,6 @@ impl SignInScreen {
             PASSWORD => &mut self.password.0,
             _ => return Err(CommandError::NoSuchField(name.to_owned())),
         };
-        if !within_cap(&value) {
-            return Err(CommandError::TooLarge(name.to_owned()));
-        }
         *slot = value;
         Ok(())
     }

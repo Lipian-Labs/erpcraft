@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Whether a value fits a field's type. A form keeps whatever was sent as the field's draft and
-//! shows the [`Issue`] when the type does not take it; only a value over [`MAX_VALUE_BYTES`] is
-//! refused outright, checked before anything else looks at it. What can be checked here is
+//! shows the [`Issue`] when the type does not take it; only a value over [`MAX_VALUE_BYTES`] or
+//! nested deeper than [`MAX_NESTING`] is refused outright, checked before anything else looks at
+//! it, and taken apart by [`release`] without recursion. What can be checked here is
 //! checked exactly (lengths, whole numbers, money, dates, options); what only the server knows
 //! (whether a linked record exists) is left to it, and the value need only be of the JSON type
 //! the server takes. An empty string counts as `null`, so an emptied field is empty.
@@ -12,6 +13,11 @@ use serde_json::Value;
 /// The most a value sent to any field may hold: 64 KiB, counting the bytes of every string and
 /// key and one for every other element. Larger is refused before it is stored or scanned.
 pub(super) const MAX_VALUE_BYTES: usize = 65_536;
+/// The most levels of arrays and objects a value sent to any field may have (a field's value
+/// needs one, a grid's rows two). serde_json refuses to parse JSON nested deeper than 128 levels,
+/// but a host that builds `Value`s itself can send any depth, and a deep value would make the
+/// recursive code that reads, compares and drops values overflow the stack.
+pub(super) const MAX_NESTING: usize = 32;
 /// The longest amount in minor units: an `i64`'s 19 digits and a minus sign.
 const MAX_AMOUNT_CHARS: usize = 20;
 /// The length of a date written `YYYY-MM-DD`.
@@ -50,12 +56,14 @@ pub(super) enum Issue {
     NotEditable,
 }
 
-/// Whether `value` is at most [`MAX_VALUE_BYTES`]. Walks it without recursion and stops as soon
-/// as the budget is spent, so a huge or deeply nested value costs no more than the budget.
+/// Whether `value` is at most [`MAX_VALUE_BYTES`] and [`MAX_NESTING`] levels deep. Walks it
+/// without recursion and stops as soon as either limit is passed, so a huge or deeply nested
+/// value costs no more than the budget.
 pub(super) fn within_cap(value: &Value) -> bool {
     let mut budget = MAX_VALUE_BYTES;
-    let mut pending = vec![value];
-    while let Some(next) = pending.pop() {
+    // Each value with its level: the arrays and objects around it, itself included if it is one.
+    let mut pending = vec![(value, 1_usize)];
+    while let Some((next, level)) = pending.pop() {
         let cost = match next {
             Value::String(text) => text.len(),
             Value::Array(items) => items.len(),
@@ -64,16 +72,36 @@ pub(super) fn within_cap(value: &Value) -> bool {
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => 1,
         };
+        let is_container = matches!(next, Value::Array(_) | Value::Object(_));
+        if is_container && level > MAX_NESTING {
+            return false;
+        }
         let Some(left) = budget.checked_sub(cost) else { return false };
         budget = left;
         // Only once paid for: the elements queued are bounded by the budget.
+        let inner = level.saturating_add(1);
         match next {
-            Value::Array(items) => pending.extend(items.iter()),
-            Value::Object(map) => pending.extend(map.values()),
+            Value::Array(items) => pending.extend(items.iter().map(|item| (item, inner))),
+            Value::Object(map) => pending.extend(map.values().map(|item| (item, inner))),
             _ => {}
         }
     }
     true
+}
+
+/// Drops `value` without recursion: its arrays and objects are emptied one at a time, so a value
+/// nested deeper than the stack allows (one [`within_cap`] refused) is released safely. Dropping
+/// a `Value` the usual way recurses once per level.
+pub(super) fn release(value: Value) {
+    let mut pending = vec![value];
+    while let Some(next) = pending.pop() {
+        match next {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(map) => pending.extend(map.into_iter().map(|(_, item)| item)),
+            // Dropped here, with nothing left inside.
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
 }
 
 /// `value` as it is saved (an empty string as `null`), or why the field's type does not take it.
@@ -284,13 +312,35 @@ mod tests {
         assert!(!within_cap(&Value::Array(vec![Value::Null; MAX_VALUE_BYTES])));
         assert!(within_cap(&Value::Array(vec![Value::Null; 32_768])));
         assert!(!within_cap(&json!({"k": "x".repeat(65_535)})));
-        let mut deep = Value::Null;
-        for _ in 0..100_000 {
-            deep = Value::Array(vec![deep]);
+    }
+
+    /// `levels` arrays, one inside the other, around `null`.
+    fn nested(levels: usize) -> Value {
+        let mut value = Value::Null;
+        for _ in 0..levels {
+            value = Value::Array(vec![value]);
         }
+        value
+    }
+
+    #[test]
+    fn the_cap_allows_thirty_two_levels_and_no_more() {
+        let at_limit = nested(MAX_NESTING);
+        assert!(within_cap(&at_limit));
+        release(at_limit);
+        let over = nested(33);
+        assert!(!within_cap(&over));
+        release(over);
+        let in_object = json!({"a": {"b": nested(31)}});
+        assert!(!within_cap(&in_object));
+        release(in_object);
+    }
+
+    #[test]
+    fn a_value_too_deep_for_the_stack_is_refused_and_released() {
+        let deep = nested(200_000);
         assert!(!within_cap(&deep));
-        // Dropping a deeply nested value recurses; leave it to the process exit.
-        std::mem::forget(deep);
+        release(deep);
     }
 
     #[test]

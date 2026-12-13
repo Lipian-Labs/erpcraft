@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     acme, acme_sections, act, addresses_table, all_rights, answer, at_acme_form, at_company_list,
-    body, currency_link, data, effect, enabled, fail, field, field_of, invoke, reader, set,
+    body, currency_link, data, effect, enabled, fail, field, field_of, invoke, nested, reader, set,
     status_select, value_of,
 };
 
@@ -320,4 +320,41 @@ fn there_is_no_delete_without_the_delete_right() {
     assert_eq!(invoke(&mut shell, Action::Delete), Err(CommandError::NotAvailable(Action::Delete)));
     // Write alone still lets the user edit.
     assert!(!field_of(&shell, "company_name").read_only);
+}
+
+#[test]
+fn a_value_nested_too_deep_is_refused_before_anything_else() {
+    let mut shell = at_acme_form(all_rights());
+    assert_eq!(
+        set(&mut shell, "company_name", nested(33)),
+        Err(CommandError::TooLarge("company_name".into()))
+    );
+    // Far deeper than the stack would take, were it dropped the usual way.
+    assert_eq!(
+        set(&mut shell, "no_such_field", nested(200_000)),
+        Err(CommandError::TooLarge("no_such_field".into()))
+    );
+    assert_eq!(shell.snapshot().sections, acme_sections());
+    assert_eq!(set(&mut shell, "company_name", nested(32)), Ok(vec![]));
+    assert_eq!(field_of(&shell, "company_name").error, Some("Enter text.".to_owned()));
+}
+
+#[test]
+fn a_save_that_renames_the_record_follows_its_new_name() {
+    let mut shell = at_acme_form(all_rights());
+    set(&mut shell, "company_name", json!("Acme Group")).unwrap();
+    invoke(&mut shell, Action::Save).unwrap();
+    let mut renamed = acme();
+    renamed.insert("name".to_owned(), json!("ACME-GROUP"));
+    renamed.insert("company_name".to_owned(), json!("Acme Group"));
+    assert_eq!(answer(&mut shell, 6, Answer::Record(renamed)), vec![]);
+    let saved = shell.snapshot();
+    let route = Route::Form { record_type: "company".into(), name: Some("ACME-GROUP".into()) };
+    assert_eq!((saved.route, saved.title), (route, "Company: ACME-GROUP".to_owned()));
+    let read = Request::Read { path: "companies".to_owned(), name: "ACME-GROUP".to_owned() };
+    assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(7, read)]);
+    assert_eq!(answer(&mut shell, 7, Answer::Record(acme())), vec![]);
+    // The list still has the old name: it loads again.
+    let first = Request::List { path: "companies".to_owned(), cursor: None };
+    assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![effect(8, first)]);
 }

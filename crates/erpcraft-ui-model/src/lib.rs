@@ -242,8 +242,11 @@ pub enum CommandError {
     /// The field may not be changed.
     #[error("the field `{0}` cannot be changed")]
     ReadOnly(String),
-    /// The value is larger than any field holds (more than 64 KiB of text, counted over every
-    /// string and element in it); it is refused before it is looked at further.
+    /// The value is larger than any field holds: more than 64 KiB (counted over every string,
+    /// key and element in it) or more than 32 levels of arrays and objects. It is refused before
+    /// any other check, without being stored, and taken apart without recursion. JSON parsed by
+    /// serde_json is at most 128 levels deep; a deeper value can only come from a host that builds
+    /// `Value`s itself.
     #[error("the value for the field `{0}` is too large")]
     TooLarge(String),
     /// The open screen does not offer the action, or it is not enabled now.

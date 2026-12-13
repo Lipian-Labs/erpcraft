@@ -23,7 +23,7 @@ use super::offer::{effective, offer};
 use super::screen::{Arrival, Change, Next};
 use super::status::{Ask, Purpose, Status};
 use super::text;
-use super::value_check::{Issue, check, within_cap};
+use super::value_check::{Issue, check};
 
 /// Which record a form holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,9 @@ pub(super) struct FormScreen {
     /// The record changed on the server since it was last asked for: it must be read again
     /// once nothing is out and nothing is drafted.
     stale: bool,
+    /// A change was announced while a read was out: that read's answer may be older than the
+    /// change, so the form stays stale after it.
+    changed_while_reading: bool,
     /// A save or delete went through: the list behind must load again.
     touched: bool,
     pub(super) status: Status,
@@ -70,6 +73,7 @@ impl FormScreen {
             drafts: RecordBody::new(),
             errors: BTreeMap::new(),
             stale: false,
+            changed_while_reading: false,
             touched: false,
             status: Status::default(),
         }
@@ -104,6 +108,14 @@ impl FormScreen {
     /// The record type's name.
     pub(super) fn record_type(&self) -> &str {
         &self.record_type
+    }
+
+    /// The stored record's name, if the form holds one.
+    pub(super) fn record_name(&self) -> Option<&str> {
+        match &self.target {
+            Target::Existing(name) => Some(name),
+            Target::New | Target::Single => None,
+        }
     }
 
     /// The save or delete the form waits for, if one is out.
@@ -154,8 +166,8 @@ impl FormScreen {
         actions
     }
 
-    /// Keeps `value` as field `name`'s draft, exactly as sent, if the field is shown, the user
-    /// may change it and the value is within the cap; whether its type takes it shows as the
+    /// Keeps `value` as field `name`'s draft, exactly as sent, if the field is shown and the user
+    /// may change it (the shell has already refused a value over the cap); whether its type takes it shows as the
     /// field's error. Back at the loaded value, the draft goes, and if that was the last one and
     /// the record changed on the server, it is read again.
     pub(super) fn set_field(
@@ -169,9 +181,6 @@ impl FormScreen {
             .ok_or_else(|| CommandError::NoSuchField(name.to_owned()))?;
         if is_read_only(&description, field, self.may_change(&description)) {
             return Err(CommandError::ReadOnly(name.to_owned()));
-        }
-        if !within_cap(&value) {
-            return Err(CommandError::TooLarge(name.to_owned()));
         }
         if value == self.loaded_value(name) {
             self.drafts.remove(name);
@@ -220,6 +229,8 @@ impl FormScreen {
                 Next::Stay(self.read())
             }
             (Purpose::Read, Ok(Answer::Record(record))) => {
+                // Current as of this answer, unless a change was announced after it was asked.
+                self.stale = std::mem::take(&mut self.changed_while_reading);
                 self.loaded = Some(record);
                 self.errors.clear();
                 Next::Stay(self.refresh_if_stale())
@@ -230,7 +241,12 @@ impl FormScreen {
                 Next::Stay(None)
             }
             (Purpose::Delete, Ok(Answer::Done)) => self.leave(text::DELETED, NoticeLevel::Info),
-            (_, outcome) => {
+            (purpose, outcome) => {
+                // A read that did not come leaves `stale` as it was (set by any change
+                // announced meanwhile), so the old record is never taken as current.
+                if purpose == Purpose::Read {
+                    self.changed_while_reading = false;
+                }
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
             }
@@ -254,6 +270,11 @@ impl FormScreen {
             ChangeKind::Deleted => self.leave(text::DELETED_ON_SERVER, NoticeLevel::Error),
             ChangeKind::Updated => {
                 self.stale = true;
+                let reading =
+                    self.status.waiting.is_some_and(|waiting| waiting.purpose == Purpose::Read);
+                if reading {
+                    self.changed_while_reading = true;
+                }
                 if !self.drafts.is_empty() {
                     // A single record is written whole: saving now would undo the other change.
                     let notice = if self.target == Target::Single {
@@ -383,7 +404,8 @@ impl FormScreen {
             Target::Existing(name) => Request::Read { path, name: name.clone() },
             Target::Single => Request::ReadSingle { path },
         };
-        self.stale = false;
+        // `stale` is cleared only when the answer comes: a read that fails leaves it.
+        self.changed_while_reading = false;
         Some(Ask::new(Purpose::Read, request))
     }
 
@@ -426,12 +448,13 @@ impl FormScreen {
         Some(Ask::new(Purpose::Delete, request))
     }
 
-    /// The save went through: the form shows the record as stored, a new one now by its name.
-    /// A change the feed announced before the answer came may not be in it, so the record is
-    /// then read again.
+    /// The save went through: the form shows the record as stored, under the name it came back
+    /// with (a new record's, or a stored one renamed by a change to its naming field). A change
+    /// the feed announced before the answer came may not be in it, so the record is then read
+    /// again.
     fn saved(&mut self, record: RecordBody) -> Next {
         if let Some(name) = record.get(NAME_KEY).and_then(Value::as_str)
-            && self.target == Target::New
+            && self.target != Target::Single
         {
             self.target = Target::Existing(name.to_owned());
         }
