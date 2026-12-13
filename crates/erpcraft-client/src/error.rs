@@ -304,7 +304,15 @@ impl ClientError {
     /// and gives back its answer. That holds only for the same tenant and user: the server
     /// keeps keys per tenant and user, so a key is not portable to another principal, and a
     /// caller that has since signed in as someone else must not send it again (it would be a
-    /// new write there). Sign-in, refresh and sign-out carry no key; for a refresh see
+    /// new write there).
+    ///
+    /// It speaks for one call only. A caller that sends the write again in a new call (with
+    /// [`Client::with_idempotency_key`](crate::Client::with_idempotency_key)) must itself keep
+    /// that the first call's outcome is unknown: the new call starts with no memory of it, so
+    /// a refusal of the new call (`false` here) says only that this call applied nothing, not
+    /// that the first one did not. Only a success of a call under the same key resolves it.
+    ///
+    /// Sign-in, refresh and sign-out carry no key; for a refresh see
     /// [`ClientError::refresh_token_spent`].
     pub fn outcome_unknown(&self) -> bool {
         match self {
