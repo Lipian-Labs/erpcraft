@@ -153,6 +153,10 @@ jobs:
         run: cargo test --workspace
       - name: Kernel builds for wasm32
         run: cargo build -p erpcraft-ledger-kernel --target wasm32-unknown-unknown
+      # The views (erpcraft-ui) need nightly Rust for this target today; their browser build
+      # comes with erpcraft-web (docs/plan.md, "The browser UI").
+      - name: Screen model builds for wasm32
+        run: cargo build -p erpcraft-ui-model --target wasm32-unknown-unknown
 
   postgres:
     name: Postgres (ledger constraints)
