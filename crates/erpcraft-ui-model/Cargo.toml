@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-ui-model"
+description = "ERPCraft's screens as data: what each screen shows, the commands it takes and the requests it makes, with no drawing and no I/O, so the desktop, the browser, tests and an agent drive the same screens."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The wire shapes the screens are drawn from and filled with.
+erpcraft-api = { path = "../erpcraft-api" }
+serde = { version = "1", features = ["derive"] }
+# A record's body, and a field's value, is JSON whose shape its record type defines.
+serde_json = "1"
+thiserror = "2"
+
+[lints]
+workspace = true

@@ -16,3 +16,4 @@ ERPCraft's Rust crates, one folder per crate, named `erpcraft-*` (see `docs/plan
 | `erpcraft-records` | Create, read, change, list and delete for any record type over Postgres, from its definition: names and links turned into ids, child rows, permissions and the audit row on every operation |
 | `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness |
 | `erpcraft-client` | The typed client of the HTTP API, for the Dashboard, station programs and the phone; native and wasm32 |
+| `erpcraft-ui-model` | The screens as data: what each screen shows, the commands it takes and the requests it makes, with no drawing and no I/O; native and wasm32 |

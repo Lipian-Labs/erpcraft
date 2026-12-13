@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! What every screen keeps besides its own data: the one request it waits for and its notice.
+
+use crate::{Answer, Failure, Notice, NoticeLevel, Request, RequestId};
+
+use super::text;
+
+/// Why a screen made a request, so its answer is read the right way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// The sign-in form was sent.
+    SignIn,
+    /// The session is being ended.
+    SignOut,
+    /// The home screen's record types.
+    RecordTypes,
+    /// The open record type's description.
+    Describe,
+    /// A list's first page, replacing its rows.
+    FirstPage,
+    /// A list's next page, added to its rows.
+    NextPage,
+    /// A form's record.
+    Read,
+    /// A form's create, update or replace.
+    Save,
+    /// A form's delete.
+    Delete,
+}
+
+/// A request a screen made, before the shell numbers it.
+#[derive(Debug)]
+pub(super) struct Ask {
+    /// Why.
+    pub(super) purpose: Purpose,
+    /// What.
+    pub(super) request: Request,
+}
+
+impl Ask {
+    /// A request made for `purpose`.
+    pub(super) fn new(purpose: Purpose, request: Request) -> Self {
+        Self { purpose, request }
+    }
+}
+
+/// The request a screen waits for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Waiting {
+    /// Its number.
+    pub(super) id: RequestId,
+    /// Why it was made.
+    pub(super) purpose: Purpose,
+}
+
+/// The request a screen waits for, if any, and what it has to tell the user.
+#[derive(Debug, Default)]
+pub(super) struct Status {
+    /// The request out, if one is: the screen is busy while it is.
+    pub(super) waiting: Option<Waiting>,
+    /// The message shown.
+    pub(super) notice: Option<Notice>,
+}
+
+impl Status {
+    /// Whether a request is out.
+    pub(super) fn busy(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// The purpose of request `id` if it is the one waited for, which is then no longer waited
+    /// for; `None` for any other answer, which the screen then ignores.
+    pub(super) fn take_answer(&mut self, id: RequestId) -> Option<Purpose> {
+        let waiting = self.waiting.filter(|waiting| waiting.id == id)?;
+        self.waiting = None;
+        Some(waiting.purpose)
+    }
+
+    /// Shows `text` as a refusal or failure.
+    pub(super) fn error(&mut self, text: impl Into<String>) {
+        self.notice = Some(Notice { level: NoticeLevel::Error, text: text.into() });
+    }
+
+    /// Shows `text` as something that worked.
+    pub(super) fn info(&mut self, text: impl Into<String>) {
+        self.notice = Some(Notice { level: NoticeLevel::Info, text: text.into() });
+    }
+
+    /// Shows what went wrong with a request: the server's message, or why there was none.
+    pub(super) fn failed(&mut self, failure: &Failure) {
+        match failure {
+            Failure::Refused(error) => self.error(error.message.clone()),
+            Failure::SignedOut => self.error(text::SESSION_ENDED),
+            Failure::Unreachable => self.error(text::UNREACHABLE),
+        }
+    }
+
+    /// Shows the failure of `outcome`, or, for an answer of the wrong kind, that the answer could
+    /// not be understood.
+    pub(super) fn unexpected(&mut self, outcome: &Result<Answer, Failure>) {
+        match outcome {
+            Err(failure) => self.failed(failure),
+            Ok(_) => self.error(text::UNEXPECTED),
+        }
+    }
+}
