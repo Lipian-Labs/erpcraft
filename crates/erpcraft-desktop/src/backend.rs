@@ -5,7 +5,21 @@
 //! client, in memory: nothing is written to disk.
 //!
 //! A request refused because the access token expired is tried once more after a refresh;
-//! the server checks the token before anything else, so the refused try did nothing.
+//! the server checks the token before anything else, so the refused try did nothing. Only
+//! under the session it started under, though: the backend counts the sign-ins and sign-outs
+//! it starts (a session generation), and a request refused after the count moved neither
+//! refreshes nor is sent again. It ends in [`Failure::SignedOut`], which the model drops as a
+//! late answer. Otherwise a request made as one tenant and refused after a sign-out and a
+//! sign-in as another would refresh the other tenant's session and be sent again as them.
+//!
+//! What remains: the count is checked before the refresh and again before the second send,
+//! but the client reads its credentials only when it sends. A sign-out or sign-in that starts
+//! between the last check and that read still has the request refreshed or sent under the
+//! session that follows. Closing that needs the client to bind a call to one session (issue
+//! #72); its public surface does not let a caller do that yet.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use erpcraft_api::{ApiError, ErrorCode, ListQuery, SignInRequest};
 use erpcraft_client::{Client, ClientError, RecordRef};
@@ -21,21 +35,31 @@ const UNADDRESSABLE_NAME: &str = "This record cannot be opened by its name.";
 pub(crate) struct ClientBackend {
     client: Client,
     runtime: Handle,
+    /// The session generation: moves on (wrapping) each time a sign-in or sign-out starts.
+    sessions: Arc<AtomicU64>,
 }
 
 impl ClientBackend {
     /// A backend calling the server through `client`, on `runtime`.
     pub(crate) fn new(client: Client, runtime: Handle) -> Self {
-        Self { client, runtime }
+        Self { client, runtime, sessions: Arc::new(AtomicU64::new(0)) }
     }
 }
 
 impl Backend for ClientBackend {
     fn run(&self, request: Request) -> PendingOutcome {
+        if matches!(request, Request::SignIn(_) | Request::SignOut) {
+            // Before the task starts, so every request run after this one sees the new count.
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+        }
+        let attempt = Attempt {
+            client: self.client.clone(),
+            started: self.sessions.load(Ordering::SeqCst),
+            sessions: Arc::clone(&self.sessions),
+        };
         let (sender, receiver) = oneshot::channel();
-        let client = self.client.clone();
         let _detached = self.runtime.spawn(async move {
-            let outcome = perform(&client, request).await;
+            let outcome = attempt.perform(request).await;
             // The window may have closed meanwhile, and nobody waits for the outcome.
             let _unwanted = sender.send(outcome);
         });
@@ -44,18 +68,64 @@ impl Backend for ClientBackend {
     }
 }
 
-/// Makes `request`; on an expired session, refreshes it and tries once more.
-async fn perform(client: &Client, request: Request) -> Outcome {
-    let signing_in = matches!(request, Request::SignIn(_));
-    match call(client, &request).await {
-        Err(error) if !signing_in && error.code() == Some(ErrorCode::Unauthenticated) => {
-            if let Err(refused) = client.refresh().await {
-                return Err(refresh_failure(&refused));
+/// One request on its way: the client, and the session generation it started under.
+struct Attempt {
+    client: Client,
+    started: u64,
+    sessions: Arc<AtomicU64>,
+}
+
+impl Attempt {
+    /// Makes `request`; on an expired session, refreshes it and tries once more, both only while
+    /// no sign-in or sign-out has started since (the module's docs say what window remains).
+    async fn perform(&self, request: Request) -> Outcome {
+        let refusal = match call(&self.client, &request).await {
+            Ok(answer) => return Ok(answer),
+            Err(error) if matches!(request, Request::SignIn(_)) => {
+                return Err(failure(&error, true));
             }
-            call(client, &request).await.map_err(|error| failure(&error, false))
+            Err(error) => error,
+        };
+        if let Next::Fail(failed) = self.after(&refusal) {
+            return Err(failed);
         }
-        outcome => outcome.map_err(|error| failure(&error, signing_in)),
+        if let Err(refused) = self.client.refresh().await {
+            return Err(refresh_failure(&refused));
+        }
+        // Again: a sign-out or sign-in may have started while the refresh was out.
+        if let Next::Fail(failed) = self.after(&refusal) {
+            return Err(failed);
+        }
+        call(&self.client, &request).await.map_err(|error| failure(&error, false))
     }
+
+    /// What follows `refusal`, with the session generation as it is now.
+    fn after(&self, refusal: &ClientError) -> Next {
+        after_refusal(self.started, self.sessions.load(Ordering::SeqCst), refusal)
+    }
+}
+
+/// What follows a refused request other than a sign-in.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Refresh the session (or, after the refresh, send the request again).
+    Renew,
+    /// Stop with this failure.
+    Fail(Failure),
+}
+
+/// What follows `refusal` of a request (not a sign-in) that started under session generation
+/// `started`, the generation being `now`. Only an expired access token is renewed, and only
+/// under the session the request started under: once a sign-in or sign-out has started, the
+/// request ends in [`Failure::SignedOut`] whatever session the client holds by then.
+fn after_refusal(started: u64, now: u64, refusal: &ClientError) -> Next {
+    if refusal.code() != Some(ErrorCode::Unauthenticated) {
+        return Next::Fail(failure(refusal, false));
+    }
+    if started != now {
+        return Next::Fail(Failure::SignedOut);
+    }
+    Next::Renew
 }
 
 /// The client call for `request`.
@@ -152,8 +222,38 @@ fn refresh_failure(cause: &ClientError) -> Failure {
 }
 
 #[cfg(test)]
+#[path = "backend_loopback_tests.rs"]
+mod loopback_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_token_is_renewed_under_the_same_session() {
+        let refusal = api_error(ErrorCode::Unauthenticated);
+        assert_eq!(after_refusal(0, 0, &refusal), Next::Renew);
+        assert_eq!(after_refusal(7, 7, &refusal), Next::Renew);
+    }
+
+    #[test]
+    fn an_expired_token_after_a_sign_in_or_sign_out_signs_out_without_renewing() {
+        let refusal = api_error(ErrorCode::Unauthenticated);
+        assert_eq!(after_refusal(0, 1, &refusal), Next::Fail(Failure::SignedOut));
+        assert_eq!(after_refusal(3, 5, &refusal), Next::Fail(Failure::SignedOut));
+        // The count wraps; a wrapped count has still moved.
+        assert_eq!(after_refusal(u64::MAX, 0, &refusal), Next::Fail(Failure::SignedOut));
+    }
+
+    #[test]
+    fn any_other_refusal_stands_whatever_the_session() {
+        let refused =
+            Next::Fail(Failure::Refused(ApiError::new(ErrorCode::ValidationFailed, "Refused.")));
+        let refusal = api_error(ErrorCode::ValidationFailed);
+        assert_eq!(after_refusal(0, 0, &refusal), refused);
+        assert_eq!(after_refusal(0, 1, &refusal), refused);
+        assert_eq!(after_refusal(0, 0, &ClientError::NotSignedIn), Next::Fail(Failure::SignedOut));
+    }
 
     #[test]
     fn a_refresh_refused_for_a_gone_session_signs_out() {
