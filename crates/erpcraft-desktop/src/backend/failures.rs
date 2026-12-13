@@ -87,6 +87,14 @@ fn may_have_been_applied(cause: &ClientError) -> bool {
     cause.outcome_unknown() || answered_success || unconverted_answer
 }
 
+/// Whether a failed call is tried once more after a refresh: refused for an expired access
+/// token, and not a write whose outcome is already not known (an earlier try may have applied
+/// it before the last one was refused for the token: only a retry with its key can tell, so it
+/// is answered [`Failure::OutcomeUnknown`] at once).
+pub(super) fn needs_refresh(cause: &ClientError) -> bool {
+    cause.code() == Some(ErrorCode::Unauthenticated) && !cause.outcome_unknown()
+}
+
 /// A failed refresh after an expired access token. A refresh token that may have been spent
 /// ([`ClientError::refresh_token_spent`]), a session that is gone or replaced, or the server
 /// refusing the refresh token (`UNAUTHENTICATED`, or `FORBIDDEN` for a user who may no longer
@@ -151,6 +159,27 @@ mod tests {
         );
         assert_eq!(call_failure(&http(502), Kind::Read), Failure::Unreachable);
         assert_eq!(call_failure(&unread_success, Kind::Read), Failure::Unreachable);
+    }
+
+    #[test]
+    fn only_a_plain_expired_token_is_refreshed() {
+        let expired = api_error(401, ErrorCode::Unauthenticated);
+        assert!(needs_refresh(&expired));
+        let after_a_lost_try = ClientError::EarlierTryMayHaveApplied { last: Box::new(expired) };
+        assert!(!needs_refresh(&after_a_lost_try));
+        assert!(!needs_refresh(&api_error(503, ErrorCode::Unavailable)));
+        assert!(!needs_refresh(&api_error(412, ErrorCode::PreconditionFailed)));
+    }
+
+    #[test]
+    fn a_write_refused_after_a_try_that_may_have_applied_is_not_known() {
+        for last in [
+            api_error(401, ErrorCode::Unauthenticated),
+            api_error(412, ErrorCode::PreconditionFailed),
+        ] {
+            let cause = ClientError::EarlierTryMayHaveApplied { last: Box::new(last) };
+            assert_eq!(call_failure(&cause, Kind::Write), Failure::OutcomeUnknown, "{cause:?}");
+        }
     }
 
     #[test]

@@ -26,6 +26,7 @@ use super::ClientBackend;
 use super::keys::{Clock, FakeClock, WriteKeys};
 
 const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
+const SIGN_OUT: &str = "POST /api/v1/auth/sign-out";
 const REFRESH: &str = "POST /api/v1/auth/refresh";
 const LIST: &str = "GET /api/v1/companies";
 const READ_BY_ID: &str = "GET /api/v1/companies/by-id/7";
@@ -64,6 +65,24 @@ const STALE: &str = concat!(
     r#""message":"The record has changed since it was read.","details":[]},"#,
     r#""meta":{"request_id":"r4","cursor":null,"has_more":null}}"#,
 );
+
+/// The server failing for a moment.
+const UNAVAILABLE: &str = concat!(
+    r#"{"data":null,"error":{"code":"UNAVAILABLE","message":"Try again shortly.","#,
+    r#""details":[]},"meta":{"request_id":"r6","cursor":null,"has_more":null}}"#,
+);
+
+/// A client policy retrying once at once: a try's `503` is tried again within the same call.
+const ONE_RETRY: RetryPolicy = RetryPolicy {
+    max_retries: 1,
+    base_delay: Duration::ZERO,
+    max_delay: Duration::ZERO,
+    max_retry_after: Duration::ZERO,
+    max_elapsed: Duration::from_secs(60),
+};
+
+/// The replay window's length, as the tests move the clocks by it.
+const WINDOW: Duration = Duration::from_secs(25 * 60);
 
 /// The server's rate limit.
 const RATE_LIMITED_MESSAGE: &str = "Too many requests; try again shortly.";
@@ -137,15 +156,35 @@ fn answer(reader: BufReader<TcpStream>, reply: Reply) {
     reader.into_inner().write_all(text.as_bytes()).unwrap();
 }
 
+/// Moves the fake clocks on by `by` when the request `target` arrives with `before` requests
+/// to the same target ahead of it, before it is answered: time passing while a send is out.
+struct Hook {
+    clock: Arc<FakeClock>,
+    target: &'static str,
+    before: usize,
+    by: Duration,
+}
+
 /// Serves one request per connection, as `script` says, until a connection sends nothing;
 /// returns every request it read, in order.
 fn serve(listener: TcpListener, script: Script) -> JoinHandle<Vec<Seen>> {
+    serve_with(listener, script, None)
+}
+
+/// As [`serve`], running `hook` when its request arrives.
+fn serve_with(listener: TcpListener, script: Script, hook: Option<Hook>) -> JoinHandle<Vec<Seen>> {
     thread::spawn(move || {
         let mut seen: Vec<Seen> = Vec::new();
         for stream in listener.incoming() {
             let mut reader = BufReader::new(stream.unwrap());
             let Some(request) = read_request(&mut reader) else { break };
             let before = seen.iter().filter(|earlier| earlier.target == request.target).count();
+            if let Some(hook) = &hook
+                && hook.target == request.target
+                && hook.before == before
+            {
+                hook.clock.advance(hook.by);
+            }
             let reply = if request.target == SIGN_IN || request.target == REFRESH {
                 Reply::Answer { status: "200 OK", etag: None, body: SESSION }
             } else {
@@ -173,25 +212,49 @@ struct Harness {
     server: JoinHandle<Vec<Seen>>,
 }
 
+/// How a harness is set up.
+struct Setup {
+    /// What the server answers.
+    script: Script,
+    /// Where the backend keeps its write keys (and on which clocks).
+    keys: WriteKeys,
+    /// What the server does to the clocks while a request is out.
+    hook: Option<Hook>,
+    /// The client's retries within one call.
+    policy: RetryPolicy,
+}
+
+impl Setup {
+    /// A server following `script`, the system's clocks, and no retries in the client.
+    fn new(script: Script) -> Self {
+        Self { script, keys: WriteKeys::default(), hook: None, policy: RetryPolicy::NONE }
+    }
+
+    /// The same, with the backend's keys on `clock` and `hook` run by the server.
+    fn on_clock(script: Script, clock: &Arc<FakeClock>, hook: Option<Hook>) -> Self {
+        let keys = WriteKeys::with_clock(Arc::clone(clock) as Arc<dyn Clock>);
+        Self { keys, hook, ..Self::new(script) }
+    }
+}
+
 impl Harness {
     /// Starts the server and signs in through the backend.
     fn signed_in(script: Script) -> Self {
-        Self::signed_in_with(script, WriteKeys::default())
+        Self::start(Setup::new(script))
     }
 
-    /// As [`Harness::signed_in`], the backend keeping its write keys in `keys`.
-    fn signed_in_with(script: Script, keys: WriteKeys) -> Self {
+    /// Starts the server as `setup` says and signs in through the backend.
+    fn start(setup: Setup) -> Self {
+        let Setup { script, keys, hook, policy } = setup;
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let client = {
             let _entered = runtime.enter();
-            Client::new(&format!("http://{address}")).unwrap().with_retry_policy(RetryPolicy::NONE)
+            Client::new(&format!("http://{address}")).unwrap().with_retry_policy(policy)
         };
-        let runtime_handle = runtime.handle().clone();
-        let backend =
-            ClientBackend { client: client.clone(), runtime: runtime_handle, keys: Arc::new(keys) };
-        let server = serve(listener, script);
+        let backend = ClientBackend::with_keys(client.clone(), runtime.handle().clone(), keys);
+        let server = serve_with(listener, script, hook);
         let harness = Self { runtime, client, backend, address, server };
         let signed_in = harness.run(first_attempt(1, Request::SignIn(credentials())));
         assert_eq!(signed_in, Ok(Answer::SignedIn));
@@ -410,8 +473,7 @@ fn a_retry_whose_connection_was_refused_keeps_the_key_for_the_next() {
 #[test]
 fn a_retry_past_the_replay_window_cannot_be_made_and_sends_nothing() {
     let clock = FakeClock::new();
-    let keys = WriteKeys::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-    let harness = Harness::signed_in_with(|_, _| Reply::Close, keys);
+    let harness = Harness::start(Setup::on_clock(|_, _| Reply::Close, &clock, None));
     assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
     clock.advance(Duration::from_secs(25 * 60));
     assert_eq!(harness.run(retry_of_two(3)), Err(Failure::CannotRetry));
@@ -424,4 +486,68 @@ fn a_retry_of_a_write_whose_key_is_not_kept_cannot_be_made_and_sends_nothing() {
     // Write 2 was never sent through this backend, so it has no key.
     assert_eq!(harness.run(retry_of_two(3)), Err(Failure::CannotRetry));
     assert_eq!(targets(&harness.requests()), [SIGN_IN]);
+}
+
+#[test]
+fn a_write_refused_for_its_token_after_a_try_that_may_have_applied_is_not_refreshed() {
+    // Within one call the client tries again after the 503 and gets a 401: the first try may
+    // have applied the update. Then the retry is answered.
+    let script: Script = |_, before| match before {
+        0 => Reply::Answer { status: "503 Service Unavailable", etag: None, body: UNAVAILABLE },
+        1 => Reply::Answer { status: "401 Unauthorized", etag: None, body: EXPIRED },
+        _ => Reply::Answer { status: "200 OK", etag: Some(NEXT_VERSION_TAG), body: RECORD },
+    };
+    let harness = Harness::start(Setup { policy: ONE_RETRY, ..Setup::new(script) });
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(NEXT_VERSION) };
+    assert_eq!(harness.run(retry_of_two(3)), Ok(expected));
+    let seen = harness.requests();
+    // No refresh: the first call's 401 came after a try that may have applied.
+    assert_eq!(targets(&seen), [SIGN_IN, UPDATE_BY_ID, UPDATE_BY_ID, UPDATE_BY_ID]);
+    let keys = update_keys(&seen);
+    assert!(keys[0].is_some_and(|key| !key.is_empty()));
+    assert_eq!(keys[1], keys[0]);
+    assert_eq!(keys[2], keys[0]);
+}
+
+#[test]
+fn a_first_attempts_key_that_passes_the_window_during_its_send_is_not_sent_again() {
+    // The first update is out for 25 minutes (a suspension) and refused for its token; after
+    // the refresh its key is too old, and the update is not sent again.
+    let clock = FakeClock::new();
+    let hook = Hook { clock: Arc::clone(&clock), target: UPDATE_BY_ID, before: 0, by: WINDOW };
+    let script: Script =
+        |_, _| Reply::Answer { status: "401 Unauthorized", etag: None, body: EXPIRED };
+    let harness = Harness::start(Setup::on_clock(script, &clock, Some(hook)));
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::Unreachable));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, UPDATE_BY_ID, REFRESH]);
+}
+
+#[test]
+fn a_retrys_key_that_passes_the_window_during_its_send_is_not_sent_again() {
+    // The first update's answer is lost; the retry is out for 25 minutes and refused for its
+    // token; after the refresh its key is too old.
+    let clock = FakeClock::new();
+    let hook = Hook { clock: Arc::clone(&clock), target: UPDATE_BY_ID, before: 1, by: WINDOW };
+    let script: Script = |_, before| match before {
+        0 => Reply::Close,
+        _ => Reply::Answer { status: "401 Unauthorized", etag: None, body: EXPIRED },
+    };
+    let harness = Harness::start(Setup::on_clock(script, &clock, Some(hook)));
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
+    assert_eq!(harness.run(retry_of_two(3)), Err(Failure::CannotRetry));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, UPDATE_BY_ID, UPDATE_BY_ID, REFRESH]);
+}
+
+#[test]
+fn a_write_submitted_before_a_sign_out_is_not_sent_after_it() {
+    let harness =
+        Harness::signed_in(|_, _| Reply::Answer { status: "200 OK", etag: None, body: RECORD });
+    let create = Request::Create { path: "companies".to_owned(), body: acme() };
+    // Neither task has run: nothing drove the runtime. The create's runs first.
+    let created = harness.backend.run(first_attempt(2, create));
+    let ended = harness.backend.run(first_attempt(3, Request::SignOut));
+    let outcomes = harness.runtime.block_on(async { (created.await, ended.await) });
+    assert_eq!(outcomes, (Err(Failure::SignedOut), Ok(Answer::SessionEnded { revoked: true })));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, SIGN_OUT]);
 }

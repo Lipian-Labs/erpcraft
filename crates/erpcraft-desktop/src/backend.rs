@@ -14,12 +14,24 @@
 //! goes to the sign-in form at once, and the form stays busy until the sign-out is answered),
 //! so the answer is a late one, which the model drops; it cannot sign the next session out.
 //!
+//! The binding acts only once the session is replaced, and a sign-out replaces it inside its
+//! own task. So [`Backend::run`] also counts the sign-ins and sign-outs submitted to it (the
+//! session count, moved on synchronously when one is submitted) and gives each request the
+//! count at its submission: before each send the backend makes, a request whose count has
+//! moved sends nothing and ends in [`Failure::SignedOut`]. A write queued before a sign-out
+//! never goes out after it, whichever task runs first.
+//!
 //! A request refused because the access token expired is tried once more after a refresh of
 //! its bound session; the server checks the token before anything else, so the refused try did
-//! nothing. Each write is sent with an idempotency key kept under its first attempt
-//! ([`keys`]); a retry (`retry_of`) is sent with the same key while the key is young enough
-//! for the server to still hold its answer, and is answered [`Failure::CannotRetry`], unsent,
-//! otherwise.
+//! nothing. A write whose error already says its outcome is not known (an earlier try may have
+//! applied it, the last one refused for the token) is answered [`Failure::OutcomeUnknown`] at
+//! once, without a refresh: only a retry can tell. Each write is sent with an idempotency key
+//! kept under its first attempt ([`keys`]); a retry (`retry_of`) is sent with the same key.
+//! The key's age is checked when the write is prepared and again right before each send the
+//! backend makes (the first, and the one after a refresh); a key past the replay window is not
+//! sent: a retry is answered [`Failure::CannotRetry`], a first attempt (nothing applied yet)
+//! [`Failure::Unreachable`]. The client's own transport retries within one send are not checked
+//! here; the window leaves room for them.
 
 mod failures;
 mod keys;
@@ -31,15 +43,15 @@ mod loopback_tests;
 use std::error::Error;
 use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use erpcraft_api::ErrorCode;
 use erpcraft_client::{BoundClient, Client};
 use erpcraft_ui::{Backend, Outcome, PendingOutcome};
 use erpcraft_ui_model::{Credentials, Effect, Failure, Request};
 use futures_channel::oneshot;
 use tokio::runtime::Handle;
 
-use self::failures::{Kind, call_failure, refresh_failure};
+use self::failures::{Kind, call_failure, needs_refresh, refresh_failure};
 use self::keys::{PrepareError, WriteAttempt, WriteKey, WriteKeys};
 use self::requests::{call, sign_in, sign_out};
 
@@ -49,12 +61,20 @@ pub(crate) struct ClientBackend {
     runtime: Handle,
     /// The idempotency keys of the writes on their way, shared with their tasks.
     keys: Arc<WriteKeys>,
+    /// The session count: moved on (wrapping) when a sign-in or sign-out is submitted.
+    sessions: Arc<AtomicU64>,
 }
 
 impl ClientBackend {
     /// A backend calling the server through `client`, on `runtime`.
     pub(crate) fn new(client: Client, runtime: Handle) -> Self {
-        Self { client, runtime, keys: Arc::default() }
+        Self { client, runtime, keys: Arc::default(), sessions: Arc::default() }
+    }
+
+    /// As [`ClientBackend::new`], keeping the write keys in `keys` (on a clock a test moves).
+    #[cfg(test)]
+    fn with_keys(client: Client, runtime: Handle, keys: WriteKeys) -> Self {
+        Self { client, runtime, keys: Arc::new(keys), sessions: Arc::default() }
     }
 
     /// What `effect` is to do: bound to the session the client holds now, and a write with its
@@ -74,15 +94,22 @@ impl ClientBackend {
             Request::SignOut => return Ok(Attempt::SignOut { client: self.client.clone() }),
             _ => self.client.bound().map_err(|error| call_failure(&error, Kind::Read))?,
         };
+        let mut guard = Guard {
+            sessions: Arc::clone(&self.sessions),
+            submitted: self.sessions.load(Ordering::SeqCst),
+            keys: Arc::clone(&self.keys),
+            write: None,
+        };
         if Kind::of(&request) == Kind::Read {
-            return Ok(Attempt::Bound { client, request, write: None });
+            return Ok(Attempt::Bound { client, request, guard });
         }
         let WriteKey { attempt, key } = self.keys.key_for(id, retry_of).map_err(|error| {
             report(&error);
             error.failure()
         })?;
+        guard.write = Some(attempt);
         let client = client.with_idempotency_key(key);
-        Ok(Attempt::Bound { client, request, write: Some(attempt) })
+        Ok(Attempt::Bound { client, request, guard })
     }
 }
 
@@ -94,16 +121,20 @@ impl Backend for ClientBackend {
             Kind::Write => Failure::OutcomeUnknown,
             Kind::Read => Failure::Unreachable,
         };
+        if matches!(effect.request, Request::SignIn(_) | Request::SignOut) {
+            // Now, before any task runs: every request submitted before this one sends nothing
+            // more, every one submitted after it is counted from here.
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+        }
         let attempt = match self.start(effect) {
             Ok(attempt) => attempt,
             Err(failure) => return Box::pin(std::future::ready(Err(failure))),
         };
-        let keys = Arc::clone(&self.keys);
         let (sender, receiver) = oneshot::channel();
         let _detached = self.runtime.spawn(async move {
             let outcome = attempt.perform().await;
-            if let Some(write) = attempt.write() {
-                keys.settle(write, &outcome);
+            if let Attempt::Bound { guard: Guard { keys, write: Some(write), .. }, .. } = &attempt {
+                keys.settle(*write, &outcome);
             }
             // The window may have closed meanwhile, and nobody waits for the outcome.
             let _unwanted = sender.send(outcome);
@@ -120,8 +151,8 @@ enum Attempt {
     /// A sign-out, through the plain client.
     SignOut { client: Client },
     /// Any other request, through a client bound to its session (and for a write, given its
-    /// key); `write` says which attempt of which write it is.
-    Bound { client: BoundClient, request: Request, write: Option<WriteAttempt> },
+    /// key), checked by `guard` before each send.
+    Bound { client: BoundClient, request: Request, guard: Guard },
 }
 
 impl Attempt {
@@ -130,28 +161,49 @@ impl Attempt {
         match self {
             Self::SignIn { client, credentials } => sign_in(client, credentials).await,
             Self::SignOut { client } => Ok(sign_out(client).await),
-            Self::Bound { client, request, .. } => renewing(client, request).await,
-        }
-    }
-
-    /// Which attempt of which write this is, if it is one.
-    fn write(&self) -> Option<WriteAttempt> {
-        match self {
-            Self::Bound { write, .. } => *write,
-            Self::SignIn { .. } | Self::SignOut { .. } => None,
+            Self::Bound { client, request, guard } => renewing(client, request, guard).await,
         }
     }
 }
 
-/// Makes `request` through `client`; on an expired access token, refreshes the bound session
-/// and sends it once more (a write with the same key).
-async fn renewing(client: &BoundClient, request: &Request) -> Outcome {
+/// What a request checks right before each send the backend makes for it.
+struct Guard {
+    /// The backend's session count.
+    sessions: Arc<AtomicU64>,
+    /// The session count when the request was submitted.
+    submitted: u64,
+    /// The backend's write keys.
+    keys: Arc<WriteKeys>,
+    /// For a write: which attempt of which write it is.
+    write: Option<WriteAttempt>,
+}
+
+impl Guard {
+    /// Whether the request may be sent now.
+    ///
+    /// # Errors
+    /// [`Failure::SignedOut`] once a sign-in or sign-out was submitted after the request; for a
+    /// write whose key is past the replay window (or gone), as [`WriteKeys::check`].
+    fn before_send(&self) -> Result<(), Failure> {
+        if self.sessions.load(Ordering::SeqCst) != self.submitted {
+            return Err(Failure::SignedOut);
+        }
+        self.write.map_or(Ok(()), |write| self.keys.check(write))
+    }
+}
+
+/// Makes `request` through `client`, each send only if `guard` allows it; on an expired access
+/// token, refreshes the bound session and sends it once more (a write with the same key). A
+/// write whose error already says its outcome is not known is not refreshed.
+async fn renewing(client: &BoundClient, request: &Request, guard: &Guard) -> Outcome {
     let kind = Kind::of(request);
+    guard.before_send()?;
     match call(client, request).await {
-        Err(error) if error.code() == Some(ErrorCode::Unauthenticated) => {
+        Err(error) if needs_refresh(&error) => {
             if let Err(refused) = client.refresh().await {
                 return Err(refresh_failure(&refused));
             }
+            guard.before_send()?;
             call(client, request).await.map_err(|error| call_failure(&error, kind))
         }
         outcome => outcome.map_err(|error| call_failure(&error, kind)),

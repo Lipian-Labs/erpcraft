@@ -186,6 +186,22 @@ impl WriteKeys {
         Ok(WriteKey { attempt: WriteAttempt { first: id, retry: false }, key })
     }
 
+    /// Whether `attempt`'s key may still be sent, checked right before each send the backend
+    /// makes, so a suspension between preparing a write and sending it cannot carry the key
+    /// past the window. A key too old is dropped.
+    ///
+    /// # Errors
+    /// When the key is past the replay window or gone, nothing is to be sent:
+    /// [`Failure::CannotRetry`] for a retry; [`Failure::Unreachable`] for a first attempt, which
+    /// has applied nothing yet (it was not sent, or its only send was refused for the token).
+    pub(super) fn check(&self, attempt: WriteAttempt) -> Result<(), Failure> {
+        match self.kept_key(attempt.first) {
+            Ok(_key) => Ok(()),
+            Err(_too_old_or_gone) if attempt.retry => Err(Failure::CannotRetry),
+            Err(_too_old_or_gone) => Err(Failure::Unreachable),
+        }
+    }
+
     /// Takes the outcome of `attempt`: its write's key is forgotten if the outcome settles the
     /// write, and kept otherwise.
     pub(super) fn settle(&self, attempt: WriteAttempt, outcome: &Outcome) {
@@ -420,6 +436,30 @@ mod tests {
         let (clock, keys, _first) = keys_on_fake_clocks();
         clock.set_wall_back(Duration::from_secs(1));
         assert!(too_old(&retry_key(&keys, 2, 1), None));
+    }
+
+    #[test]
+    fn a_key_still_inside_the_window_may_be_sent() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.advance(Duration::from_secs(24 * 60 + 59));
+        assert_eq!(keys.check(FIRST), Ok(()));
+        assert_eq!(keys.check(RETRY), Ok(()));
+    }
+
+    #[test]
+    fn a_key_that_passed_the_window_before_a_send_is_not_sent() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.advance(Duration::from_secs(25 * 60));
+        assert_eq!(keys.check(RETRY), Err(Failure::CannotRetry));
+        // The key is dropped by the first check: a first attempt finds none either.
+        assert_eq!(keys.check(FIRST), Err(Failure::Unreachable));
+    }
+
+    #[test]
+    fn a_first_attempts_key_too_old_before_its_send_is_unreachable() {
+        let (clock, keys, _first) = keys_on_fake_clocks();
+        clock.advance_wall(Duration::from_secs(25 * 60));
+        assert_eq!(keys.check(FIRST), Err(Failure::Unreachable));
     }
 
     #[test]
