@@ -419,7 +419,17 @@ fn discard_puts_back_what_the_model_holds(cx: &mut TestAppContext) {
         window.click(field_id("company_name"), cx);
         window.input("ZZ", cx);
         assert_ne!(window.find(field_id("company_name")).value(), Some("Acme Ltd"));
+    })
+    .unwrap();
+    // The edits reach the model when the update ends, so Discard is clicked in its own.
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
         window.click(action_id(Action::Discard), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find(field_id("company_name")).value(), Some("Acme Ltd"));
     })
