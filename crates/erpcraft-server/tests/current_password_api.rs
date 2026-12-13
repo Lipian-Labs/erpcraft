@@ -122,8 +122,9 @@ async fn a_wrong_current_password_from_a_rate_limited_address_is_refused_as_a_si
 
     let at_sign_in = sign_in(&fixture, ("ana@example.com", WRONG_PASSWORD)).await;
     assert_eq!(at_sign_in.status, StatusCode::TOO_MANY_REQUESTS, "{at_sign_in:?}");
-    assert_eq!(refused.status, at_sign_in.status, "{refused:?}");
-    assert_eq!(refused.body["error"]["code"], at_sign_in.body["error"]["code"]);
+    assert_eq!(at_sign_in.code(), Some("RATE_LIMITED"));
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{refused:?}");
+    assert_eq!(refused.code(), Some("RATE_LIMITED"));
     // Recorded as refused, as the sign-in is, and not as a failure.
     assert_eq!(outcomes(&fixture, "ana@example.com").await, ["refused", "refused"]);
     assert_eq!(security_events(&fixture).await, 0);
