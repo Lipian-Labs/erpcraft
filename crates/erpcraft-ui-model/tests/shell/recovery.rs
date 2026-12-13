@@ -175,12 +175,13 @@ fn a_recovery_read_overtaken_by_a_change_keeps_every_draft_and_reads_again() {
     // The answer agrees with the draft, but may be older than the change: the draft stays.
     let older = versioned(acme_with(40), "v2");
     assert_eq!(crate::support::answer(&mut shell, 7, older), vec![effect(8, read_acme())]);
-    assert_eq!(enabled(&shell, Action::Discard), Some(true));
-    // The later answer agrees too: now the draft goes.
-    let later = versioned(acme_with(40), "v3");
+    // The later answer holds the other change: the draft is still there, on top of it.
+    let later = versioned(acme_with(55), "v3");
     assert_eq!(crate::support::answer(&mut shell, 8, later), vec![]);
-    assert_eq!(enabled(&shell, Action::Discard), Some(false));
-    assert_eq!(enabled(&shell, Action::Save), Some(false));
+    assert_eq!(value_of(&shell, "employees"), json!(40));
+    assert_eq!(enabled(&shell, Action::Discard), Some(true));
+    let update = update_acme(json!({"employees": 40}), "v3");
+    assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(9, update)]);
 }
 
 #[test]
