@@ -11,9 +11,7 @@
 //! value not loaded refuses).
 
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::{
-    Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights,
-};
+use erpcraft_core::permissions::{Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights};
 use erpcraft_meta::{MetaError, PermissionRule, PermissionType, RecordType, Schema};
 use sqlx::PgConnection;
 

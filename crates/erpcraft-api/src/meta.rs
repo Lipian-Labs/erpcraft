@@ -235,11 +235,7 @@ mod tests {
                 label: "Currency".to_owned(),
                 sections: vec![FormSection { label: None, fields: vec![minor_units] }],
             },
-            fields: vec![FieldAccess {
-                field: "minor_units".to_owned(),
-                read: true,
-                write: false,
-            }],
+            fields: vec![FieldAccess { field: "minor_units".to_owned(), read: true, write: false }],
         };
         assert_eq!(description, expected);
     }
@@ -250,7 +246,9 @@ mod tests {
             "name": "tenant_settings", "label": "Tenant Settings", "path": "tenant-settings",
             "kind": "single", "rights": {"read": true}, "owner_only": {},
             "list_view": null,
-            "form_view": {"record_type": "tenant_settings", "label": "Tenant Settings", "sections": []}
+            "form_view": {
+                "record_type": "tenant_settings", "label": "Tenant Settings", "sections": []
+            }
         });
         let description = serde_json::from_value::<RecordTypeDescription>(wire).unwrap();
         assert_eq!(description.list_view, None);

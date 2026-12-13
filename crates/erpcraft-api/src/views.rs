@@ -127,21 +127,25 @@ mod tests {
         let table = [
             (json!({"type": "data", "max_length": 140}), FieldKind::Data { max_length: 140 }),
             (json!({"type": "text"}), FieldKind::Text),
-            (json!({"type": "link", "target": "country"}), FieldKind::Link {
-                target: "country".to_owned(),
-            }),
+            (
+                json!({"type": "link", "target": "country"}),
+                FieldKind::Link { target: "country".to_owned() },
+            ),
             (json!({"type": "int"}), FieldKind::Int),
-            (json!({"type": "currency", "currency_field": "currency"}), FieldKind::Currency {
-                currency_field: "currency".to_owned(),
-            }),
+            (
+                json!({"type": "currency", "currency_field": "currency"}),
+                FieldKind::Currency { currency_field: "currency".to_owned() },
+            ),
             (json!({"type": "date"}), FieldKind::Date),
             (json!({"type": "check", "default": true}), FieldKind::Check { default: true }),
-            (json!({"type": "select", "options": ["A", "B"]}), FieldKind::Select {
-                options: vec!["A".to_owned(), "B".to_owned()],
-            }),
-            (json!({"type": "table", "child": "has_role"}), FieldKind::Table {
-                child: "has_role".to_owned(),
-            }),
+            (
+                json!({"type": "select", "options": ["A", "B"]}),
+                FieldKind::Select { options: vec!["A".to_owned(), "B".to_owned()] },
+            ),
+            (
+                json!({"type": "table", "child": "has_role"}),
+                FieldKind::Table { child: "has_role".to_owned() },
+            ),
         ];
         for (wire, kind) in table {
             assert_eq!(serde_json::from_value::<FieldKind>(wire.clone()).unwrap(), kind);
@@ -166,9 +170,11 @@ mod tests {
                      "required": true, "read_only": false, "columns": null}
                 ]},
                 {"label": "Roles", "fields": [
-                    {"name": "roles", "label": "Roles", "kind": {"type": "table", "child": "has_role"},
+                    {"name": "roles", "label": "Roles",
+                     "kind": {"type": "table", "child": "has_role"},
                      "columns": [
-                        {"name": "role", "label": "Role", "kind": {"type": "link", "target": "role"}}
+                        {"name": "role", "label": "Role",
+                         "kind": {"type": "link", "target": "role"}}
                      ]}
                 ]}
             ]
@@ -223,7 +229,9 @@ mod tests {
         let wire = json!({
             "record_type": "currency",
             "label": "Currency",
-            "columns": [{"field": "name", "label": "Name", "kind": {"type": "data", "max_length": 140}}]
+            "columns": [
+                {"field": "name", "label": "Name", "kind": {"type": "data", "max_length": 140}}
+            ]
         });
         assert_eq!(serde_json::to_value(&view).unwrap(), wire);
         assert_eq!(serde_json::from_value::<ListView>(wire).unwrap(), view);
