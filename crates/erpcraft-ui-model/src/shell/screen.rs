@@ -21,7 +21,7 @@ pub(super) enum Screen {
     /// A record type's list.
     List(ListScreen),
     /// A record's form.
-    Form(FormScreen),
+    Form(Box<FormScreen>),
 }
 
 /// What follows from a command or an answer.

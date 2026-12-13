@@ -117,7 +117,7 @@ impl ListScreen {
                 Next::Stay(Some(Ask::new(Purpose::NextPage, request)))
             }
             (Action::New, Some(description)) => {
-                Next::Open(Screen::Form(FormScreen::new_record(description)), None)
+                Next::Open(Screen::Form(Box::new(FormScreen::new_record(description))), None)
             }
             _ => return Err(CommandError::NotAvailable(action)),
         };
@@ -135,7 +135,7 @@ impl ListScreen {
         let form = FormScreen::existing(Arc::clone(description), key);
         let record = RecordTarget::Name(key.to_owned());
         let read = Request::Read { path: description.path.clone(), record };
-        Ok(Next::Open(Screen::Form(form), Some(Ask::new(Purpose::Read, read))))
+        Ok(Next::Open(Screen::Form(Box::new(form)), Some(Ask::new(Purpose::Read, read))))
     }
 
     /// Takes the description or a page; loads the first page again if records changed
