@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The session guard through the real client, against a server on this machine the test opens.
-//! It answers a sign-in and a refresh with a session and anything else `401`. The backend's
-//! session generation is moved on, as a sign-out or sign-in started at that moment would, either
-//! by the server when the request the test names arrives (before it answers), or by the test
-//! after `run` returned and before the request's task ran. The runtime is a current-thread one,
-//! so a spawned task runs only while the test drives the runtime: the second order is certain.
-//! The requests the server was sent show what the backend sent after the move.
+//! The backend through the real client, against a server on this machine the test opens. The
+//! server answers a sign-in and a refresh with a session and every other request as the test's
+//! script says (an answer, or the connection closed once the request is read), and notes each
+//! request's method, path and headers before it answers, so every request the backend made is
+//! noted by the time its outcome comes back. The runtime is a current-thread one: a spawned
+//! task runs only while the test drives it, so what happens between `run` and the drive is
+//! certain. The client retries nothing (`RetryPolicy::NONE`), so the server sees each attempt
+//! the backend makes and no other. Expected values are written out by hand.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 
-use erpcraft_client::Client;
+use erpcraft_api::{ApiError, ErrorCode, Record, SignInRequest};
+use erpcraft_client::{Client, RetryPolicy};
 use erpcraft_ui::{Backend, Outcome};
-use erpcraft_ui_model::{Answer, Credentials, Failure, Request};
+use erpcraft_ui_model::{
+    Answer, Credentials, Effect, Failure, RecordTarget, RecordVersion, Request, RequestId,
+};
 use tokio::runtime::{Builder, Runtime};
 
 use super::ClientBackend;
@@ -23,6 +25,15 @@ use super::ClientBackend;
 const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
 const REFRESH: &str = "POST /api/v1/auth/refresh";
 const LIST: &str = "GET /api/v1/companies";
+const READ_BY_ID: &str = "GET /api/v1/companies/by-id/7";
+const UPDATE_BY_ID: &str = "PATCH /api/v1/companies/by-id/7";
+
+/// The version the record is read at, and the one it has after the update.
+const VERSION: &str = "1765612345678901";
+const NEXT_VERSION: &str = "1765612345678902";
+/// The same two as the server sends them: strong entity tags.
+const VERSION_TAG: &str = r#""1765612345678901""#;
+const NEXT_VERSION_TAG: &str = r#""1765612345678902""#;
 
 /// A session, as the server sends it for a sign-in or a refresh.
 const SESSION: &str = concat!(
@@ -37,143 +48,285 @@ const EXPIRED: &str = concat!(
     r#""details":[]},"meta":{"request_id":"r2","cursor":null,"has_more":null}}"#,
 );
 
-/// Reads one request from `reader`; its method and path, or `None` for a connection that sent
-/// nothing (the test's signal that it is done).
-fn request_target(reader: &mut BufReader<TcpStream>) -> Option<String> {
+/// The company Acme Ltd, id 7.
+const RECORD: &str = concat!(
+    r#"{"data":{"id":7,"name":"Acme Ltd","abbr":"AC"},"#,
+    r#""error":null,"meta":{"request_id":"r3","cursor":null,"has_more":null}}"#,
+);
+
+/// The refusal of a write stating a version the record no longer has.
+const STALE_MESSAGE: &str = "The record has changed since it was read.";
+const STALE: &str = concat!(
+    r#"{"data":null,"error":{"code":"PRECONDITION_FAILED","#,
+    r#""message":"The record has changed since it was read.","details":[]},"#,
+    r#""meta":{"request_id":"r4","cursor":null,"has_more":null}}"#,
+);
+
+/// What the server does with a request.
+enum Reply {
+    /// Answers with this status line's status, an `ETag` if given, and this body.
+    Answer { status: &'static str, etag: Option<&'static str>, body: &'static str },
+    /// Closes the connection without answering, once the request is read.
+    Close,
+}
+
+/// The test's script: the reply to a request (its method and path), given how many requests
+/// with the same method and path came before it. Sign-in and refresh are answered for it.
+type Script = fn(&str, usize) -> Reply;
+
+/// A request as the server read it.
+struct Seen {
+    /// Its method and path.
+    target: String,
+    /// Its headers, names in lower case.
+    headers: Vec<(String, String)>,
+}
+
+impl Seen {
+    /// The value of the header `name`.
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(own, _)| own == name).map(|(_, value)| value.as_str())
+    }
+}
+
+/// Reads one request from `reader`, or `None` for a connection that sent nothing (the test's
+/// signal that it is done).
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Seen> {
     let mut first = String::new();
     if reader.read_line(&mut first).unwrap() == 0 {
         return None;
     }
-    let mut length = 0;
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap();
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
         }
     }
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .map_or(0, |(_, value)| value.parse().unwrap());
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let mut parts = first.split_whitespace();
-    Some(format!("{} {}", parts.next().unwrap(), parts.next().unwrap()))
+    let target = format!("{} {}", parts.next().unwrap(), parts.next().unwrap());
+    Some(Seen { target, headers })
 }
 
-/// The status line and body the server answers `target` with.
-fn answer_for(target: &str) -> (&'static str, &'static str) {
-    if target == SIGN_IN || target == REFRESH {
-        ("HTTP/1.1 200 OK", SESSION)
-    } else {
-        ("HTTP/1.1 401 Unauthorized", EXPIRED)
-    }
+/// Writes `reply` to the connection, or closes it.
+fn answer(reader: BufReader<TcpStream>, reply: Reply) {
+    let Reply::Answer { status, etag, body } = reply else { return };
+    let etag = etag.map(|tag| format!("\r\netag: {tag}")).unwrap_or_default();
+    let head = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close");
+    let text = format!("{head}{etag}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    reader.into_inner().write_all(text.as_bytes()).unwrap();
 }
 
-/// Serves one request per connection until a connection sends nothing; moves `generation` on
-/// when `bump_on` first arrives. Returns every request's method and path, in order. Each is
-/// noted before it is answered, so every request the backend made is noted by the time the
-/// backend's outcome comes back.
-fn serve(
-    listener: TcpListener,
-    generation: Arc<AtomicU64>,
-    bump_on: Option<&'static str>,
-) -> JoinHandle<Vec<String>> {
+/// Serves one request per connection, as `script` says, until a connection sends nothing;
+/// returns every request it read, in order.
+fn serve(listener: TcpListener, script: Script) -> JoinHandle<Vec<Seen>> {
     thread::spawn(move || {
-        let mut seen = Vec::new();
+        let mut seen: Vec<Seen> = Vec::new();
         for stream in listener.incoming() {
             let mut reader = BufReader::new(stream.unwrap());
-            let Some(target) = request_target(&mut reader) else { break };
-            if bump_on == Some(target.as_str()) && !seen.iter().any(|earlier| earlier == &target) {
-                generation.fetch_add(1, Ordering::SeqCst);
-            }
-            let (status, body) = answer_for(&target);
-            seen.push(target);
-            let head = format!("{status}\r\ncontent-type: application/json\r\nconnection: close");
-            let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-            reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            let Some(request) = read_request(&mut reader) else { break };
+            let before = seen.iter().filter(|earlier| earlier.target == request.target).count();
+            let reply = if request.target == SIGN_IN || request.target == REFRESH {
+                Reply::Answer { status: "200 OK", etag: None, body: SESSION }
+            } else {
+                script(&request.target, before)
+            };
+            seen.push(request);
+            answer(reader, reply);
         }
         seen
     })
 }
 
-/// A backend over a client for `address`, on `runtime`.
-fn backend(runtime: &Runtime, address: SocketAddr) -> ClientBackend {
-    let client = {
-        let _entered = runtime.enter();
-        Client::new(&format!("http://{address}")).unwrap()
-    };
-    ClientBackend::new(client, runtime.handle().clone())
+/// Ends the server at `address` and gives the requests it read.
+fn stop(address: SocketAddr, server: JoinHandle<Vec<Seen>>) -> Vec<Seen> {
+    drop(TcpStream::connect(address).unwrap());
+    server.join().unwrap()
 }
 
-/// When the session generation moves on.
-#[derive(Clone, Copy)]
-enum Move {
-    /// Never: the session stays the one the list was asked for under.
-    Never,
-    /// After `run` returned for the list, before its task ran.
-    BeforeTheTaskRuns,
-    /// When the server receives this request (first time), before it answers.
-    When(&'static str),
+/// A backend signed in to a server on this machine that follows `script`.
+struct Harness {
+    runtime: Runtime,
+    client: Client,
+    backend: ClientBackend,
+    address: SocketAddr,
+    server: JoinHandle<Vec<Seen>>,
 }
 
-/// Signs in, then lists companies, with the session generation moved on at `moment`. The
-/// list's outcome, and the requests the server was sent.
-fn list_after_sign_in(moment: Move) -> (Outcome, Vec<String>) {
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let backend = backend(&runtime, address);
-    let bump_on = match moment {
-        Move::When(target) => Some(target),
-        Move::Never | Move::BeforeTheTaskRuns => None,
-    };
-    let server = serve(listener, Arc::clone(&backend.sessions), bump_on);
-    let credentials = Credentials {
+impl Harness {
+    /// Starts the server and signs in through the backend.
+    fn signed_in(script: Script) -> Self {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = {
+            let _entered = runtime.enter();
+            Client::new(&format!("http://{address}")).unwrap().with_retry_policy(RetryPolicy::NONE)
+        };
+        let backend = ClientBackend::new(client.clone(), runtime.handle().clone());
+        let server = serve(listener, script);
+        let harness = Self { runtime, client, backend, address, server };
+        let signed_in = harness.run(first_attempt(1, Request::SignIn(credentials())));
+        assert_eq!(signed_in, Ok(Answer::SignedIn));
+        harness
+    }
+
+    /// Runs `effect` to its outcome.
+    fn run(&self, effect: Effect) -> Outcome {
+        self.runtime.block_on(self.backend.run(effect))
+    }
+
+    /// Ends the server and gives the requests it read.
+    fn requests(self) -> Vec<Seen> {
+        stop(self.address, self.server)
+    }
+}
+
+fn credentials() -> Credentials {
+    Credentials {
         tenant: "acme".to_owned(),
         email: "ana@acme.test".to_owned(),
         password: "secret".to_owned(),
-    };
-    let signed_in = runtime.block_on(backend.run(Request::SignIn(credentials)));
-    assert_eq!(signed_in, Ok(Answer::SignedIn));
-    let list = Request::List { path: "companies".to_owned(), cursor: None };
-    let pending = backend.run(list);
-    if matches!(moment, Move::BeforeTheTaskRuns) {
-        // Nothing drives the runtime between `run` and here, so the task has not started.
-        backend.sessions.fetch_add(1, Ordering::SeqCst);
     }
-    let outcome = runtime.block_on(pending);
-    // A connection that sends nothing ends the server.
-    drop(TcpStream::connect(address).unwrap());
-    (outcome, server.join().unwrap())
+}
+
+fn first_attempt(id: u64, request: Request) -> Effect {
+    Effect { id: RequestId(id), request, retry_of: None }
+}
+
+/// The company the server sends, as a record.
+fn acme() -> Record {
+    Record::from_iter([
+        ("id".to_owned(), 7.into()),
+        ("name".to_owned(), "Acme Ltd".into()),
+        ("abbr".to_owned(), "AC".into()),
+    ])
+}
+
+/// Company 7's abbreviation changed to `AC`, at `VERSION`.
+fn update() -> Request {
+    Request::Update {
+        path: "companies".to_owned(),
+        record: RecordTarget::Id(7),
+        changes: Record::from_iter([("abbr".to_owned(), "AC".into())]),
+        expect: RecordVersion::new(VERSION),
+    }
+}
+
+/// The targets of `seen`, in order.
+fn targets(seen: &[Seen]) -> Vec<&str> {
+    seen.iter().map(|request| request.target.as_str()).collect()
 }
 
 #[test]
-fn a_request_whose_session_moved_before_its_task_ran_sends_nothing() {
-    let (outcome, seen) = list_after_sign_in(Move::BeforeTheTaskRuns);
-    assert_eq!(outcome, Err(Failure::SignedOut));
-    assert_eq!(seen, [SIGN_IN]);
+fn a_read_gives_the_records_etag_as_its_version() {
+    let harness = Harness::signed_in(|_, _| Reply::Answer {
+        status: "200 OK",
+        etag: Some(VERSION_TAG),
+        body: RECORD,
+    });
+    let read = Request::Read { path: "companies".to_owned(), record: RecordTarget::Id(7) };
+    let outcome = harness.run(first_attempt(2, read));
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(VERSION) };
+    assert_eq!(outcome, Ok(expected));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, READ_BY_ID]);
 }
 
 #[test]
-fn a_request_refused_after_the_session_moved_is_neither_refreshed_nor_sent_again() {
-    let (outcome, seen) = list_after_sign_in(Move::When(LIST));
-    assert_eq!(outcome, Err(Failure::SignedOut));
-    assert_eq!(seen, [SIGN_IN, LIST]);
+fn an_update_goes_by_id_and_states_the_version_it_read() {
+    let harness = Harness::signed_in(|_, _| Reply::Answer {
+        status: "200 OK",
+        etag: Some(NEXT_VERSION_TAG),
+        body: RECORD,
+    });
+    let outcome = harness.run(first_attempt(2, update()));
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(NEXT_VERSION) };
+    assert_eq!(outcome, Ok(expected));
+    let seen = harness.requests();
+    assert_eq!(targets(&seen), [SIGN_IN, UPDATE_BY_ID]);
+    assert_eq!(seen[1].header("if-match"), Some(VERSION_TAG));
+    assert!(seen[1].header("idempotency-key").is_some_and(|key| !key.is_empty()));
 }
 
 #[test]
-fn a_session_that_moved_during_the_refresh_is_not_sent_the_request_again() {
-    let (outcome, seen) = list_after_sign_in(Move::When(REFRESH));
-    assert_eq!(outcome, Err(Failure::SignedOut));
-    assert_eq!(seen, [SIGN_IN, LIST, REFRESH]);
+fn a_write_on_an_old_version_is_refused_as_precondition_failed() {
+    let harness = Harness::signed_in(|_, _| Reply::Answer {
+        status: "412 Precondition Failed",
+        etag: None,
+        body: STALE,
+    });
+    let outcome = harness.run(first_attempt(2, update()));
+    let refusal = ApiError::new(ErrorCode::PreconditionFailed, STALE_MESSAGE);
+    assert_eq!(outcome, Err(Failure::Refused(refusal)));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, UPDATE_BY_ID]);
 }
 
 #[test]
-fn a_request_refused_under_its_own_session_is_refreshed_and_sent_again() {
-    // The control: with nothing moving the session, the same server sees the second send.
-    let (outcome, seen) = list_after_sign_in(Move::Never);
-    assert_eq!(outcome, Err(Failure::SignedOut));
-    assert_eq!(seen, [SIGN_IN, LIST, REFRESH, LIST]);
+fn a_write_whose_answer_was_lost_is_not_known_and_its_retry_sends_the_same_key() {
+    // The first update is read and its connection closed unanswered; the retry is answered.
+    let harness = Harness::signed_in(|_, before| match before {
+        0 => Reply::Close,
+        _ => Reply::Answer { status: "200 OK", etag: Some(NEXT_VERSION_TAG), body: RECORD },
+    });
+    assert_eq!(harness.run(first_attempt(2, update())), Err(Failure::OutcomeUnknown));
+    let retry = Effect { id: RequestId(3), request: update(), retry_of: Some(RequestId(2)) };
+    let expected = Answer::Record { record: acme(), version: RecordVersion::new(NEXT_VERSION) };
+    assert_eq!(harness.run(retry), Ok(expected));
+    let seen = harness.requests();
+    assert_eq!(targets(&seen), [SIGN_IN, UPDATE_BY_ID, UPDATE_BY_ID]);
+    let first_key = seen[1].header("idempotency-key");
+    assert!(first_key.is_some_and(|key| !key.is_empty()));
+    assert_eq!(seen[2].header("idempotency-key"), first_key);
+}
+
+#[test]
+fn a_write_the_server_never_took_the_connection_for_is_unreachable() {
+    let Harness { runtime, backend, address, server, .. } =
+        Harness::signed_in(|_, _| Reply::Answer { status: "200 OK", etag: None, body: RECORD });
+    // The server stops and its port closes: the write's connection is refused.
+    assert_eq!(targets(&stop(address, server)), [SIGN_IN]);
+    let create = Request::Create { path: "companies".to_owned(), body: acme() };
+    let outcome = runtime.block_on(backend.run(first_attempt(2, create)));
+    assert_eq!(outcome, Err(Failure::Unreachable));
+}
+
+#[test]
+fn a_request_asked_for_before_a_new_sign_in_sends_nothing_under_it() {
+    let harness =
+        Harness::signed_in(|_, _| Reply::Answer { status: "200 OK", etag: None, body: RECORD });
+    let list = Request::List { path: "companies".to_owned(), cursor: None };
+    // Bound to the first session now; its task has not run, since nothing drove the runtime.
+    let pending = harness.backend.run(first_attempt(2, list));
+    // A new sign-in completes through a clone of the client, on another runtime.
+    let other = Builder::new_current_thread().enable_all().build().unwrap();
+    let body = SignInRequest {
+        tenant: "globex".to_owned(),
+        email: "hank@globex.test".to_owned(),
+        password: "secret".to_owned(),
+    };
+    other.block_on(harness.client.sign_in(body)).unwrap();
+    assert_eq!(harness.runtime.block_on(pending), Err(Failure::SignedOut));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, SIGN_IN]);
+}
+
+#[test]
+fn a_request_refused_with_an_expired_token_is_refreshed_and_sent_again() {
+    let harness = Harness::signed_in(|_, _| Reply::Answer {
+        status: "401 Unauthorized",
+        etag: None,
+        body: EXPIRED,
+    });
+    let list = Request::List { path: "companies".to_owned(), cursor: None };
+    // Refused again after the refresh: the session is over.
+    assert_eq!(harness.run(first_attempt(2, list)), Err(Failure::SignedOut));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, LIST, REFRESH, LIST]);
 }
