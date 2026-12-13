@@ -53,10 +53,11 @@ pub struct FilesConfig {
     /// (`ERPCRAFT_FILES_SWEEP=on` sets it). Off, deleting an attachment or its record still
     /// deletes the rows and queues their content, which then only takes space; switched on
     /// later, the sweep removes what was queued. On, one case can lose content until the store
-    /// fences its deletes: the sweep's database session ends (a failover, a network cut, a killed
-    /// process) while the store is removing a content, and in that window an upload of identical
+    /// fences its deletes: a store delete lands after its lock is gone (the sweep's database
+    /// session ended while the store was removing the content, or the store reported an error
+    /// or a time-out and applied the delete later), and before it lands an upload of identical
     /// content (the same tenant, the same bytes) finds the object, skips storing it, and commits;
-    /// the removal then lands and the new attachment has no content. It takes both at once.
+    /// the removal then lands and the new attachment has no content.
     pub sweep: bool,
 }
 

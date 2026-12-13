@@ -25,8 +25,10 @@
 //! - Sweeping is off unless the files configuration switches it on (`ERPCRAFT_FILES_SWEEP=on`,
 //!   `FilesConfig::sweep`): off, no pass of any kind runs, no task is spawned, asking for a pass
 //!   returns at once, and the queue keeps what deletes put in it for when it is switched on. Until
-//!   the store fences its deletes, a database session lost during a store delete plus an upload
-//!   of identical content in that window loses that upload's content; off, nothing is removed.
+//!   the store fences its deletes, a store delete that lands after its lock is gone (a database
+//!   session lost during it, or a delete the store applies after reporting an error) plus an
+//!   upload of identical content before it lands loses that upload's content; off, nothing is
+//!   removed.
 //! - [`DetachedSweeps::stop`] (from `AppState::stop_cleanup`, and from the clean-up job when the
 //!   last app state is dropped) makes every pass stop before its next content, never inside one.
 //!   `AppState::attachment_sweeps_settled` waits until no pass runs or is owed, without guessing
