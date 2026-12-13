@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-admin"
+description = "ERPCraft's set-up program: runs the migrations, creates tenants and their first users."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "erpcraft-admin"
+path = "src/main.rs"
+
+[features]
+# Compiles the tests that need a live Postgres (ERPCRAFT_TEST_DATABASE_URL). CI's Postgres job
+# turns it on; without it `cargo test --workspace` needs no database.
+postgres-tests = []
+
+[dependencies]
+# Users, the password policy and hashing: the same code the server signs people in with.
+erpcraft-auth = { path = "../erpcraft-auth" }
+# The migrations (`MIGRATOR`).
+erpcraft-db = { path = "../erpcraft-db" }
+# The password prompt without echo, on Linux, macOS and Windows (Apache-2.0).
+rpassword = "7.4"
+# The same sqlx as erpcraft-db, with the same features, plus TLS as erpcraft-server has it, so the
+# database URL may ask for `sslmode=require` or `verify-full`.
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+  "tls-native-tls",
+] }
+thiserror = "2"
+# One thread is enough for a program that does one thing at a time; `rt` also runs
+# erpcraft-auth's hashing on the blocking threads.
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+# The confirmation typed at the prompt is wiped from memory when dropped, as `Password` is.
+zeroize = "1.8.2"
+
+[dev-dependencies]
+# The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+
+[[test]]
+name = "admin_postgres"
+required-features = ["postgres-tests"]
+
+[lints]
+workspace = true
