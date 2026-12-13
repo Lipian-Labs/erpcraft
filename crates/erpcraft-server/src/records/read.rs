@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The two reading operations, for every record type: list (`GET` on a collection) and read
 //! (`GET` on one record). Each runs in a read-only transaction, so the store's queries (the
-//! permission check, the record, its links and child rows) all see one snapshot.
+//! permission check, the record, its links and child rows) all see one snapshot. A read of one
+//! record carries its version in `ETag` (a list carries none).
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
@@ -14,7 +15,7 @@ use erpcraft_records::{PageRequest, RecordError, Scope};
 use super::context::RecordContext;
 use crate::app::AppState;
 use crate::db::begin_read_only;
-use crate::respond::{ServerError, envelope_response, error_response, ok_response};
+use crate::respond::{ServerError, envelope_response, error_response, ok_response, set_etag};
 
 /// `GET` on a collection: one page of records, in id order.
 pub(crate) async fn list(
@@ -79,7 +80,9 @@ async fn read_one(state: &AppState, context: &RecordContext) -> Result<Response,
     let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
     let stored = state.records().read(&mut tx, scope(context), key).await.map_err(hide_refusal)?;
     tx.commit().await.map_err(ServerError::Database)?;
-    Ok(ok_response(status, stored.record, &context.request_id))
+    let mut response = ok_response(status, stored.record, &context.request_id);
+    set_etag(&mut response, &stored.version);
+    Ok(response)
 }
 
 /// A read's error; a refusal is [`ServerError::Hidden`], answered as if the record were missing.

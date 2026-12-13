@@ -16,6 +16,10 @@
 //!   the database's own refusals are mapped too (a unique key to [`RecordError::Conflict`]).
 //! - **Audited.** Every create, change and delete writes its `erpcraft_audit` row on the same
 //!   connection.
+//! - **Versioned.** Every record read or written comes with its version ([`Stored::version`]),
+//!   which changes on every stored change of it and never repeats; a replace, update or delete
+//!   may state the version it expects ([`WriteTarget`]) and is refused with
+//!   [`RecordError::PreconditionFailed`] when the record has another.
 //! - **Safe SQL.** Identifiers come only from the checked schema (`erpcraft_meta::SqlIdent`);
 //!   every value is a bound parameter.
 //!
@@ -33,8 +37,9 @@ mod scope;
 mod shape;
 mod sql;
 mod store;
+mod version;
 
-pub use erpcraft_api::Record;
+pub use erpcraft_api::{Record, RecordVersion};
 pub use error::RecordError;
 pub use records::Records;
-pub use scope::{Key, Page, PageRequest, Scope, Stored};
+pub use scope::{Key, Page, PageRequest, Scope, Stored, WriteTarget};

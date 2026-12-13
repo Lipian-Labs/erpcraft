@@ -158,7 +158,8 @@ pub(crate) async fn create_user(
     let created = load_user(state, tx, (principal, id)).await?;
     audit_create(state, tx, (principal, &created)).await?;
     let location = location(&plan.target, &created);
-    Ok(Reply { status: StatusCode::CREATED, data: Some(Value::Object(created.record)), location })
+    let data = Some(Value::Object(created.record));
+    Ok(Reply { status: StatusCode::CREATED, data, location, etag: Some(created.version) })
 }
 
 /// erpcraft-auth's user type for the wire's.

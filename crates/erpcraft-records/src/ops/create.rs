@@ -16,7 +16,7 @@ use erpcraft_core::permissions::RecordFacts;
 use erpcraft_meta::{PermissionType, Schema};
 use sqlx::PgConnection;
 
-use super::support::{invalid_if_any, record_name};
+use super::support::{invalid_if_any, record_name, stored};
 use crate::body::{Identity, check_body, check_identity, field_name};
 use crate::defaults;
 use crate::error::RecordError;
@@ -74,10 +74,10 @@ pub(crate) async fn create(
     };
     let id = insert(conn, &shape, (tenant, new_name, resolved)).await?;
     let after = load_record(conn, &shape, (tenant, id)).await?;
-    let name = record_name(&after);
-    let event = Event::Create(AuditRecord { name: &name, values: &after });
+    let name = record_name(&after.record);
+    let event = Event::Create(AuditRecord { name: &name, values: &after.record });
     audit(conn, schema, (scope, id, event)).await?;
-    Ok(Stored { id: Some(id), record: after })
+    stored(Some(id), after)
 }
 
 /// Where the new record's name comes from, given its record type's `naming` and the name a

@@ -6,6 +6,7 @@ use erpcraft_meta::{PermissionType, Schema};
 use erpcraft_permissions::{RecordKey, Subject};
 use sqlx::PgConnection;
 
+use super::support::stored;
 use crate::error::RecordError;
 use crate::policy::check_key;
 use crate::scope::{Key, Scope, Stored};
@@ -27,12 +28,12 @@ pub(crate) async fn read(
     if shape.is_single() {
         let facts = single_facts(conn, &shape, tenant).await?;
         allow(conn, schema, (scope, PermissionType::Read, Subject::New(&facts))).await?;
-        let record = load_single(conn, &shape, tenant).await?;
-        return Ok(Stored { id: None, record });
+        let loaded = load_single(conn, &shape, tenant).await?;
+        return stored(None, loaded);
     }
     let id = record_id(conn, &shape, (tenant, key)).await?;
     let subject = Subject::Stored(RecordKey::Id(id));
     allow(conn, schema, (scope, PermissionType::Read, subject)).await?;
-    let record = load_record(conn, &shape, (tenant, id)).await?;
-    Ok(Stored { id: Some(id), record })
+    let loaded = load_record(conn, &shape, (tenant, id)).await?;
+    stored(Some(id), loaded)
 }

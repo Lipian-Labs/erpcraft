@@ -196,6 +196,10 @@ impl AuthService {
     /// As [`AuthService::disable_user`], inside the caller's transaction (so the disable and the
     /// revocation commit together or not at all): the caller commits or rolls back. Disabling a
     /// disabled user disables them again (their `modified_at` moves) and revokes any session left.
+    /// `modified_at` becomes the service's time, or one microsecond past its old value if that
+    /// is later (a clock behind the database's, a fake clock standing still), so the User
+    /// record's version (erpcraft-records) strictly increases on every disable, as on every
+    /// record update.
     ///
     /// # Errors
     /// As [`AuthService::disable_user`].
@@ -209,7 +213,9 @@ impl AuthService {
         let updated = sqlx::query(
             "UPDATE \"user\" \
                 SET enabled = false, \
-                    modified_at = 'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
+                    modified_at = greatest( \
+                        'epoch'::timestamptz + $3::bigint * interval '1 microsecond', \
+                        modified_at + interval '1 microsecond') \
               WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant.0)

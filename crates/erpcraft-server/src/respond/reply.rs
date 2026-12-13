@@ -6,7 +6,7 @@ use std::error::Error;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use erpcraft_api::{ApiError, Envelope, ErrorCode, Meta};
+use erpcraft_api::{ApiError, Envelope, ErrorCode, Meta, RecordVersion};
 use serde::Serialize;
 
 use super::error::ServerError;
@@ -45,6 +45,18 @@ pub(crate) fn ok_response<T: Serialize>(
     request_id: &RequestId,
 ) -> Response {
     envelope_response(status, &Envelope::ok(data, Meta::of(request_id.as_str())))
+}
+
+/// Sets `response`'s `ETag` to `version` as a strong entity tag. A version is visible ASCII by
+/// construction, so the header value is always valid; were it not, the header is left out and
+/// the failure logged, and the client's next write simply carries no `If-Match`.
+pub(crate) fn set_etag(response: &mut Response, version: &RecordVersion) {
+    match HeaderValue::try_from(version.to_entity_tag()) {
+        Ok(value) => {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        Err(error) => tracing::error!(error = %error, "a record's version is not a header value"),
+    }
 }
 
 /// A response with no body (`204 No Content`), marked like an envelope.

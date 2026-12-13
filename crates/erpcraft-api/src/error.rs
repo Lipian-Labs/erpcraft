@@ -56,6 +56,9 @@ pub enum ErrorCode {
     MethodNotAllowed,
     /// The change collides with what is stored: a name already taken, a record still linked to.
     Conflict,
+    /// The write stated the version it expected (`If-Match`) and the record has another one:
+    /// it changed since it was read. Nothing was changed; read it again.
+    PreconditionFailed,
     /// The body is larger than the server accepts.
     PayloadTooLarge,
     /// The body was read but its values are refused; `details` names the fields.
@@ -83,6 +86,7 @@ impl ErrorCode {
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Conflict => 409,
+            Self::PreconditionFailed => 412,
             Self::PayloadTooLarge => 413,
             Self::ValidationFailed | Self::IdempotencyKeyReused => 422,
             Self::RateLimited => 429,
@@ -106,6 +110,9 @@ mod tests {
         let files = serde_json::to_string(&ErrorCode::AttachmentsNotConfigured).unwrap();
         assert_eq!(files, r#""ATTACHMENTS_NOT_CONFIGURED""#);
         assert_eq!(ErrorCode::AttachmentsNotConfigured.status(), 503);
+        let stale = serde_json::to_string(&ErrorCode::PreconditionFailed).unwrap();
+        assert_eq!(stale, r#""PRECONDITION_FAILED""#);
+        assert_eq!(ErrorCode::PreconditionFailed.status(), 412);
     }
 
     #[test]

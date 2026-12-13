@@ -43,6 +43,12 @@ pub enum RecordError {
     /// show and names the field when one is known.
     #[error("{0}")]
     Conflict(String),
+    /// The write stated the version it expected and the record has another one: it changed
+    /// since the caller read it. Nothing was changed; the caller reads it again. Checked only
+    /// once the permission checks have passed, so it never tells about a record the caller may
+    /// not write.
+    #[error("the record changed since it was read")]
+    PreconditionFailed,
     /// The list cursor is not one this crate wrote.
     #[error("the cursor is not valid")]
     BadCursor,
@@ -143,6 +149,7 @@ mod tests {
         assert!(!RecordError::NotFound.is_serialization_failure());
         assert!(!RecordError::Database(sqlx::Error::RowNotFound).is_serialization_failure());
         assert!(!RecordError::Conflict("taken".to_owned()).is_serialization_failure());
+        assert!(!RecordError::PreconditionFailed.is_serialization_failure());
     }
 
     #[test]

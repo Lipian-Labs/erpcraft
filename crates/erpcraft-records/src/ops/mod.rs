@@ -16,3 +16,4 @@ pub(crate) use create::create;
 pub(crate) use delete::delete;
 pub(crate) use list::list;
 pub(crate) use read::read;
+pub(crate) use support::stored;

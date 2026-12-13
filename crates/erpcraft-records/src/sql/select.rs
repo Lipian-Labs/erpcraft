@@ -10,6 +10,7 @@
 use erpcraft_meta::SqlIdent;
 
 use crate::shape::{ChildTable, Column, ColumnKind, Shape};
+use crate::version::version_expr;
 
 /// The alias of the record's table.
 const RECORD: &str = "r";
@@ -34,30 +35,43 @@ fn column_expr(column: &Column<'_>, alias: &str) -> String {
 
 /// What a record's query selects: `id` and `name` for a standalone record type, then every
 /// column in the shape's order.
-fn record_list(shape: &Shape<'_>) -> String {
+fn record_items(shape: &Shape<'_>) -> Vec<String> {
     let mut items = Vec::new();
     if !shape.is_single() {
         items.push(format!("{RECORD}.\"id\""));
         items.push(format!("{RECORD}.\"name\""));
     }
     items.extend(shape.columns.iter().map(|column| column_expr(column, RECORD)));
+    items
+}
+
+/// [`record_items`] joined, for a list's page.
+fn record_list(shape: &Shape<'_>) -> String {
+    record_items(shape).join(", ")
+}
+
+/// [`record_items`] and, last, the row's version (`crate::version`), for one record read with
+/// its version in the same statement.
+fn versioned_list(shape: &Shape<'_>) -> String {
+    let mut items = record_items(shape);
+    items.push(version_expr(RECORD));
     items.join(", ")
 }
 
-/// One standalone record: `$1` the tenant, `$2` the id.
+/// One standalone record and, after its columns, its version: `$1` the tenant, `$2` the id.
 pub(crate) fn select_by_id(shape: &Shape<'_>) -> String {
     format!(
         "SELECT {} FROM {} AS {RECORD} WHERE {RECORD}.\"tenant_id\" = $1 AND {RECORD}.\"id\" = $2",
-        record_list(shape),
+        versioned_list(shape),
         shape.table.quoted()
     )
 }
 
-/// A single record type's record: `$1` the tenant.
+/// A single record type's record and, after its columns, its version: `$1` the tenant.
 pub(crate) fn select_single(shape: &Shape<'_>) -> String {
     format!(
         "SELECT {} FROM {} AS {RECORD} WHERE {RECORD}.\"tenant_id\" = $1",
-        record_list(shape),
+        versioned_list(shape),
         shape.table.quoted()
     )
 }
@@ -144,7 +158,10 @@ mod tests {
         ));
         assert!(sql.contains("r.\"total\"::text"));
         assert!(sql.contains("to_char(r.\"due\", 'YYYY-MM-DD')"));
-        assert!(sql.ends_with("FROM \"order\" AS r WHERE r.\"tenant_id\" = $1 AND r.\"id\" = $2"));
+        assert!(sql.ends_with(
+            ", (extract(epoch FROM r.\"modified_at\") * 1000000)::bigint \
+             FROM \"order\" AS r WHERE r.\"tenant_id\" = $1 AND r.\"id\" = $2"
+        ));
     }
 
     #[test]
@@ -154,7 +171,8 @@ mod tests {
         assert_eq!(
             select_single(&shape),
             "SELECT (SELECT l.\"name\" FROM \"party\" AS l WHERE l.\"tenant_id\" = \
-             r.\"tenant_id\" AND l.\"id\" = r.\"home\") FROM \"settings\" AS r \
+             r.\"tenant_id\" AND l.\"id\" = r.\"home\"), \
+             (extract(epoch FROM r.\"modified_at\") * 1000000)::bigint FROM \"settings\" AS r \
              WHERE r.\"tenant_id\" = $1"
         );
         assert_eq!(

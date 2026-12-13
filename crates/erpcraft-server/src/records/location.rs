@@ -61,7 +61,8 @@ mod tests {
         let table = RouteTable::build(&erpcraft_core::platform_schema().unwrap()).unwrap();
         let target = table.get("/api/v1/companies").unwrap();
         let record = json!({ "id": 7, "name": name }).as_object().unwrap().clone();
-        location(target, &Stored { id: Some(7), record })
+        let version = erpcraft_api::RecordVersion::new("1").unwrap();
+        location(target, &Stored { id: Some(7), record, version })
     }
 
     #[test]

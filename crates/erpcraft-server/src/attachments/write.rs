@@ -72,7 +72,7 @@ pub(crate) async fn respond(
 
 /// An empty `204 No Content`, the reply of a delete.
 pub(crate) fn no_content() -> Reply {
-    Reply { status: StatusCode::NO_CONTENT, data: None, location: None }
+    Reply { status: StatusCode::NO_CONTENT, data: None, location: None, etag: None }
 }
 
 /// Runs the write's transaction until it commits, fails for good, or runs out of retries.
