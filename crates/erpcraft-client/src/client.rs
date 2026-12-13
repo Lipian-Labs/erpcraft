@@ -65,7 +65,7 @@ impl Client {
 
     fn build(base_url: &str, allow_plain_http: bool) -> Result<Self, ClientError> {
         let base = check_base_url(base_url, allow_plain_http)?;
-        let http = http_client()
+        let http = http_client(is_this_machine(base))
             .map_err(|source| ClientError::Transport { source, idempotency_key: None })?;
         let policy = RetryPolicy::default();
         let transport = Transport {
@@ -212,17 +212,26 @@ fn is_loopback(host: &str) -> bool {
     address.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
+/// Whether the checked base URL `base` names this machine.
+fn is_this_machine(base: &str) -> bool {
+    Url::parse(base).is_ok_and(|url| url.host_str().is_some_and(is_loopback))
+}
+
 /// The HTTP client: natively, one that follows no redirect, so a token never reaches a host or
-/// scheme it was not given to.
+/// scheme it was not given to. A server on this machine (`direct`) is reached without the
+/// system's proxy: plain HTTP is allowed there only because nothing leaves the machine, and a
+/// proxy would be handed the sign-in body in clear.
 #[cfg(not(target_arch = "wasm32"))]
-fn http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()
+fn http_client(direct: bool) -> Result<reqwest::Client, reqwest::Error> {
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let builder = if direct { builder.no_proxy() } else { builder };
+    builder.build()
 }
 
 /// The HTTP client: in a browser `fetch` handles redirects (and drops `Authorization` on one to
 /// another origin); reqwest offers no redirect policy there.
 #[cfg(target_arch = "wasm32")]
-fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+fn http_client(_direct: bool) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder().build()
 }
 
@@ -259,6 +268,16 @@ mod tests {
         for url in ["http://erp.example", "http://10.0.0.5", "http://localhost.example"] {
             assert!(matches!(Client::new(url), Err(ClientError::InsecureBaseUrl(_))), "{url}");
             assert!(Client::new_insecure_http(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn only_a_server_on_this_machine_is_reached_without_the_proxy() {
+        for url in ["http://localhost:8000", "https://127.0.0.1", "http://[::1]:8080/erp"] {
+            assert!(is_this_machine(url), "{url}");
+        }
+        for url in ["https://erp.example", "http://10.0.0.5", "http://localhost.example"] {
+            assert!(!is_this_machine(url), "{url}");
         }
     }
 
