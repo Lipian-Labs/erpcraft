@@ -76,8 +76,9 @@ mod tests {
 
     #[test]
     fn a_remote_host_without_sslmode_is_refused_without_repeating_the_url() {
-        // Refused whatever PGHOSTADDR holds here: a remote host, or a remote inherited address.
-        let value = OsString::from("postgres://runner:hunter2@db.example.com/erpcraft");
+        // The URL's own address decides before PGHOSTADDR, so the test does not depend on it.
+        let value =
+            OsString::from("postgres://runner:hunter2@db.example.com/erpcraft?hostaddr=192.0.2.1");
         let error = options_from(Some(value)).unwrap_err();
         assert!(matches!(error, AdminError::DatabaseUrlWithoutTls(_)), "{error:?}");
         assert!(!format!("{error} {error:?}").contains("hunter2"));

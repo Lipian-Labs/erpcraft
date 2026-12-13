@@ -116,11 +116,11 @@ fn remote_endpoint(
         return None;
     }
     if let Some(address) = url_address {
-        return (!address.is_loopback()).then_some(RemoteEndpoint::HostAddress);
+        return (!is_loopback_address(address)).then_some(RemoteEndpoint::HostAddress);
     }
     let inherited = environment_address.and_then(|value| value.parse::<IpAddr>().ok());
     if let Some(address) = inherited {
-        return (!address.is_loopback()).then_some(RemoteEndpoint::EnvironmentHostAddress);
+        return (!is_loopback_address(address)).then_some(RemoteEndpoint::EnvironmentHostAddress);
     }
     (!is_loopback_host(options.get_host())).then_some(RemoteEndpoint::Host)
 }
@@ -128,13 +128,31 @@ fn remote_endpoint(
 /// `true` for `localhost` or a loopback address (IPv6 in brackets or not).
 fn is_loopback_host(host: &str) -> bool {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost")
-        || bare.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+    host.eq_ignore_ascii_case("localhost") || bare.parse::<IpAddr>().is_ok_and(is_loopback_address)
+}
+
+/// `true` for a loopback address, an IPv4 one written as IPv6 (`::ffff:127.0.0.1`) included.
+fn is_loopback_address(address: IpAddr) -> bool {
+    address.to_canonical().is_loopback()
 }
 
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
+
+    #[test]
+    fn an_ipv4_loopback_written_as_ipv6_is_this_machine() {
+        for (text, local) in [
+            ("::ffff:127.0.0.1", true),
+            ("::1", true),
+            ("127.0.0.1", true),
+            ("::ffff:10.0.0.5", false),
+            ("2001:db8::1", false),
+        ] {
+            let address: IpAddr = text.parse().expect("an address");
+            assert_eq!(is_loopback_address(address), local, "{text}");
+        }
+    }
 
     use super::*;
 
