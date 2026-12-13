@@ -4,6 +4,8 @@
 
 use crate::Action;
 
+use super::value_check::Issue;
+
 /// The sign-in form's title.
 pub(super) const SIGN_IN_TITLE: &str = "Sign in";
 /// The home screen's title.
@@ -34,6 +36,9 @@ pub(super) const SAVED: &str = "Saved.";
 pub(super) const DELETED: &str = "Deleted.";
 /// An edited form's record was changed by someone else.
 pub(super) const CHANGED_ON_SERVER: &str = "This record was changed on the server. Save to write your changes over it, or Discard to load the new version.";
+/// An edited single record's form was changed by someone else: it is written whole, so saving
+/// would undo the other change; it must be loaded again first.
+pub(super) const SINGLE_CHANGED_ON_SERVER: &str = "This record was changed on the server. Discard to load the new version, then make your changes again.";
 /// An open form's record was deleted by someone else.
 pub(super) const DELETED_ON_SERVER: &str = "This record was deleted on the server.";
 
@@ -49,5 +54,22 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::Save => "Save",
         Action::Discard => "Discard",
         Action::Delete => "Delete",
+    }
+}
+
+/// Why a field's type does not take what it holds, as the field's error shows it.
+pub(super) fn issue_text(issue: Issue) -> String {
+    match issue {
+        Issue::NotText => "Enter text.".to_owned(),
+        Issue::TooLong(max_length) => format!("Enter at most {max_length} characters."),
+        Issue::NotWholeNumber => "Enter a whole number.".to_owned(),
+        Issue::NotAmount => {
+            "Enter the amount in minor units: digits only, with a minus sign if it is negative."
+                .to_owned()
+        }
+        Issue::NotDate => "Enter a date as YYYY-MM-DD.".to_owned(),
+        Issue::NotYesNo => "Choose yes or no.".to_owned(),
+        Issue::NotAnOption => "Choose one of the options.".to_owned(),
+        Issue::NotEditable => "This field cannot be changed here.".to_owned(),
     }
 }

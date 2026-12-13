@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Whether a value fits a field's type, before it goes into a form. What can be checked here is
+//! Whether a value fits a field's type. A form keeps whatever was sent as the field's draft and
+//! shows the [`Issue`] when the type does not take it; only a value over [`MAX_VALUE_BYTES`] is
+//! refused outright, checked before anything else looks at it. What can be checked here is
 //! checked exactly (lengths, whole numbers, money, dates, options); what only the server knows
 //! (whether a linked record exists) is left to it, and the value need only be of the JSON type
-//! the server takes. An empty string is stored as `null`, so an emptied field is empty.
+//! the server takes. An empty string counts as `null`, so an emptied field is empty.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
 
+/// The most a value sent to any field may hold: 64 KiB, counting the bytes of every string and
+/// key and one for every other element. Larger is refused before it is stored or scanned.
+pub(super) const MAX_VALUE_BYTES: usize = 65_536;
+/// The longest amount in minor units: an `i64`'s 19 digits and a minus sign.
+const MAX_AMOUNT_CHARS: usize = 20;
+/// The length of a date written `YYYY-MM-DD`.
+const DATE_LENGTH: usize = 10;
 /// Days in each month of a common year, January first.
 const DAYS_IN_MONTH: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 /// February's number.
@@ -20,22 +29,79 @@ const LEAP_CENTURY_EVERY: u32 = 400;
 /// The digits of a date's year, month and day (`YYYY-MM-DD`).
 const DATE_PART_LENGTHS: [usize; 3] = [4, 2, 2];
 
-/// `value` as the field keeps it, or `None` when the field's type does not take it.
-pub(super) fn accept(kind: &FieldKind, value: Value) -> Option<Value> {
+/// Why a field's type does not take a value; `text::issue_text` says it to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Issue {
+    /// Not a string.
+    NotText,
+    /// More characters than the field holds.
+    TooLong(u16),
+    /// Not a whole number a 64-bit integer holds.
+    NotWholeNumber,
+    /// Not an amount in minor units.
+    NotAmount,
+    /// Not a calendar date written `YYYY-MM-DD`.
+    NotDate,
+    /// Not yes or no.
+    NotYesNo,
+    /// Not one of the options.
+    NotAnOption,
+    /// A type that is not edited here (a grid, a type this client does not know).
+    NotEditable,
+}
+
+/// Whether `value` is at most [`MAX_VALUE_BYTES`]. Walks it without recursion and stops as soon
+/// as the budget is spent, so a huge or deeply nested value costs no more than the budget.
+pub(super) fn within_cap(value: &Value) -> bool {
+    let mut budget = MAX_VALUE_BYTES;
+    let mut pending = vec![value];
+    while let Some(next) = pending.pop() {
+        let cost = match next {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.len(),
+            Value::Object(map) => {
+                map.keys().map(String::len).fold(map.len(), usize::saturating_add)
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => 1,
+        };
+        let Some(left) = budget.checked_sub(cost) else { return false };
+        budget = left;
+        // Only once paid for: the elements queued are bounded by the budget.
+        match next {
+            Value::Array(items) => pending.extend(items.iter()),
+            Value::Object(map) => pending.extend(map.values()),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// `value` as it is saved (an empty string as `null`), or why the field's type does not take it.
+pub(super) fn check(kind: &FieldKind, value: &Value) -> Result<Value, Issue> {
     match kind {
         FieldKind::Data { max_length } => {
-            text(value).filter(|value| fits(value, usize::from(*max_length)))
+            let value = text(value)?;
+            let too_long = value
+                .as_str()
+                .is_some_and(|text| text.chars().nth(usize::from(*max_length)).is_some());
+            if too_long { Err(Issue::TooLong(*max_length)) } else { Ok(value) }
         }
         FieldKind::Text | FieldKind::Link { .. } => text(value),
         FieldKind::Int => whole_number(value),
-        FieldKind::Currency { .. } => text(value).filter(|value| on_text(value, is_minor_units)),
-        FieldKind::Date => text(value).filter(|value| on_text(value, is_date)),
-        FieldKind::Check { .. } => value.is_boolean().then_some(value),
-        FieldKind::Select { options } => {
-            text(value).filter(|value| on_text(value, |text| options.iter().any(|o| o == text)))
+        FieldKind::Currency { .. } => on_text(text(value)?, is_minor_units, Issue::NotAmount),
+        FieldKind::Date => on_text(text(value)?, is_date, Issue::NotDate),
+        FieldKind::Check { .. } => {
+            if value.is_boolean() {
+                Ok(value.clone())
+            } else {
+                Err(Issue::NotYesNo)
+            }
         }
-        // Grids are shown read-only for now; a type this client does not know is never edited.
-        FieldKind::Table { .. } | FieldKind::Unknown => None,
+        FieldKind::Select { options } => {
+            let is_option = |text: &str| options.iter().any(|option| option == text);
+            on_text(text(value)?, is_option, Issue::NotAnOption)
+        }
+        FieldKind::Table { .. } | FieldKind::Unknown => Err(Issue::NotEditable),
     }
 }
 
@@ -50,46 +116,48 @@ pub(super) fn is_filled(value: &Value) -> bool {
 }
 
 /// A string or `null`, the empty string as `null`.
-fn text(value: Value) -> Option<Value> {
+fn text(value: &Value) -> Result<Value, Issue> {
     match value {
-        Value::Null => Some(Value::Null),
-        Value::String(text) if text.is_empty() => Some(Value::Null),
-        Value::String(text) => Some(Value::String(text)),
-        _ => None,
+        Value::Null => Ok(Value::Null),
+        Value::String(text) if text.is_empty() => Ok(Value::Null),
+        Value::String(_) => Ok(value.clone()),
+        _ => Err(Issue::NotText),
     }
 }
 
 /// A whole number the server's integers hold, or `null`.
-fn whole_number(value: Value) -> Option<Value> {
-    let whole = match &value {
+fn whole_number(value: &Value) -> Result<Value, Issue> {
+    let whole = match value {
         Value::Null => true,
         Value::Number(number) => number.is_i64(),
         _ => false,
     };
-    whole.then_some(value)
+    if whole { Ok(value.clone()) } else { Err(Issue::NotWholeNumber) }
 }
 
-/// True for `null`, else what `check` says of the string.
-fn on_text(value: &Value, check: impl Fn(&str) -> bool) -> bool {
-    value.as_str().is_none_or(check)
-}
-
-/// Whether a string or `null` is at most `max_length` characters.
-fn fits(value: &Value, max_length: usize) -> bool {
-    value.as_str().is_none_or(|text| text.chars().count() <= max_length)
+/// `value` if it is `null` or a string `test` takes, else `issue`.
+fn on_text(value: Value, test: impl Fn(&str) -> bool, issue: Issue) -> Result<Value, Issue> {
+    if value.as_str().is_none_or(test) { Ok(value) } else { Err(issue) }
 }
 
 /// An amount in minor units as the wire writes money: an optional minus and digits that fit
-/// a 64-bit integer (`"12050"`, `"-5"`).
+/// a 64-bit integer (`"12050"`, `"-5"`). Overlong text is refused before it is scanned.
 fn is_minor_units(text: &str) -> bool {
+    if text.len() > MAX_AMOUNT_CHARS {
+        return false;
+    }
     let digits = text.strip_prefix('-').unwrap_or(text);
     !digits.is_empty()
         && digits.bytes().all(|byte| byte.is_ascii_digit())
         && text.parse::<i64>().is_ok()
 }
 
-/// A calendar date written `YYYY-MM-DD`, year 1 or later.
+/// A calendar date written `YYYY-MM-DD`, year 1 or later. Text of any other length is refused
+/// before it is split.
 fn is_date(text: &str) -> bool {
+    if text.len() != DATE_LENGTH {
+        return false;
+    }
     let parts: Vec<&str> = text.split('-').collect();
     let shaped = parts.len() == DATE_PART_LENGTHS.len()
         && parts.iter().zip(DATE_PART_LENGTHS).all(|(part, length)| {
@@ -128,41 +196,45 @@ mod tests {
 
     #[test]
     fn data_takes_strings_up_to_its_length_in_characters() {
-        assert_eq!(accept(&data(3), json!("épé")), Some(json!("épé")));
-        assert_eq!(accept(&data(3), json!("abcd")), None);
-        assert_eq!(accept(&data(3), json!(12)), None);
+        assert_eq!(check(&data(3), &json!("épé")), Ok(json!("épé")));
+        assert_eq!(check(&data(3), &json!("abcd")), Err(Issue::TooLong(3)));
+        assert_eq!(check(&data(3), &json!(12)), Err(Issue::NotText));
     }
 
     #[test]
-    fn an_empty_string_is_kept_as_null() {
-        assert_eq!(accept(&FieldKind::Text, json!("")), Some(Value::Null));
-        assert_eq!(accept(&FieldKind::Date, json!("")), Some(Value::Null));
+    fn an_empty_string_counts_as_null() {
+        assert_eq!(check(&FieldKind::Text, &json!("")), Ok(Value::Null));
+        assert_eq!(check(&FieldKind::Date, &json!("")), Ok(Value::Null));
     }
 
     #[test]
     fn int_takes_whole_numbers_only() {
-        assert_eq!(accept(&FieldKind::Int, json!(-7)), Some(json!(-7)));
-        assert_eq!(accept(&FieldKind::Int, json!(1.5)), None);
-        assert_eq!(accept(&FieldKind::Int, json!("7")), None);
-        assert_eq!(accept(&FieldKind::Int, json!(u64::MAX)), None);
+        assert_eq!(check(&FieldKind::Int, &json!(-7)), Ok(json!(-7)));
+        for refused in [json!(1.5), json!("7"), json!(u64::MAX)] {
+            assert_eq!(check(&FieldKind::Int, &refused), Err(Issue::NotWholeNumber), "{refused}");
+        }
     }
 
     #[test]
     fn currency_takes_minor_units_as_a_decimal_string() {
         let kind = FieldKind::Currency { currency_field: "currency".to_owned() };
-        assert_eq!(accept(&kind, json!("12050")), Some(json!("12050")));
-        assert_eq!(accept(&kind, json!("-5")), Some(json!("-5")));
-        for refused in [json!("120.50"), json!("+5"), json!("-"), json!(12050), json!("1e3")] {
-            assert_eq!(accept(&kind, refused.clone()), None, "{refused}");
+        assert_eq!(check(&kind, &json!("12050")), Ok(json!("12050")));
+        assert_eq!(check(&kind, &json!("-5")), Ok(json!("-5")));
+        for refused in ["120.50", "+5", "-", "1e3", "99999999999999999999", "-9223372036854775809"]
+        {
+            assert_eq!(check(&kind, &json!(refused)), Err(Issue::NotAmount), "{refused}");
         }
-        assert_eq!(accept(&kind, json!("99999999999999999999")), None);
+        assert_eq!(check(&kind, &json!("-9223372036854775808")), Ok(json!("-9223372036854775808")));
+        assert_eq!(check(&kind, &json!("1".repeat(1000))), Err(Issue::NotAmount));
+        assert_eq!(check(&kind, &json!(12050)), Err(Issue::NotText));
     }
 
     #[test]
     fn date_takes_real_calendar_days() {
         for good in ["2026-12-12", "2024-02-29", "2000-02-29", "0001-01-01"] {
-            assert_eq!(accept(&FieldKind::Date, json!(good)), Some(json!(good)), "{good}");
+            assert_eq!(check(&FieldKind::Date, &json!(good)), Ok(json!(good)), "{good}");
         }
+        let overlong = "2026-01-01".repeat(1000);
         for bad in [
             "2026-02-29",
             "1900-02-29",
@@ -173,32 +245,52 @@ mod tests {
             "2026-1-01",
             "2026-01-01T00:00:00",
             "26-01-01",
+            "2026-01-1x",
+            overlong.as_str(),
         ] {
-            assert_eq!(accept(&FieldKind::Date, json!(bad)), None, "{bad}");
+            assert_eq!(check(&FieldKind::Date, &json!(bad)), Err(Issue::NotDate), "{bad}");
         }
     }
 
     #[test]
     fn check_takes_booleans_and_never_null() {
         let kind = FieldKind::Check { default: false };
-        assert_eq!(accept(&kind, json!(true)), Some(json!(true)));
-        assert_eq!(accept(&kind, Value::Null), None);
+        assert_eq!(check(&kind, &json!(true)), Ok(json!(true)));
+        assert_eq!(check(&kind, &Value::Null), Err(Issue::NotYesNo));
     }
 
     #[test]
     fn select_takes_its_options_or_null() {
         let kind = FieldKind::Select { options: vec!["Open".to_owned(), "Closed".to_owned()] };
-        assert_eq!(accept(&kind, json!("Closed")), Some(json!("Closed")));
-        assert_eq!(accept(&kind, Value::Null), Some(Value::Null));
-        assert_eq!(accept(&kind, json!("closed")), None);
+        assert_eq!(check(&kind, &json!("Closed")), Ok(json!("Closed")));
+        assert_eq!(check(&kind, &Value::Null), Ok(Value::Null));
+        assert_eq!(check(&kind, &json!("closed")), Err(Issue::NotAnOption));
     }
 
     #[test]
     fn links_take_any_name_and_grids_and_unknown_kinds_nothing() {
         let link = FieldKind::Link { target: "country".to_owned() };
-        assert_eq!(accept(&link, json!("Spain")), Some(json!("Spain")));
-        assert_eq!(accept(&FieldKind::Table { child: "row".to_owned() }, json!([])), None);
-        assert_eq!(accept(&FieldKind::Unknown, json!("x")), None);
+        assert_eq!(check(&link, &json!("Spain")), Ok(json!("Spain")));
+        let grid = FieldKind::Table { child: "row".to_owned() };
+        assert_eq!(check(&grid, &json!([])), Err(Issue::NotEditable));
+        assert_eq!(check(&FieldKind::Unknown, &json!("x")), Err(Issue::NotEditable));
+    }
+
+    #[test]
+    fn the_cap_counts_every_string_key_and_element() {
+        assert!(within_cap(&json!("x".repeat(MAX_VALUE_BYTES))));
+        assert!(!within_cap(&json!("x".repeat(65_537))));
+        // An array of 65,536 nulls costs 65,536 for its length and one per null.
+        assert!(!within_cap(&Value::Array(vec![Value::Null; MAX_VALUE_BYTES])));
+        assert!(within_cap(&Value::Array(vec![Value::Null; 32_768])));
+        assert!(!within_cap(&json!({"k": "x".repeat(65_535)})));
+        let mut deep = Value::Null;
+        for _ in 0..100_000 {
+            deep = Value::Array(vec![deep]);
+        }
+        assert!(!within_cap(&deep));
+        // Dropping a deeply nested value recurses; leave it to the process exit.
+        std::mem::forget(deep);
     }
 
     #[test]

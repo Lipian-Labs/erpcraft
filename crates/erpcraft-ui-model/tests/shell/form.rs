@@ -51,7 +51,8 @@ fn an_edit_and_a_save_send_only_the_changed_field() {
 fn a_field_set_back_to_its_loaded_value_is_no_change() {
     let mut shell = at_acme_form(all_rights());
     set(&mut shell, "employees", json!(40)).unwrap();
-    set(&mut shell, "employees", json!(12)).unwrap();
+    // Not out of date: going back to the loaded value asks for nothing.
+    assert_eq!(set(&mut shell, "employees", json!(12)), Ok(vec![]));
     assert_eq!(enabled(&shell, Action::Save), Some(false));
     assert_eq!(enabled(&shell, Action::Discard), Some(false));
     assert_eq!(shell.snapshot().sections, acme_sections());
@@ -233,20 +234,27 @@ fn a_grid_is_shown_with_its_rows_and_cannot_be_changed_yet() {
 }
 
 #[test]
-fn a_value_the_field_type_does_not_take_is_refused_and_changes_nothing() {
+fn a_value_the_field_type_does_not_take_is_kept_with_an_error_and_holds_the_save_back() {
     let mut shell = at_acme_form(all_rights());
-    let refusals = [
-        ("employees", json!("many")),
-        ("employees", json!(2.5)),
-        ("founded", json!("2026-02-30")),
-        ("status", json!("Closed")),
-        ("is_group", Value::Null),
-        ("abbr", json!("TOOLONG")),
-        ("company_name", json!(["Acme"])),
+    set(&mut shell, "company_name", json!("Acme Group")).unwrap();
+    assert_eq!(enabled(&shell, Action::Save), Some(true));
+    let drafts = [
+        ("employees", json!("many"), "Enter a whole number."),
+        ("employees", json!(2.5), "Enter a whole number."),
+        ("founded", json!("2026-02-30"), "Enter a date as YYYY-MM-DD."),
+        ("status", json!("Closed"), "Choose one of the options."),
+        ("is_group", Value::Null, "Choose yes or no."),
+        ("abbr", json!("TOOLONG"), "Enter at most 5 characters."),
+        ("default_currency", json!(["EUR"]), "Enter text."),
     ];
-    for (name, value) in refusals {
-        assert_eq!(set(&mut shell, name, value), Err(CommandError::WrongType(name.to_owned())));
+    for (name, value, issue) in drafts {
+        assert_eq!(set(&mut shell, name, value.clone()), Ok(vec![]), "{name}");
+        let shown = field_of(&shell, name);
+        assert_eq!((shown.value, shown.error), (value, Some(issue.to_owned())), "{name}");
+        assert_eq!(enabled(&shell, Action::Save), Some(false), "{name}");
     }
+    assert_eq!(invoke(&mut shell, Action::Save), Err(CommandError::NotAvailable(Action::Save)));
+    assert_eq!(invoke(&mut shell, Action::Discard).unwrap(), vec![]);
     assert_eq!(shell.snapshot().sections, acme_sections());
     assert_eq!(
         set(&mut shell, "unknown", json!(1)),
@@ -255,10 +263,38 @@ fn a_value_the_field_type_does_not_take_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn a_draft_fixed_lets_the_save_send_its_saved_form() {
+    let mut shell = at_acme_form(all_rights());
+    set(&mut shell, "employees", json!("forty")).unwrap();
+    set(&mut shell, "employees", json!(40)).unwrap();
+    assert_eq!(field_of(&shell, "employees").error, None);
+    set(&mut shell, "default_currency", json!("")).unwrap();
+    let update = Request::Update {
+        path: "companies".to_owned(),
+        name: "ACME".to_owned(),
+        changes: body(json!({"employees": 40, "default_currency": null})),
+    };
+    assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(6, update)]);
+}
+
+#[test]
+fn a_value_over_the_cap_is_refused_and_changes_nothing() {
+    let mut shell = at_acme_form(all_rights());
+    let huge = json!("x".repeat(65_537));
+    assert_eq!(
+        set(&mut shell, "company_name", huge),
+        Err(CommandError::TooLarge("company_name".into()))
+    );
+    let many = Value::Array(vec![json!(1); 40_000]);
+    assert_eq!(set(&mut shell, "employees", many), Err(CommandError::TooLarge("employees".into())));
+    assert_eq!(shell.snapshot().sections, acme_sections());
+}
+
+#[test]
 fn an_emptied_required_field_holds_the_save_back() {
     let mut shell = at_acme_form(all_rights());
     set(&mut shell, "company_name", json!("")).unwrap();
-    assert_eq!(value_of(&shell, "company_name"), Value::Null);
+    assert_eq!(value_of(&shell, "company_name"), json!(""));
     assert_eq!(enabled(&shell, Action::Save), Some(false));
     assert_eq!(invoke(&mut shell, Action::Save), Err(CommandError::NotAvailable(Action::Save)));
 }

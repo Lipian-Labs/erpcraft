@@ -109,8 +109,10 @@ pub struct FieldState {
     pub label: String,
     /// Its type, so the drawing layer picks the input and formats the value.
     pub kind: FieldKind,
-    /// Its value as the record holds it (`null` when empty). A secret is never put here: a
-    /// password field's value is always `null` in a snapshot.
+    /// Its value: exactly what [`Command::SetField`] last put there, else the value the record
+    /// holds (`null` when empty). A value the field's type does not take is still shown, with
+    /// `error` saying why. A secret is never put here: a password field's value is always
+    /// `null` in a snapshot.
     pub value: Value,
     /// Whether it must be filled before the form can be saved.
     pub required: bool,
@@ -118,7 +120,8 @@ pub struct FieldState {
     pub read_only: bool,
     /// Whether its text must not be shown as typed (a password).
     pub secret: bool,
-    /// What is wrong with its value, if the form or the server said so.
+    /// What is wrong with its value, if the form or the server said so. A form is not saved
+    /// while a value it holds fails its field's type.
     pub error: Option<String>,
 }
 
@@ -189,10 +192,15 @@ pub enum Action {
 }
 
 /// What a user, or anything standing in for one, can do.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `Debug` never prints a [`Command::SetField`]'s value, which may be a password. The serde
+/// form does hold it: a host must not log the serialized commands of the sign-in screen.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
-    /// Put `value` into the field `name` of the open screen.
+    /// Put `value` into the field `name` of the open screen. On a shown field the user may
+    /// change, the value is kept as sent, whatever it is, and the field's `error` says if its
+    /// type does not take it.
     SetField {
         /// The field.
         name: String,
@@ -211,6 +219,20 @@ pub enum Command {
     },
 }
 
+impl std::fmt::Debug for Command {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetField { name, value: _ } => {
+                formatter.debug_struct("SetField").field("name", name).finish_non_exhaustive()
+            }
+            Self::Invoke { action } => {
+                formatter.debug_struct("Invoke").field("action", action).finish()
+            }
+            Self::OpenRow { key } => formatter.debug_struct("OpenRow").field("key", key).finish(),
+        }
+    }
+}
+
 /// Why a [`Command`] was not taken. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
@@ -220,9 +242,10 @@ pub enum CommandError {
     /// The field may not be changed.
     #[error("the field `{0}` cannot be changed")]
     ReadOnly(String),
-    /// The value is not one the field's type takes.
-    #[error("the field `{0}` does not take that value")]
-    WrongType(String),
+    /// The value is larger than any field holds (more than 64 KiB of text, counted over every
+    /// string and element in it); it is refused before it is looked at further.
+    #[error("the value for the field `{0}` is too large")]
+    TooLarge(String),
     /// The open screen does not offer the action, or it is not enabled now.
     #[error("that action is not available now")]
     NotAvailable(Action),

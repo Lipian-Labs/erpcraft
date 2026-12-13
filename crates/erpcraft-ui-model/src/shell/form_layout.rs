@@ -64,16 +64,16 @@ pub(super) fn blank_record(description: &RecordTypeDescription) -> RecordBody {
 }
 
 /// Whether every required field the user can fill is filled, `value` giving each field's value
-/// now. A required field the user cannot change does not hold the form back: the server sets it
-/// or refuses the save.
+/// as it would be saved. A required field the user cannot change does not hold the form back:
+/// the server sets it or refuses the save.
 pub(super) fn required_filled(
     description: &RecordTypeDescription,
     record_may_change: bool,
-    value: impl Fn(&str) -> Value,
+    value: impl Fn(&FormField) -> Value,
 ) -> bool {
     visible_fields(description)
         .filter(|field| field.required && !is_read_only(description, field, record_may_change))
-        .all(|field| is_filled(&value(&field.name)))
+        .all(|field| is_filled(&value(field)))
 }
 
 /// The access entry of field `name`, if it has one.

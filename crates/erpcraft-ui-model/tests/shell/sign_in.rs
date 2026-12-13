@@ -3,8 +3,8 @@
 
 use erpcraft_api::{ApiError, ErrorCode, FieldKind, RecordTypeKind, RecordTypeSummary, Rights};
 use erpcraft_ui_model::{
-    Action, Answer, ColumnState, CommandError, Failure, FieldState, Notice, NoticeLevel, Request,
-    Route, RowState, SectionState, Shell, Snapshot, TableState,
+    Action, Answer, ColumnState, Command, CommandError, Failure, FieldState, Notice, NoticeLevel,
+    Request, Route, RowState, SectionState, Shell, Snapshot, TableState,
 };
 use serde_json::{Value, json};
 
@@ -50,16 +50,52 @@ fn sign_in_is_enabled_only_when_all_three_fields_are_filled() {
 }
 
 #[test]
-fn a_sign_in_field_takes_text_only() {
-    let mut shell = Shell::new();
-    assert_eq!(set(&mut shell, "tenant", json!(7)), Err(CommandError::WrongType("tenant".into())));
-    assert_eq!(set(&mut shell, "role", json!("x")), Err(CommandError::NoSuchField("role".into())));
+fn a_sign_in_field_keeps_what_was_sent_and_says_what_is_wrong_with_it() {
+    let mut shell = filled_sign_in();
+    assert_eq!(set(&mut shell, "tenant", json!(7)), Ok(vec![]));
     let too_long = "x".repeat(129);
+    assert_eq!(set(&mut shell, "password", json!(too_long)), Ok(vec![]));
+    let tenant = FieldState {
+        value: json!(7),
+        required: true,
+        error: Some("Enter text.".to_owned()),
+        ..field("tenant", "Tenant", data(140))
+    };
+    let password = FieldState {
+        required: true,
+        secret: true,
+        error: Some("Enter at most 128 characters.".to_owned()),
+        ..field("password", "Password", data(128))
+    };
+    let fields = &shell.snapshot().sections[0].fields;
+    assert_eq!((&fields[0], &fields[2]), (&tenant, &password));
+    assert_eq!(enabled(&shell, Action::SignIn), Some(false));
+    assert_eq!(invoke(&mut shell, Action::SignIn), Err(CommandError::NotAvailable(Action::SignIn)));
+    set(&mut shell, "tenant", json!("acme")).unwrap();
+    set(&mut shell, "password", json!("hunter2-hunter2")).unwrap();
+    assert_eq!(enabled(&shell, Action::SignIn), Some(true));
+}
+
+#[test]
+fn a_sign_in_field_refuses_an_unknown_name_and_a_value_over_the_cap() {
+    let mut shell = Shell::new();
+    assert_eq!(set(&mut shell, "role", json!("x")), Err(CommandError::NoSuchField("role".into())));
+    let huge = "x".repeat(65_537);
     assert_eq!(
-        set(&mut shell, "password", json!(too_long)),
-        Err(CommandError::WrongType("password".into()))
+        set(&mut shell, "password", json!(huge)),
+        Err(CommandError::TooLarge("password".into()))
     );
     assert_eq!(shell.snapshot(), Shell::new().snapshot());
+}
+
+#[test]
+fn a_commands_debug_output_never_holds_a_fields_value() {
+    let set_password = Command::SetField { name: "password".to_owned(), value: json!("hunter2") };
+    assert_eq!(format!("{set_password:?}"), r#"SetField { name: "password", .. }"#);
+    let invoke = Command::Invoke { action: Action::SignIn };
+    assert_eq!(format!("{invoke:?}"), "Invoke { action: SignIn }");
+    let open = Command::OpenRow { key: "ACME".to_owned() };
+    assert_eq!(format!("{open:?}"), r#"OpenRow { key: "ACME" }"#);
 }
 
 #[test]

@@ -94,9 +94,14 @@ impl Screen {
         }
     }
 
-    pub(super) fn set_field(&mut self, name: &str, value: Value) -> Result<(), CommandError> {
+    /// Keeps a field's value; a form may then ask to read its record again.
+    pub(super) fn set_field(
+        &mut self,
+        name: &str,
+        value: Value,
+    ) -> Result<Option<Ask>, CommandError> {
         match self {
-            Self::SignIn(screen) => screen.set_field(name, value),
+            Self::SignIn(screen) => screen.set_field(name, value).map(|()| None),
             Self::Form(screen) => screen.set_field(name, value),
             Self::Home(_) | Self::List(_) => Err(CommandError::NoSuchField(name.to_owned())),
         }

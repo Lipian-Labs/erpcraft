@@ -335,3 +335,16 @@ pub fn field_of(shell: &Shell, name: &str) -> FieldState {
 pub fn enabled(shell: &Shell, action: Action) -> Option<bool> {
     shell.snapshot().actions.into_iter().find(|state| state.action == action).map(|s| s.enabled)
 }
+
+/// At Tenant Settings' form, loaded with `default_language` `en` (requests 3 and 4).
+pub fn at_settings_form() -> Shell {
+    let mut shell = at_home(all_rights());
+    let describe = Request::Describe { record_type: "tenant_settings".to_owned() };
+    assert_eq!(open(&mut shell, "tenant_settings").unwrap(), vec![effect(3, describe)]);
+    let described = Answer::Described(Box::new(settings_description()));
+    let read = Request::ReadSingle { path: "tenant-settings".to_owned() };
+    assert_eq!(answer(&mut shell, 3, described), vec![effect(4, read)]);
+    let record = Answer::Record(body(json!({"default_language": "en"})));
+    assert_eq!(answer(&mut shell, 4, record), vec![]);
+    shell
+}

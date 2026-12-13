@@ -2,7 +2,8 @@
 //! The shell: the application's state and the three ways in and out of it. The open screen
 //! does the work of its own commands and answers (`shell/`); the shell numbers the requests,
 //! keeps the history Back follows, and does what every screen shares: Back, Sign out, a session
-//! that ended, and changes announced by the feed.
+//! that ended, changes announced by the feed, and writes whose form was left before they were
+//! answered.
 
 mod form;
 mod form_layout;
@@ -15,7 +16,11 @@ mod status;
 mod text;
 mod value_check;
 
-use crate::{Action, Command, CommandError, Effect, Event, Failure, Request, RequestId, Snapshot};
+use std::collections::VecDeque;
+
+use crate::{
+    Action, Answer, Command, CommandError, Effect, Event, Failure, Request, RequestId, Snapshot,
+};
 
 use offer::usable_while_busy;
 use screen::{Arrival, Change, Next, Screen};
@@ -34,7 +39,23 @@ pub struct Shell {
     screen: Screen,
     /// The screens Back returns to, the latest last: at most the home screen and a list.
     history: Vec<Screen>,
+    /// Saves and deletes still out when their form was left, oldest first: their answers are
+    /// dropped, but one that may have changed a record makes that record type's lists stale.
+    abandoned: VecDeque<AbandonedWrite>,
 }
+
+/// A save or delete whose form was left before its answer came.
+#[derive(Debug)]
+struct AbandonedWrite {
+    /// The request.
+    id: RequestId,
+    /// The record type it writes.
+    record_type: String,
+}
+
+/// The most abandoned writes remembered; past it the oldest is forgotten (its answer then
+/// leaves the lists as they are). A runner answers every request, so this is rarely reached.
+const MAX_ABANDONED_WRITES: usize = 16;
 
 impl Shell {
     /// A shell at the sign-in form, signed out.
@@ -44,6 +65,7 @@ impl Shell {
             last_request: 0,
             screen: Screen::SignIn(SignInScreen::default()),
             history: Vec::new(),
+            abandoned: VecDeque::new(),
         }
     }
 
@@ -62,8 +84,8 @@ impl Shell {
         match command {
             Command::SetField { name, value } => {
                 self.refuse_if_busy()?;
-                self.screen.set_field(&name, value)?;
-                Ok(Vec::new())
+                let ask = self.screen.set_field(&name, value)?;
+                Ok(self.ask(ask))
             }
             Command::Invoke { action } => self.invoke(action),
             Command::OpenRow { key } => {
@@ -81,12 +103,13 @@ impl Shell {
         match event {
             Event::Answered { id, outcome } => {
                 let Some(purpose) = self.screen.status_mut().take_answer(id) else {
-                    return Vec::new();
+                    return self.late_answer(id, &outcome);
                 };
                 let on_sign_in = matches!(self.screen, Screen::SignIn(_));
                 if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
                     self.screen = Screen::SignIn(SignInScreen::with_error(text::SESSION_ENDED));
                     self.history.clear();
+                    self.abandoned.clear();
                     return Vec::new();
                 }
                 let next = self.screen.answer(purpose, outcome);
@@ -99,6 +122,28 @@ impl Shell {
                 self.follow(next)
             }
         }
+    }
+
+    /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
+    /// delete that went through or may have (the server could not be reached, so whether it
+    /// was applied is unknown). Then every list of its record type is stale, and the open one
+    /// loads its first page again. A late read changes nothing.
+    fn late_answer(&mut self, id: RequestId, outcome: &Result<Answer, Failure>) -> Vec<Effect> {
+        let Some(position) = self.abandoned.iter().position(|write| write.id == id) else {
+            return Vec::new();
+        };
+        let Some(write) = self.abandoned.remove(position) else { return Vec::new() };
+        if !matches!(outcome, Ok(_) | Err(Failure::Unreachable)) {
+            return Vec::new();
+        }
+        self.mark_lists_behind(&write.record_type);
+        let Screen::List(list) = &mut self.screen else { return Vec::new() };
+        if list.record_type() != write.record_type {
+            return Vec::new();
+        }
+        list.mark_stale();
+        let ask = list.refresh_if_stale();
+        self.ask(ask)
     }
 
     /// Refuses a command while a request is out.
@@ -153,6 +198,15 @@ impl Shell {
             return Vec::new();
         };
         let touched = matches!(&self.screen, Screen::Form(form) if form.touched());
+        if let Screen::Form(form) = &self.screen
+            && let Some(id) = form.pending_write()
+        {
+            let record_type = form.record_type().to_owned();
+            if self.abandoned.len() >= MAX_ABANDONED_WRITES {
+                self.abandoned.pop_front();
+            }
+            self.abandoned.push_back(AbandonedWrite { id, record_type });
+        }
         self.screen = previous;
         if touched && let Screen::List(list) = &mut self.screen {
             list.mark_stale();
@@ -166,6 +220,7 @@ impl Shell {
     fn sign_out(&mut self) -> Vec<Effect> {
         self.screen = Screen::SignIn(SignInScreen::default());
         self.history.clear();
+        self.abandoned.clear();
         self.ask(Some(Ask::new(Purpose::SignOut, Request::SignOut)))
     }
 

@@ -101,11 +101,15 @@ impl ListScreen {
         actions
     }
 
-    /// Reload, Load more, New.
+    /// Reload, Load more, New. Load more on rows known to be out of date loads the first page
+    /// instead, so a page is never added to rows that are not current.
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
         let next = match (action, self.description.clone()) {
             (Action::Reload, None) => Next::Stay(Some(self.describe())),
             (Action::Reload, Some(_)) => Next::Stay(self.first_page()),
+            (Action::LoadMore, Some(_)) if self.stale && self.cursor.is_some() => {
+                Next::Stay(self.first_page())
+            }
             (Action::LoadMore, Some(description)) => {
                 let cursor = self.cursor.clone().ok_or(CommandError::NotAvailable(action))?;
                 let request =
@@ -149,7 +153,11 @@ impl ListScreen {
                 self.rows.extend(rows(self.description.as_deref(), &records));
                 self.cursor = cursor;
             }
-            (_, outcome) => {
+            (purpose, outcome) => {
+                // A first page that did not come leaves the rows as out of date as before.
+                if purpose == Purpose::FirstPage {
+                    self.stale = true;
+                }
                 self.status.unexpected(&outcome);
                 return Next::Stay(None);
             }
