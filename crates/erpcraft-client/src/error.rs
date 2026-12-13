@@ -2,7 +2,8 @@
 //! [`ClientError`]: why a call failed, kept apart by who failed. The server's answer (an
 //! [`ApiError`] with its HTTP status and request id), an answer that is not the API's envelope,
 //! the transport, and the client's own refusals before anything is sent. A failed write carries
-//! the idempotency key it was sent with, so the same change can be sent again later.
+//! the idempotency key it was sent with, so the same change can be sent again later, and
+//! [`ClientError::outcome_unknown`] says whether it may have been applied.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,7 +50,8 @@ pub enum ClientError {
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
-    /// The request never got an answer: no connection, a timeout, TLS, or a body cut short.
+    /// The request never got an answer: no connection, a timeout, TLS. (A body cut short after
+    /// its status arrived is [`ClientError::BodyUnread`].)
     /// Whether a write was applied is unknown: send it again with the same key.
     #[error("the request could not be sent or its answer not received")]
     Transport {
@@ -59,11 +61,13 @@ pub enum ClientError {
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
-    /// An answer came, with this status, but its body could not be read: it was held unread
-    /// through the wait before a retry, the call's deadline passed during the wait, and by then
-    /// the body was gone (the try's timeout ran out, or the server closed the connection) or did
-    /// not arrive within a few seconds. Whether a write was applied is unknown: send it again
-    /// with the same key.
+    /// An answer came, with this status, but its body could not be read: it was cut short or the
+    /// try's timeout ran out while it was read, or it was held unread through the wait before a
+    /// retry, the call's deadline passed during the wait, and by then the body was gone (the
+    /// try's timeout ran out, or the server closed the connection) or did not arrive within a
+    /// few seconds. The status tells what came of a write: a success status means it was
+    /// applied, a server error leaves it unknown (send it again with the same key), any other
+    /// status means it was refused ([`ClientError::outcome_unknown`]).
     #[error("the server answered {status}, but its body could not be read")]
     BodyUnread {
         /// The HTTP status of the answer.
@@ -125,6 +129,11 @@ pub enum ClientError {
     /// session it refreshed; the pair was dropped and the newer credentials kept.
     #[error("the credentials changed while the session was being refreshed")]
     CredentialsChanged,
+    /// A [`crate::BoundClient`]'s session was replaced by a sign-in, a sign-out or an API key
+    /// since it was bound, so it signs and refreshes nothing more; nothing was sent. Bind again
+    /// ([`crate::Client::bound`]) to work with the credentials the client holds now.
+    #[error("the session this call was bound to has been replaced")]
+    SessionChanged,
     /// Signing out happened locally, but the server did not end the session for certain (the
     /// request was not sent, not answered, or answered with a failure), so the session may still
     /// be live there: pass `revocation` to [`crate::Client::revoke`] to try again.
@@ -180,6 +189,18 @@ pub enum ClientError {
         /// The most subscriptions one feed holds.
         limit: usize,
     },
+    /// The call's last try failed as `last`, which alone would say the write was not applied
+    /// (no connection, or any refusal: a status alone does not prove the server looked the key
+    /// up), but an earlier try of the same call may have applied it (a server error, or no
+    /// answer after sending). The outcome is unknown: send it again with the key
+    /// ([`ClientError::idempotency_key`], `last`'s). The status, code, request id and key are
+    /// `last`'s.
+    #[error("an earlier try may have been applied; the last one failed")]
+    EarlierTryMayHaveApplied {
+        /// How the last try failed.
+        #[source]
+        last: Box<ClientError>,
+    },
     /// The change feed's WebSocket failed: no connection, TLS, the upgrade refused, or a frame
     /// that is binary, over the size limit or not a message of the feed. The feed reconnects by
     /// itself; this reaches a subscription only inside [`ClientError::FeedClosed`].
@@ -207,6 +228,7 @@ impl ClientError {
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
             Self::Api { error, .. } | Self::FeedRefused { error, .. } => Some(error.code),
+            Self::EarlierTryMayHaveApplied { last } => last.code(),
             _ => None,
         }
     }
@@ -228,6 +250,7 @@ impl ClientError {
             | Self::Decode { status, .. }
             | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => Some(*status),
+            Self::EarlierTryMayHaveApplied { last } => last.status(),
             _ => None,
         }
     }
@@ -238,6 +261,7 @@ impl ClientError {
             Self::Api { request_id, .. }
             | Self::Http { request_id, .. }
             | Self::BodyUnread { request_id, .. } => request_id.as_deref(),
+            Self::EarlierTryMayHaveApplied { last } => last.request_id(),
             _ => None,
         }
     }
@@ -247,7 +271,8 @@ impl ClientError {
     /// applies at most once while it keeps the key: the server's key lifetime, 24 hours by
     /// default and between one hour and seven days. After that the same key runs the change
     /// again, so the caller checks what the server holds before a retry later than the server's
-    /// lifetime (later than an hour, when the lifetime is not known).
+    /// lifetime (later than an hour, when the lifetime is not known). The server keeps keys per
+    /// tenant and user: send it again only signed in as the same user of the same tenant.
     pub fn idempotency_key(&self) -> Option<&IdempotencyKey> {
         match self {
             Self::Api { idempotency_key, .. }
@@ -257,7 +282,59 @@ impl ClientError {
             | Self::BodyTooLarge { idempotency_key, .. }
             | Self::Decode { idempotency_key, .. }
             | Self::Convert { idempotency_key, .. } => idempotency_key.as_ref(),
+            Self::EarlierTryMayHaveApplied { last } => last.idempotency_key(),
             _ => None,
+        }
+    }
+
+    /// Whether the call may or may not have taken effect: true exactly when nothing tells
+    /// either way, over all its tries (the transport's own retries included). That is when no
+    /// answer came for a try that may have been sent ([`ClientError::Transport`] but for a
+    /// failure before sending), when the only answer is a server error status (`5xx`, with or
+    /// without the API's envelope, its body read or not), and when the last try alone would say
+    /// "not applied" but an earlier try of a keyed write may have applied it
+    /// ([`ClientError::EarlierTryMayHaveApplied`]). An answer with a success status means it was
+    /// applied (a body that could not be read or converted then does not change that); a
+    /// refusal with any other status (`4xx`, `412` included) means it was not, unless an
+    /// earlier try leaves it open as above; and an error before anything was sent, or of the
+    /// change feed, means nothing was done.
+    ///
+    /// When it is true for a write, send it again with its key ([`ClientError::idempotency_key`],
+    /// which every such error of a record write carries): the server applies it at most once
+    /// and gives back its answer. That holds only for the same tenant and user: the server
+    /// keeps keys per tenant and user, so a key is not portable to another principal, and a
+    /// caller that has since signed in as someone else must not send it again (it would be a
+    /// new write there).
+    ///
+    /// It speaks for one call only. A caller that sends the write again in a new call (with
+    /// [`Client::with_idempotency_key`](crate::Client::with_idempotency_key)) must itself keep
+    /// that the first call's outcome is unknown: the new call starts with no memory of it, so
+    /// a refusal of the new call (`false` here) says only that this call applied nothing, not
+    /// that the first one did not. Only a success of a call under the same key resolves it.
+    ///
+    /// Sign-in, refresh and sign-out carry no key; for a refresh see
+    /// [`ClientError::refresh_token_spent`].
+    pub fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Api { status, .. }
+            | Self::Http { status, .. }
+            | Self::BodyUnread { status, .. }
+            | Self::BodyTooLarge { status, .. } => is_server_error(*status),
+            Self::Transport { source, .. } => !crate::transport::certainly_unsent(source),
+            Self::SignOutIncomplete { source, .. } => source.outcome_unknown(),
+            Self::EarlierTryMayHaveApplied { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// This error, the last try's, wrapped in [`ClientError::EarlierTryMayHaveApplied`] when a
+    /// try of the call may have applied the write (`uncertain`) and this error alone would not
+    /// say so.
+    pub(crate) fn after_uncertain_try(self, uncertain: bool) -> Self {
+        if uncertain && !self.outcome_unknown() {
+            Self::EarlierTryMayHaveApplied { last: Box::new(self) }
+        } else {
+            self
         }
     }
 
@@ -274,6 +351,17 @@ impl ClientError {
         }
     }
 }
+
+/// Whether `status` is a server error (`5xx`), after which a request may or may not have
+/// taken effect.
+fn is_server_error(status: u16) -> bool {
+    const SERVER_ERRORS: std::ops::Range<u16> = 500..600;
+    SERVER_ERRORS.contains(&status)
+}
+
+#[cfg(test)]
+#[path = "outcome_tests.rs"]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {

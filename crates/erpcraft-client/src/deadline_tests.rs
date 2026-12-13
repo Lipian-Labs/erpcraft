@@ -152,6 +152,7 @@ fn read_companies(base: &str, key: Option<IdempotencyKey>) -> Prepared {
         url: format!("{base}/api/v1/companies"),
         signature: crate::wire::Signature::Anonymous,
         body: None,
+        precondition: None,
     };
     crate::wire::prepare(call, key)
 }
