@@ -18,8 +18,11 @@
 //! own task. So [`Backend::run`] also counts the sign-ins and sign-outs submitted to it (the
 //! session count, moved on synchronously when one is submitted) and gives each request the
 //! count at its submission: before each send the backend makes, a request whose count has
-//! moved sends nothing and ends in [`Failure::SignedOut`]. A write queued before a sign-out
-//! never goes out after it, whichever task runs first.
+//! moved sends nothing and ends in [`Failure::SignedOut`]. So a write still waiting when a
+//! sign-out is submitted is not sent, whichever task runs first. The check is made when a send
+//! is about to start, not held through it: a send that has passed the check when the sign-out
+//! is submitted (from another thread, in that moment) goes out under the session it was asked
+//! for under, like one already on the wire, which nothing can recall.
 //!
 //! A request refused because the access token expired is tried once more after a refresh of
 //! its bound session; the server checks the token before anything else, so the refused try did
