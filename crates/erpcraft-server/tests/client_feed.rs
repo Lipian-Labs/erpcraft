@@ -157,3 +157,46 @@ async fn a_client_that_may_not_read_is_refused_when_it_subscribes() {
     stopped.expect("the driver did not panic").expect("a dropped feed is not an error");
     fixture.finish().await;
 }
+
+/// A write that names the version it read is made once; the same version again is refused and
+/// changes nothing, by id and by name, until the record is read again.
+#[tokio::test]
+async fn a_client_writing_on_an_old_version_is_refused_and_can_read_again() {
+    let fixture = Fixture::new().await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let client = client_of(&fixture).await.with_api_key(TENANT_NAME, &manager.api_key);
+
+    let created = client.create(COMPANIES, &company("Acme Ltd", "AL")).await.expect("create");
+    let acme = fixture.company_id("Acme Ltd").await.expect("the company was made");
+    let first = client.read_versioned(COMPANIES, RecordRef::Id(acme)).await.expect("read");
+    assert!(first.version.is_some());
+    assert_eq!(first.version, created.version);
+
+    let target = RecordRef::Id(acme).expecting(first.version.as_ref());
+    let other = client.update(COMPANIES, target, &abbr("ACME")).await.expect("the first write");
+    assert_ne!(other.version, first.version);
+
+    let late = client.update(COMPANIES, target, &abbr("LATE")).await.expect_err("a stale write");
+    assert!(
+        matches!(&late, ClientError::Api { error, .. } if error.code == ErrorCode::PreconditionFailed)
+    );
+    assert!(!late.outcome_unknown());
+    let gone = client.delete(COMPANIES, target).await.expect_err("a stale delete");
+    assert!(
+        matches!(&gone, ClientError::Api { error, .. } if error.code == ErrorCode::PreconditionFailed)
+    );
+
+    let fresh = client.read_versioned(COMPANIES, RecordRef::Id(acme)).await.expect("read again");
+    assert_eq!(fresh.data.get("abbr"), Some(&json!("ACME")));
+    assert_eq!(fresh.version, other.version);
+    let target = RecordRef::Id(acme).expecting(fresh.version.as_ref());
+    client.update(COMPANIES, target, &abbr("LATE")).await.expect("a write on the fresh version");
+    let target = RecordRef::Name("Acme Ltd").expecting(fresh.version.as_ref());
+    let stale = client.delete(COMPANIES, target).await.expect_err("the version moved on");
+    assert!(
+        matches!(&stale, ClientError::Api { error, .. } if error.code == ErrorCode::PreconditionFailed)
+    );
+    client.delete(COMPANIES, RecordRef::Id(acme)).await.expect("a delete that expects nothing");
+    assert_eq!(fixture.company_id("Acme Ltd").await, None);
+    fixture.finish().await;
+}
