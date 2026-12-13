@@ -6,7 +6,7 @@ members = ["crates/*", "xtask"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 authors = ["The ERPCraft contributors"]
 repository = "https://github.com/lipian-labs/erpcraft"
