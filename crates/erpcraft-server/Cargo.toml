@@ -142,5 +142,9 @@ required-features = ["postgres-tests"]
 name = "attachments_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "meta_api"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

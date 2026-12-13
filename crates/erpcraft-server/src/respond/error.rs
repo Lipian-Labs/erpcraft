@@ -7,6 +7,8 @@ use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_auth::clock::Timestamp;
 use erpcraft_files::FileError;
+use erpcraft_meta::MetaError;
+use erpcraft_permissions::PermissionError;
 use erpcraft_records::RecordError;
 use thiserror::Error;
 
@@ -105,6 +107,18 @@ pub(crate) enum ServerError {
     /// missing records reach the client as the record routes' (`crate::attachments`).
     #[error("the attachment service failed")]
     Files(#[source] FileError),
+    /// The rights of the caller could not be read: a database failure (a refusal is never one
+    /// here: the meta routes read rights, they ask for none).
+    #[error("the caller's rights could not be read")]
+    Permissions(#[source] PermissionError),
+    /// A description of the schema (its routes or views) could not be made; never for the
+    /// schema the server started with.
+    #[error("the schema could not be described")]
+    Meta(#[source] MetaError),
+    /// No record type the caller has any right on has this name: unknown, a child record type,
+    /// or one the caller may not use, all answered alike.
+    #[error("no such record type for this user")]
+    NoSuchRecordType,
     /// No content store is configured, so attachments are off.
     #[error("no content store is configured")]
     AttachmentsNotConfigured,
