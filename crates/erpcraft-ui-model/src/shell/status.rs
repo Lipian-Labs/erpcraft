@@ -35,12 +35,19 @@ pub(super) struct Ask {
     pub(super) purpose: Purpose,
     /// What.
     pub(super) request: Request,
+    /// The first attempt this repeats, for a retry of a write whose outcome is not known.
+    pub(super) retry_of: Option<RequestId>,
 }
 
 impl Ask {
     /// A request made for `purpose`.
     pub(super) fn new(purpose: Purpose, request: Request) -> Self {
-        Self { purpose, request }
+        Self { purpose, request, retry_of: None }
+    }
+
+    /// `request` sent again as a repeat of attempt `first`.
+    pub(super) fn retry(purpose: Purpose, request: Request, first: RequestId) -> Self {
+        Self { purpose, request, retry_of: Some(first) }
     }
 }
 
@@ -60,6 +67,9 @@ pub(super) struct Status {
     pub(super) waiting: Option<Waiting>,
     /// The message shown.
     pub(super) notice: Option<Notice>,
+    /// The request last answered: a write whose outcome is not known is retried as a repeat of
+    /// it.
+    pub(super) last_answered: Option<RequestId>,
 }
 
 impl Status {
@@ -73,6 +83,7 @@ impl Status {
     pub(super) fn take_answer(&mut self, id: RequestId) -> Option<Purpose> {
         let waiting = self.waiting.filter(|waiting| waiting.id == id)?;
         self.waiting = None;
+        self.last_answered = Some(id);
         Some(waiting.purpose)
     }
 
@@ -92,6 +103,7 @@ impl Status {
             Failure::Refused(error) => self.error(error.message.clone()),
             Failure::SignedOut => self.error(text::SESSION_ENDED),
             Failure::Unreachable => self.error(text::UNREACHABLE),
+            Failure::OutcomeUnknown => self.error(text::OUTCOME_UNKNOWN),
         }
     }
 

@@ -13,17 +13,19 @@ use erpcraft_ui_model::{
 use serde_json::json;
 
 use crate::support::{
-    acme, all_rights, answer, at_acme_form, at_company_list, at_settings_form, body, effect,
-    enabled, fail, globex, invoke, open, set, value_of,
+    acme, all_rights, answer, at_acme_form, at_acme_form_at, at_company_list, at_settings_form,
+    body, effect, enabled, fail, globex, invoke, open, read_acme, record, set, value_of,
 };
 
 fn change(shell: &mut Shell, record_type: &str, name: &str) -> Vec<Effect> {
     changed(shell, (record_type, name), ChangeKind::Updated)
 }
 
+/// A change the feed announces by name only, with no id.
 fn changed(shell: &mut Shell, (record_type, name): (&str, &str), kind: ChangeKind) -> Vec<Effect> {
     shell.handle(Event::Changed {
         record_type: record_type.to_owned(),
+        id: None,
         name: name.to_owned(),
         change: kind,
     })
@@ -31,10 +33,6 @@ fn changed(shell: &mut Shell, (record_type, name): (&str, &str), kind: ChangeKin
 
 fn first_page() -> Request {
     Request::List { path: "companies".to_owned(), cursor: None }
-}
-
-fn read_acme() -> Request {
-    Request::Read { path: "companies".to_owned(), name: "ACME".to_owned() }
 }
 
 fn keys(shell: &Shell) -> Vec<String> {
@@ -72,14 +70,14 @@ fn an_unedited_form_reads_its_record_again() {
     assert_eq!(change(&mut shell, "company", "ACME"), vec![effect(6, read_acme())]);
     let mut newer = acme();
     newer.insert("employees".to_owned(), json!(13));
-    assert_eq!(answer(&mut shell, 6, Answer::Record(newer)), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(newer)), vec![]);
     assert_eq!(value_of(&shell, "employees"), json!(13));
     assert_eq!(shell.snapshot().notice, None);
 }
 
 #[test]
-fn an_edited_form_keeps_its_edits_and_says_the_record_changed() {
-    let mut shell = at_acme_form(all_rights());
+fn an_edited_form_with_no_version_keeps_its_edits_and_says_saving_writes_over_the_change() {
+    let mut shell = at_acme_form_at(all_rights(), None);
     set(&mut shell, "employees", json!(40)).unwrap();
     assert_eq!(change(&mut shell, "company", "ACME"), vec![]);
     let text = "This record was changed on the server. Save to write your changes over it, or Discard to load the new version.";
@@ -92,7 +90,7 @@ fn an_edited_form_keeps_its_edits_and_says_the_record_changed() {
     assert_eq!(invoke(&mut shell, Action::Discard).unwrap(), vec![effect(6, read_acme())]);
     let mut newer = acme();
     newer.insert("employees".to_owned(), json!(13));
-    assert_eq!(answer(&mut shell, 6, Answer::Record(newer)), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(newer)), vec![]);
     assert_eq!(value_of(&shell, "employees"), json!(13));
 }
 
@@ -131,7 +129,7 @@ fn a_change_announced_during_a_save_reads_the_record_again_after_it() {
     assert_eq!(change(&mut shell, "company", "ACME"), vec![]);
     let mut stored = acme();
     stored.insert("employees".to_owned(), json!(40));
-    assert_eq!(answer(&mut shell, 6, Answer::Record(stored)), vec![effect(7, read_acme())]);
+    assert_eq!(answer(&mut shell, 6, record(stored)), vec![effect(7, read_acme())]);
     let notice = Notice { level: NoticeLevel::Info, text: "Saved.".to_owned() };
     assert_eq!(shell.snapshot().notice, Some(notice));
 }
@@ -176,11 +174,15 @@ fn a_write_whose_form_was_left_makes_the_list_load_again_when_it_may_have_landed
     let mut saved = left_during_a_save();
     let mut stored = acme();
     stored.insert("employees".to_owned(), json!(40));
-    assert_eq!(answer(&mut saved, 6, Answer::Record(stored)), vec![effect(7, first_page())]);
+    assert_eq!(answer(&mut saved, 6, record(stored)), vec![effect(7, first_page())]);
     assert_eq!(saved.snapshot().route, Route::List { record_type: "company".to_owned() });
 
     let mut unknown = left_during_a_save();
-    assert_eq!(fail(&mut unknown, 6, Failure::Unreachable), vec![effect(7, first_page())]);
+    assert_eq!(fail(&mut unknown, 6, Failure::OutcomeUnknown), vec![effect(7, first_page())]);
+
+    // Certainly not sent: nothing changed on the server.
+    let mut unsent = left_during_a_save();
+    assert_eq!(fail(&mut unsent, 6, Failure::Unreachable), vec![]);
 
     let mut refused = left_during_a_save();
     let refusal = ApiError::new(ErrorCode::Forbidden, "You may not change this record.");
@@ -194,7 +196,7 @@ fn a_read_whose_form_was_left_is_still_ignored() {
     invoke(&mut shell, Action::Reload).unwrap();
     assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![]);
     let before = shell.snapshot();
-    assert_eq!(answer(&mut shell, 6, Answer::Record(acme())), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(acme())), vec![]);
     assert_eq!(shell.snapshot(), before);
 }
 
@@ -211,7 +213,7 @@ fn an_out_of_date_single_record_is_not_saved_over_the_other_change() {
     assert_eq!(invoke(&mut shell, Action::Save), Err(CommandError::NotAvailable(Action::Save)));
     let read = Request::ReadSingle { path: "tenant-settings".to_owned() };
     assert_eq!(invoke(&mut shell, Action::Discard).unwrap(), vec![effect(5, read)]);
-    let newer = Answer::Record(body(json!({"default_language": "fr"})));
+    let newer = record(body(json!({"default_language": "fr"})));
     assert_eq!(answer(&mut shell, 5, newer), vec![]);
     set(&mut shell, "default_language", json!("es")).unwrap();
     assert_eq!(enabled(&shell, Action::Save), Some(true));
@@ -226,11 +228,11 @@ fn single_changed_notice() -> Option<Notice> {
 fn a_left_write_that_lands_makes_the_same_record_open_again_stale() {
     let mut shell = left_during_a_save();
     open(&mut shell, "ACME").unwrap();
-    assert_eq!(answer(&mut shell, 7, Answer::Record(acme())), vec![]);
+    assert_eq!(answer(&mut shell, 7, record(acme())), vec![]);
     let mut stored = acme();
     stored.insert("employees".to_owned(), json!(40));
     // No drafts: the form reads its record again.
-    assert_eq!(answer(&mut shell, 6, Answer::Record(stored)), vec![effect(8, read_acme())]);
+    assert_eq!(answer(&mut shell, 6, record(stored)), vec![effect(8, read_acme())]);
 }
 
 #[test]
@@ -243,11 +245,11 @@ fn a_left_write_of_a_single_record_holds_back_the_save_of_the_one_reopened() {
     let described = Answer::Described(Box::new(crate::support::settings_description()));
     let read = Request::ReadSingle { path: "tenant-settings".to_owned() };
     assert_eq!(answer(&mut shell, 6, described), vec![effect(7, read)]);
-    let record = Answer::Record(body(json!({"default_language": "en"})));
-    assert_eq!(answer(&mut shell, 7, record), vec![]);
+    let loaded = record(body(json!({"default_language": "en"})));
+    assert_eq!(answer(&mut shell, 7, loaded), vec![]);
     set(&mut shell, "default_language", json!("de")).unwrap();
     assert_eq!(enabled(&shell, Action::Save), Some(true));
-    assert_eq!(fail(&mut shell, 5, Failure::Unreachable), vec![]);
+    assert_eq!(fail(&mut shell, 5, Failure::OutcomeUnknown), vec![]);
     assert_eq!(shell.snapshot().notice, single_changed_notice());
     assert_eq!(enabled(&shell, Action::Save), Some(false));
 }
@@ -282,7 +284,7 @@ fn a_change_announced_while_a_read_is_out_reads_again_after_it() {
     let mut shell = at_acme_form(all_rights());
     assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(6, read_acme())]);
     assert_eq!(change(&mut shell, "company", "ACME"), vec![]);
-    assert_eq!(answer(&mut shell, 6, Answer::Record(acme())), vec![effect(7, read_acme())]);
-    assert_eq!(answer(&mut shell, 7, Answer::Record(acme())), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(acme())), vec![effect(7, read_acme())]);
+    assert_eq!(answer(&mut shell, 7, record(acme())), vec![]);
     assert!(!shell.snapshot().busy);
 }

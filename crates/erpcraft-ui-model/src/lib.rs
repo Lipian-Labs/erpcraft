@@ -25,6 +25,9 @@ use serde_json::{Map, Value};
 
 mod shell;
 
+/// A stored record's version, as the server sends it (`ETag`) and a write states it
+/// (`If-Match`). Re-exported from `erpcraft-api`.
+pub use erpcraft_api::RecordVersion;
 pub use shell::Shell;
 
 /// A record's body: a JSON object, its fields as its record type defines them.
@@ -189,6 +192,9 @@ pub enum Action {
     Discard,
     /// Delete the form's record.
     Delete,
+    /// Send again a save or delete whose outcome is not known ([`Failure::OutcomeUnknown`]):
+    /// the same request, marked as a repeat of the first attempt ([`Effect::retry_of`]).
+    Retry,
 }
 
 /// What a user, or anything standing in for one, can do.
@@ -264,10 +270,15 @@ pub enum CommandError {
 /// answer that comes after the user moved on is told apart and dropped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
-    /// The request's number.
+    /// The request's number: its answer comes back under it, a retry's too.
     pub id: RequestId,
     /// What to do.
     pub request: Request,
+    /// For [`Action::Retry`]: the number of the first attempt of this same write, whose outcome
+    /// was not known. The request is exactly that attempt's; whoever runs the shell sends it
+    /// with the first attempt's idempotency key, so a server that applied it answers with the
+    /// stored result instead of applying it twice. `None` for every other request.
+    pub retry_of: Option<RequestId>,
 }
 
 /// The number of a request, unique within one [`Shell`].
@@ -296,6 +307,16 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// How a request names a stored record: by its numeric id once the form has read it (a name can
+/// be reused or changed, an id cannot), by name before that.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RecordTarget {
+    /// `/api/v1/<path>/by-id/<id>`: the body's `"id"`.
+    Id(i64),
+    /// `/api/v1/<path>/<name>`.
+    Name(String),
+}
+
 /// What an [`Effect`] asks for. Every one maps to one call of `erpcraft-client`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -317,12 +338,12 @@ pub enum Request {
         /// Where the page starts: the cursor of the page before, or `None` for the first.
         cursor: Option<String>,
     },
-    /// One record, by name.
+    /// One record. Answered with [`Answer::Record`] and the record's version.
     Read {
         /// The record type's API path segment.
         path: String,
-        /// The record's name.
-        name: String,
+        /// The record: by name when a list row is first opened, by id after.
+        record: RecordTarget,
     },
     /// A single record type's one record (it has no name).
     ReadSingle {
@@ -336,6 +357,9 @@ pub enum Request {
         path: String,
         /// The whole record: the one loaded, with the user's changes.
         body: RecordBody,
+        /// The version the record must still have (`If-Match`), or `None` to write unchecked
+        /// (the server sent none).
+        expect: Option<RecordVersion>,
     },
     /// Create a record.
     Create {
@@ -344,21 +368,25 @@ pub enum Request {
         /// The new record's body.
         body: RecordBody,
     },
-    /// Change a record: only the fields in `changes`.
+    /// Change a record: only the fields in `changes` (`PATCH`).
     Update {
         /// The record type's API path segment.
         path: String,
-        /// The record's name.
-        name: String,
+        /// The record, by id when the form knows it.
+        record: RecordTarget,
         /// The changed fields and their new values.
         changes: RecordBody,
+        /// The version the record must still have (`If-Match`), or `None` to write unchecked.
+        expect: Option<RecordVersion>,
     },
     /// Delete a record.
     Delete {
         /// The record type's API path segment.
         path: String,
-        /// The record's name.
-        name: String,
+        /// The record, by id when the form knows it.
+        record: RecordTarget,
+        /// The version the record must still have (`If-Match`), or `None` to delete unchecked.
+        expect: Option<RecordVersion>,
     },
 }
 
@@ -376,11 +404,17 @@ pub enum Event {
     Changed {
         /// The record type's name.
         record_type: String,
+        /// The record's numeric id, when the feed gives it (a single record has none). A form
+        /// that knows its record's id matches changes by it, else by name.
+        id: Option<i64>,
         /// The record's name.
         name: String,
         /// What happened to it.
         change: ChangeKind,
     },
+    /// The change feed lost track (it could not replay what was missed): any record may have
+    /// changed. Every screen, open or in the history, counts itself out of date.
+    Reset,
 }
 
 /// What a successful request gave, one variant per [`Request`] that gives something.
@@ -388,8 +422,15 @@ pub enum Event {
 pub enum Answer {
     /// [`Request::SignIn`] worked. The tokens stay with the client: the shell never sees them.
     SignedIn,
-    /// [`Request::SignOut`], [`Request::Delete`]: done, nothing to show.
+    /// [`Request::Delete`]: done, nothing to show.
     Done,
+    /// [`Request::SignOut`]: the session is forgotten here; `revoked` says whether the server
+    /// confirmed it ended it (`false` when the request was not sent or not answered: the
+    /// session then ends by itself when its tokens expire).
+    SessionEnded {
+        /// The server answered that the session is revoked.
+        revoked: bool,
+    },
     /// [`Request::RecordTypes`].
     RecordTypes(Vec<RecordTypeSummary>),
     /// [`Request::Describe`].
@@ -402,8 +443,13 @@ pub enum Answer {
         cursor: Option<String>,
     },
     /// [`Request::Read`], [`Request::ReadSingle`], [`Request::Create`], [`Request::Update`],
-    /// [`Request::ReplaceSingle`]: the record as it is now.
-    Record(RecordBody),
+    /// [`Request::ReplaceSingle`]: the record as it is now, with its version.
+    Record {
+        /// The record's body (`"id"` and `"name"` included, for a stored record).
+        record: RecordBody,
+        /// Its version, from the answer's `ETag`; `None` when the server sent none.
+        version: Option<RecordVersion>,
+    },
 }
 
 /// A request that did not work.
@@ -413,8 +459,13 @@ pub enum Failure {
     Refused(ApiError),
     /// The session is over (the tokens were refused and could not be refreshed).
     SignedOut,
-    /// The server could not be reached, or its answer could not be read.
+    /// The request was certainly not applied: it could not be sent, or (for a read, a list or
+    /// a description, which change nothing) its answer did not come or could not be read.
     Unreachable,
+    /// A write ([`Request::Create`], [`Request::Update`], [`Request::ReplaceSingle`],
+    /// [`Request::Delete`]) may have been applied: it was sent, but its answer was lost or
+    /// could not be read. The form offers [`Action::Retry`].
+    OutcomeUnknown,
 }
 
 /// What a change-feed event says happened to a record.

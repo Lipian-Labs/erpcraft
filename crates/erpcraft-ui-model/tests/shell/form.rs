@@ -4,15 +4,15 @@
 
 use erpcraft_api::{ApiError, ErrorCode, ErrorDetail, FieldKind, Rights};
 use erpcraft_ui_model::{
-    Action, Answer, CommandError, Failure, FieldState, Notice, NoticeLevel, Request, Route,
-    SectionState,
+    Action, Answer, CommandError, Failure, FieldState, Notice, NoticeLevel, RecordTarget, Request,
+    Route, SectionState,
 };
 use serde_json::{Value, json};
 
 use crate::support::{
     acme, acme_sections, act, addresses_table, all_rights, answer, at_acme_form, at_company_list,
-    body, currency_link, data, effect, enabled, fail, field, field_of, invoke, nested, reader, set,
-    status_select, value_of,
+    body, currency_link, data, effect, enabled, fail, field, field_of, invoke, nested, read_acme,
+    reader, record, set, status_select, update_acme, value_of, version,
 };
 
 fn info(text: &str) -> Option<Notice> {
@@ -30,16 +30,13 @@ fn an_edit_and_a_save_send_only_the_changed_field() {
     assert_eq!(value_of(&shell, "company_name"), json!("Acme Group"));
     assert_eq!(enabled(&shell, Action::Save), Some(true));
     assert_eq!(enabled(&shell, Action::Reload), Some(false));
-    let update = Request::Update {
-        path: "companies".to_owned(),
-        name: "ACME".to_owned(),
-        changes: body(json!({"company_name": "Acme Group"})),
-    };
+    // By id, on the version read.
+    let update = update_acme(json!({"company_name": "Acme Group"}), "v1");
     assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(6, update)]);
     assert!(shell.snapshot().busy);
     let mut stored = acme();
     stored.insert("company_name".to_owned(), json!("Acme Group"));
-    assert_eq!(answer(&mut shell, 6, Answer::Record(stored)), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(stored)), vec![]);
     let saved = shell.snapshot();
     assert_eq!(saved.notice, info("Saved."));
     assert_eq!(value_of(&shell, "company_name"), json!("Acme Group"));
@@ -113,7 +110,7 @@ fn a_new_record_starts_empty_and_is_created_whole_once_its_required_fields_are_f
     };
     assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(5, create)]);
     let stored = body(json!({"id": 3, "name": "INITECH", "company_name": "Initech", "abbr": "IN"}));
-    assert_eq!(answer(&mut shell, 5, Answer::Record(stored)), vec![]);
+    assert_eq!(answer(&mut shell, 5, record(stored)), vec![]);
     let created = shell.snapshot();
     assert_eq!(
         created.route,
@@ -269,11 +266,7 @@ fn a_draft_fixed_lets_the_save_send_its_saved_form() {
     set(&mut shell, "employees", json!(40)).unwrap();
     assert_eq!(field_of(&shell, "employees").error, None);
     set(&mut shell, "default_currency", json!("")).unwrap();
-    let update = Request::Update {
-        path: "companies".to_owned(),
-        name: "ACME".to_owned(),
-        changes: body(json!({"employees": 40, "default_currency": null})),
-    };
+    let update = update_acme(json!({"employees": 40, "default_currency": null}), "v1");
     assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(6, update)]);
 }
 
@@ -302,7 +295,11 @@ fn an_emptied_required_field_holds_the_save_back() {
 #[test]
 fn delete_goes_back_to_the_list_without_the_record() {
     let mut shell = at_acme_form(all_rights());
-    let delete = Request::Delete { path: "companies".to_owned(), name: "ACME".to_owned() };
+    let delete = Request::Delete {
+        path: "companies".to_owned(),
+        record: RecordTarget::Id(1),
+        expect: Some(version("v1")),
+    };
     assert_eq!(invoke(&mut shell, Action::Delete).unwrap(), vec![effect(6, delete)]);
     let first = Request::List { path: "companies".to_owned(), cursor: None };
     assert_eq!(answer(&mut shell, 6, Answer::Done), vec![effect(7, first)]);
@@ -347,13 +344,13 @@ fn a_save_that_renames_the_record_follows_its_new_name() {
     let mut renamed = acme();
     renamed.insert("name".to_owned(), json!("ACME-GROUP"));
     renamed.insert("company_name".to_owned(), json!("Acme Group"));
-    assert_eq!(answer(&mut shell, 6, Answer::Record(renamed)), vec![]);
+    assert_eq!(answer(&mut shell, 6, record(renamed)), vec![]);
     let saved = shell.snapshot();
     let route = Route::Form { record_type: "company".into(), name: Some("ACME-GROUP".into()) };
     assert_eq!((saved.route, saved.title), (route, "Company: ACME-GROUP".to_owned()));
-    let read = Request::Read { path: "companies".to_owned(), name: "ACME-GROUP".to_owned() };
-    assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(7, read)]);
-    assert_eq!(answer(&mut shell, 7, Answer::Record(acme())), vec![]);
+    // Read by its id, which a rename does not change.
+    assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(7, read_acme())]);
+    assert_eq!(answer(&mut shell, 7, record(acme())), vec![]);
     // The list still has the old name: it loads again.
     let first = Request::List { path: "companies".to_owned(), cursor: None };
     assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![effect(8, first)]);

@@ -3,37 +3,64 @@
 //! one), the user's drafts kept apart from the values loaded. A draft is exactly what was last
 //! sent to a field, valid or not; a save sends only the valid drafts that change something, is
 //! held back while any draft fails its field's type, and Discard brings the loaded values back.
+//!
+//! A stored record is addressed by its id once read, and every write states the version it was
+//! read at, so a write made on an old version is refused and the form loads the new one under
+//! the drafts (`write`). The drafts live in `drafts`, changes announced by the feed in `feed`.
+
+mod drafts;
+mod feed;
+mod write;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use erpcraft_api::{ApiError, FormField, RecordTypeDescription, RecordTypeSummary};
+use erpcraft_api::{FormField, RecordTypeDescription, RecordTypeSummary};
 use serde_json::Value;
 
 use crate::{
-    Action, ActionState, Answer, ChangeKind, CommandError, Failure, FieldState, Notice,
-    NoticeLevel, RecordBody, Request, RequestId, Route, SectionState, Snapshot,
+    Action, ActionState, Answer, CommandError, Failure, FieldState, RecordBody, RecordTarget,
+    RecordVersion, Request, RequestId, Route, SectionState, Snapshot,
 };
 
-use super::form_layout::{
-    blank_record, find_field, is_read_only, is_visible, required_filled, visible_fields,
-};
+use super::form_layout::{blank_record, find_field, is_read_only, is_visible};
 use super::list::NAME_KEY;
 use super::offer::{effective, offer};
-use super::screen::{Arrival, Change, Next};
+use super::screen::Next;
 use super::status::{Ask, Purpose, Status};
 use super::text;
-use super::value_check::{Issue, check};
+
+/// The key of a stored record's numeric id in its body.
+const ID_KEY: &str = "id";
 
 /// Which record a form holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
     /// A record not yet created.
     New,
-    /// A stored record, by name.
+    /// A stored record, by name (as shown; requests use the id once known).
     Existing(String),
     /// A single record type's one record, which has no name.
     Single,
+}
+
+/// A save or delete that is out, kept until its answer comes so that one whose outcome is not
+/// known can be sent again exactly.
+#[derive(Debug, Clone)]
+struct SentWrite {
+    purpose: Purpose,
+    request: Request,
+    /// The first attempt, when this one is a retry.
+    first: Option<RequestId>,
+}
+
+/// A save or delete whose answer was lost: it may or may not have been applied.
+#[derive(Debug, Clone)]
+struct UnknownWrite {
+    purpose: Purpose,
+    request: Request,
+    /// The first attempt, which every retry repeats.
+    first: RequestId,
 }
 
 /// A form's state.
@@ -46,6 +73,10 @@ pub(super) struct FormScreen {
     description: Option<Arc<RecordTypeDescription>>,
     /// The record as last loaded or saved (a new record's starting values); `None` until read.
     loaded: Option<RecordBody>,
+    /// The loaded record's numeric id, once known: later requests address it by id.
+    id: Option<i64>,
+    /// The loaded record's version: every write states it.
+    version: Option<RecordVersion>,
     /// What was last sent to each field the user changed, exactly, valid or not; never a value
     /// equal to the loaded one.
     drafts: RecordBody,
@@ -57,7 +88,15 @@ pub(super) struct FormScreen {
     /// A change was announced while a read was out: that read's answer may be older than the
     /// change, so the form stays stale after it.
     changed_while_reading: bool,
-    /// A save or delete went through: the list behind must load again.
+    /// The save or delete out, if one is.
+    sent: Option<SentWrite>,
+    /// The save or delete whose outcome is not known, if any: the fields are read-only and
+    /// Retry sends it again.
+    unknown: Option<UnknownWrite>,
+    /// Changes to other records of this type seen while a save was out: one of them may be
+    /// about the record the save names (a new record's, a renamed one's).
+    seen: feed::SeenChanges,
+    /// A save or delete went through, or may have: the list behind must load again.
     touched: bool,
     pub(super) status: Status,
 }
@@ -70,10 +109,15 @@ impl FormScreen {
             target,
             description: None,
             loaded: None,
+            id: None,
+            version: None,
             drafts: RecordBody::new(),
             errors: BTreeMap::new(),
             stale: false,
             changed_while_reading: false,
+            sent: None,
+            unknown: None,
+            seen: feed::SeenChanges::default(),
             touched: false,
             status: Status::default(),
         }
@@ -84,7 +128,7 @@ impl FormScreen {
         Self::with(&summary.name, &summary.label, Target::Single)
     }
 
-    /// A stored record's form, before the record has been read.
+    /// A stored record's form, before the record has been read (by name: its id comes with it).
     pub(super) fn existing(description: Arc<RecordTypeDescription>, name: &str) -> Self {
         let mut form =
             Self::with(&description.name, &description.label, Target::Existing(name.to_owned()));
@@ -100,7 +144,7 @@ impl FormScreen {
         form
     }
 
-    /// Whether a save or delete went through on this form.
+    /// Whether a save or delete went through on this form, or may have.
     pub(super) fn touched(&self) -> bool {
         self.touched
     }
@@ -118,6 +162,11 @@ impl FormScreen {
         }
     }
 
+    /// The stored record's id, once known.
+    pub(super) fn record_id(&self) -> Option<i64> {
+        self.id
+    }
+
     /// The save or delete the form waits for, if one is out.
     pub(super) fn pending_write(&self) -> Option<RequestId> {
         self.status
@@ -128,13 +177,12 @@ impl FormScreen {
 
     /// What the form shows. It has no fields until its description has come.
     pub(super) fn snapshot(&self) -> Snapshot {
-        let name = match &self.target {
-            Target::Existing(name) => Some(name.clone()),
-            Target::New | Target::Single => None,
-        };
         let sections = self.description.as_deref().map(|d| self.sections(d)).unwrap_or_default();
         Snapshot {
-            route: Route::Form { record_type: self.record_type.clone(), name },
+            route: Route::Form {
+                record_type: self.record_type.clone(),
+                name: self.record_name().map(str::to_owned),
+            },
             title: self.title(),
             busy: self.status.busy(),
             notice: self.status.notice.clone(),
@@ -144,32 +192,36 @@ impl FormScreen {
         }
     }
 
-    /// Back, Reload, Save, Discard, Delete (only on a stored record, with the delete right),
-    /// Sign out.
+    /// Back, Reload, Save, Discard, Retry (only while a write's outcome is not known), Delete
+    /// (only on a stored record, with the delete right), Sign out.
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
         let drafted = !self.drafts.is_empty();
+        let unknown = self.unknown.is_some();
         let description = self.description.as_deref();
-        let may_reload = !drafted && (description.is_none() || self.target != Target::New);
-        let may_save = description.is_some_and(|d| self.may_save(d));
+        let readable = description.is_none() || self.target != Target::New;
+        let may_save = !unknown && description.is_some_and(|d| self.may_save(d));
         let mut actions = vec![
             offer(Action::Back, true, busy),
-            offer(Action::Reload, may_reload, busy),
+            offer(Action::Reload, readable && (unknown || !drafted), busy),
             offer(Action::Save, may_save, busy),
-            offer(Action::Discard, drafted, busy),
+            offer(Action::Discard, drafted || unknown, busy),
         ];
+        if unknown {
+            actions.push(offer(Action::Retry, true, busy));
+        }
         let may_delete = description.is_some_and(|d| effective(d.rights, d.owner_only).delete);
         if may_delete && matches!(self.target, Target::Existing(_)) {
-            actions.push(offer(Action::Delete, self.loaded.is_some(), busy));
+            actions.push(offer(Action::Delete, self.loaded.is_some() && !unknown, busy));
         }
         actions.push(offer(Action::SignOut, true, busy));
         actions
     }
 
     /// Keeps `value` as field `name`'s draft, exactly as sent, if the field is shown and the user
-    /// may change it (the shell has already refused a value over the cap); whether its type takes it shows as the
-    /// field's error. Back at the loaded value, the draft goes, and if that was the last one and
-    /// the record changed on the server, it is read again.
+    /// may change it (the shell has already refused a value over the cap); whether its type
+    /// takes it shows as the field's error. Back at the loaded value, the draft goes, and if
+    /// that was the last one and the record changed on the server, it is read again.
     pub(super) fn set_field(
         &mut self,
         name: &str,
@@ -196,12 +248,24 @@ impl FormScreen {
         Ok(ask)
     }
 
-    /// Reload, Save, Discard, Delete.
+    /// Reload, Save, Discard, Delete, Retry. Reload and Discard also give up on a write whose
+    /// outcome is not known: Reload reads the record with the drafts kept on top, Discard drops
+    /// the drafts and reads it.
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
         let ask = match action {
-            Action::Reload => self.reload_ask(),
+            Action::Reload => {
+                let ask = self.reload_ask();
+                if ask.is_some() {
+                    self.unknown = None;
+                }
+                ask
+            }
             Action::Save => self.save_ask(),
             Action::Discard => {
+                if self.unknown.take().is_some() {
+                    // The write may have landed: what is loaded may be old.
+                    self.mark_stale();
+                }
                 self.drafts.clear();
                 self.errors.clear();
                 self.status.notice = None;
@@ -209,6 +273,7 @@ impl FormScreen {
                 return Ok(Next::Stay(self.refresh_if_stale()));
             }
             Action::Delete => self.delete_ask(),
+            Action::Retry => self.retry_ask(),
             _ => None,
         };
         let ask = ask.ok_or(CommandError::NotAvailable(action))?;
@@ -228,19 +293,14 @@ impl FormScreen {
                 self.description = Some(description);
                 Next::Stay(self.read())
             }
-            (Purpose::Read, Ok(Answer::Record(record))) => {
+            (Purpose::Read, Ok(Answer::Record { record, version })) => {
                 // Current as of this answer, unless a change was announced after it was asked.
                 self.stale = std::mem::take(&mut self.changed_while_reading);
-                self.loaded = Some(record);
+                self.take_record(record, version);
                 self.errors.clear();
                 Next::Stay(self.refresh_if_stale())
             }
-            (Purpose::Save, Ok(Answer::Record(record))) => self.saved(record),
-            (Purpose::Save, Err(Failure::Refused(error))) => {
-                self.refused(&error);
-                Next::Stay(None)
-            }
-            (Purpose::Delete, Ok(Answer::Done)) => self.leave(text::DELETED, NoticeLevel::Info),
+            (Purpose::Save | Purpose::Delete, outcome) => self.write_answered(purpose, outcome),
             (purpose, outcome) => {
                 // A read that did not come leaves `stale` as it was (set by any change
                 // announced meanwhile), so the old record is never taken as current.
@@ -249,42 +309,6 @@ impl FormScreen {
                 }
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
-            }
-        }
-    }
-
-    /// A record changed on the server: an unedited form loads it again, an edited one keeps
-    /// its edits and says so, a deleted one's form goes back.
-    pub(super) fn changed(&mut self, change: &Change) -> Next {
-        let about_this = change.record_type == self.record_type
-            && match &self.target {
-                Target::Existing(name) => *name == change.name,
-                Target::Single => true,
-                Target::New => false,
-            };
-        if !about_this {
-            return Next::Stay(None);
-        }
-        match change.kind {
-            ChangeKind::Created => Next::Stay(None),
-            ChangeKind::Deleted => self.leave(text::DELETED_ON_SERVER, NoticeLevel::Error),
-            ChangeKind::Updated => {
-                self.stale = true;
-                let reading =
-                    self.status.waiting.is_some_and(|waiting| waiting.purpose == Purpose::Read);
-                if reading {
-                    self.changed_while_reading = true;
-                }
-                if !self.drafts.is_empty() {
-                    // A single record is written whole: saving now would undo the other change.
-                    let notice = if self.target == Target::Single {
-                        text::SINGLE_CHANGED_ON_SERVER
-                    } else {
-                        text::CHANGED_ON_SERVER
-                    };
-                    self.status.error(notice);
-                }
-                Next::Stay(self.refresh_if_stale())
             }
         }
     }
@@ -336,46 +360,12 @@ impl FormScreen {
         }
     }
 
-    /// Whether Save can be used: some valid draft changes something, no draft fails its field's
-    /// type, every required field is filled, and a single record is not out of date (it is
-    /// written whole, so saving would undo the other change).
-    fn may_save(&self, description: &RecordTypeDescription) -> bool {
-        let may_change = self.may_change(description);
-        !self.changes(description).is_empty()
-            && !visible_fields(description).any(|field| self.draft_issue(field).is_some())
-            && required_filled(description, may_change, |field| self.saved_value(field))
-            && !(self.target == Target::Single && self.stale)
-    }
-
-    /// Why field `field`'s draft does not fit its type, if it has a draft that does not.
-    fn draft_issue(&self, field: &FormField) -> Option<Issue> {
-        self.drafts.get(&field.name).and_then(|draft| check(&field.kind, draft).err())
-    }
-
-    /// The valid drafts that change something, as they are saved (an empty string as `null`).
-    fn changes(&self, description: &RecordTypeDescription) -> RecordBody {
-        visible_fields(description)
-            .filter_map(|field| {
-                let saved = check(&field.kind, self.drafts.get(&field.name)?).ok()?;
-                (saved != self.loaded_value(&field.name)).then(|| (field.name.clone(), saved))
-            })
-            .collect()
-    }
-
-    /// Field `field`'s value as it would be saved: its valid draft, else the loaded value.
-    fn saved_value(&self, field: &FormField) -> Value {
-        self.drafts
-            .get(&field.name)
-            .and_then(|draft| check(&field.kind, draft).ok())
-            .unwrap_or_else(|| self.loaded_value(&field.name))
-    }
-
-    /// Whether the record may be changed now: it is loaded, and the user has the create right
-    /// (a new record) or the write right (a stored one).
+    /// Whether the record may be changed now: it is loaded, no write's outcome is unknown, and
+    /// the user has the create right (a new record) or the write right (a stored one).
     fn may_change(&self, description: &RecordTypeDescription) -> bool {
         let rights = effective(description.rights, description.owner_only);
         let right = if self.target == Target::New { rights.create } else { rights.write };
-        self.loaded.is_some() && right
+        self.loaded.is_some() && self.unknown.is_none() && right
     }
 
     /// Field `name`'s value as shown: the draft as sent, else the loaded value, else `null`.
@@ -385,6 +375,29 @@ impl FormScreen {
 
     fn loaded_value(&self, name: &str) -> Value {
         self.loaded.as_ref().and_then(|record| record.get(name)).cloned().unwrap_or(Value::Null)
+    }
+
+    /// How requests name the stored record: by id once known, by name before.
+    fn record_target(&self) -> Option<RecordTarget> {
+        let Target::Existing(name) = &self.target else { return None };
+        Some(self.id.map_or_else(|| RecordTarget::Name(name.clone()), RecordTarget::Id))
+    }
+
+    /// Takes a record as the server sent it: its body, id, version and name (a new record's
+    /// once created, or a stored one's renamed by a change to its naming field, here or
+    /// elsewhere). Drafts it now agrees with go (`drafts::rebase`), the others stay on top.
+    fn take_record(&mut self, record: RecordBody, version: Option<RecordVersion>) {
+        if let Some(id) = record.get(ID_KEY).and_then(Value::as_i64) {
+            self.id = Some(id);
+        }
+        if let Some(name) = record.get(NAME_KEY).and_then(Value::as_str)
+            && self.target != Target::Single
+        {
+            self.target = Target::Existing(name.to_owned());
+        }
+        self.version = version;
+        self.rebase(&record);
+        self.loaded = Some(record);
     }
 
     /// The description again if it is missing, else the record.
@@ -401,7 +414,7 @@ impl FormScreen {
         let path = self.description.as_ref()?.path.clone();
         let request = match &self.target {
             Target::New => return None,
-            Target::Existing(name) => Request::Read { path, name: name.clone() },
+            Target::Existing(_) => Request::Read { path, record: self.record_target()? },
             Target::Single => Request::ReadSingle { path },
         };
         // `stale` is cleared only when the answer comes: a read that fails leaves it.
@@ -412,93 +425,5 @@ impl FormScreen {
     /// The record read again if it changed on the server, nothing is out and nothing is drafted.
     fn refresh_if_stale(&mut self) -> Option<Ask> {
         if self.stale && !self.status.busy() && self.drafts.is_empty() { self.read() } else { None }
-    }
-
-    /// A new record: every field the user can fill. A stored one: only the changed fields. A
-    /// single record type's record is replaced whole: the loaded record with the edits.
-    fn save_ask(&self) -> Option<Ask> {
-        let description = self.description.as_deref()?;
-        let path = description.path.clone();
-        let request = match &self.target {
-            Target::New => {
-                let may_change = self.may_change(description);
-                let body = visible_fields(description)
-                    .filter(|field| !is_read_only(description, field, may_change))
-                    .map(|field| (field.name.clone(), self.saved_value(field)))
-                    .collect();
-                Request::Create { path, body }
-            }
-            Target::Existing(name) => {
-                Request::Update { path, name: name.clone(), changes: self.changes(description) }
-            }
-            Target::Single => {
-                let mut body = self.loaded.clone().unwrap_or_default();
-                body.extend(self.changes(description));
-                Request::ReplaceSingle { path, body }
-            }
-        };
-        Some(Ask::new(Purpose::Save, request))
-    }
-
-    fn delete_ask(&self) -> Option<Ask> {
-        let (Some(description), Target::Existing(name)) = (&self.description, &self.target) else {
-            return None;
-        };
-        let request = Request::Delete { path: description.path.clone(), name: name.clone() };
-        Some(Ask::new(Purpose::Delete, request))
-    }
-
-    /// The save went through: the form shows the record as stored, under the name it came back
-    /// with (a new record's, or a stored one renamed by a change to its naming field). A change
-    /// the feed announced before the answer came may not be in it, so the record is then read
-    /// again.
-    fn saved(&mut self, record: RecordBody) -> Next {
-        if let Some(name) = record.get(NAME_KEY).and_then(Value::as_str)
-            && self.target != Target::Single
-        {
-            self.target = Target::Existing(name.to_owned());
-        }
-        self.loaded = Some(record);
-        self.drafts.clear();
-        self.errors.clear();
-        self.touched = true;
-        self.status.info(text::SAVED);
-        Next::Stay(self.refresh_if_stale())
-    }
-
-    /// The save was refused: each field the server named gets its issue (a child row's field
-    /// goes on its grid, `roles[0].role` on `roles`), the message goes in the notice with any
-    /// issue no visible field can show.
-    fn refused(&mut self, error: &ApiError) {
-        let mut notice = error.message.clone();
-        for detail in &error.details {
-            let top = detail.field.split(['[', '.']).next().unwrap_or(detail.field.as_str());
-            let shown = self.description.as_deref().and_then(|d| find_field(d, top)).is_some();
-            if !shown {
-                notice.push_str(&format!(" {}: {}", detail.field, detail.issue));
-                continue;
-            }
-            let issue = if top == detail.field {
-                detail.issue.clone()
-            } else {
-                format!("{}: {}", detail.field, detail.issue)
-            };
-            self.errors
-                .entry(top.to_owned())
-                .and_modify(|known| known.push_str(&format!("; {issue}")))
-                .or_insert(issue);
-        }
-        self.status.error(notice);
-    }
-
-    /// Goes back to the screen before, which shows `message`; a stored record's row goes from the
-    /// list behind.
-    fn leave(&mut self, message: &str, level: NoticeLevel) -> Next {
-        self.touched = true;
-        let removed = match &self.target {
-            Target::Existing(name) => Some(name.clone()),
-            Target::New | Target::Single => None,
-        };
-        Next::Leave(Arrival { notice: Some(Notice { level, text: message.to_owned() }), removed })
     }
 }

@@ -4,15 +4,15 @@
 
 use erpcraft_api::Rights;
 use erpcraft_ui_model::{
-    Action, Answer, ColumnState, CommandError, Failure, FieldState, Notice, NoticeLevel, Request,
-    Route, RowState, SectionState, Shell, Snapshot, TableState,
+    Action, Answer, ColumnState, CommandError, Event, Failure, FieldState, Notice, NoticeLevel,
+    Request, RequestId, Route, RowState, SectionState, Shell, Snapshot, TableState,
 };
 use serde_json::json;
 
 use crate::support::{
     acme_sections, act, all_rights, answer, at_acme_form, at_company_list, at_home, body,
-    currency_link, data, effect, enabled, fail, field, invoke, open, reader, set,
-    settings_description,
+    currency_link, data, effect, enabled, fail, field, invoke, open, read_acme, reader, record,
+    set, settings_description,
 };
 
 fn company_row(key: &str, company_name: &str, currency: &str) -> RowState {
@@ -126,8 +126,7 @@ fn an_answer_the_shell_no_longer_waits_for_changes_nothing() {
 #[test]
 fn while_busy_only_back_and_sign_out_are_taken() {
     let mut shell = at_acme_form(all_rights());
-    let read = Request::Read { path: "companies".to_owned(), name: "ACME".to_owned() };
-    assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(6, read)]);
+    assert_eq!(invoke(&mut shell, Action::Reload).unwrap(), vec![effect(6, read_acme())]);
     let busy = shell.snapshot();
     assert!(busy.busy);
     assert_eq!(set(&mut shell, "employees", json!(3)), Err(CommandError::Busy));
@@ -149,13 +148,28 @@ fn signing_out_returns_to_sign_in_whatever_the_answer() {
     assert_eq!(out.route, Route::SignIn);
     assert!(out.busy);
     assert_eq!(set(&mut shell, "tenant", json!("acme")), Err(CommandError::Busy));
-    assert_eq!(fail(&mut shell, 6, Failure::Unreachable), vec![]);
+    assert_eq!(answer(&mut shell, 6, Answer::SessionEnded { revoked: true }), vec![]);
     assert_eq!(shell.snapshot(), Shell::new().snapshot());
 
-    let mut again = at_home(all_rights());
-    assert_eq!(invoke(&mut again, Action::SignOut).unwrap(), vec![effect(3, Request::SignOut)]);
-    assert_eq!(answer(&mut again, 3, Answer::Done), vec![]);
-    assert_eq!(again.snapshot(), Shell::new().snapshot());
+    // Not known to have ended on the server: said so, and the form can still be used.
+    let unconfirmed = Some(Notice {
+        level: NoticeLevel::Info,
+        text: "You are signed out here. The server could not confirm that the session ended; it ends by itself when it expires.".to_owned(),
+    });
+    let outcomes = [
+        Ok(Answer::SessionEnded { revoked: false }),
+        Err(Failure::Unreachable),
+        Err(Failure::OutcomeUnknown),
+    ];
+    for outcome in outcomes {
+        let mut again = at_home(all_rights());
+        assert_eq!(invoke(&mut again, Action::SignOut).unwrap(), vec![effect(3, Request::SignOut)]);
+        let event = Event::Answered { id: RequestId(3), outcome: outcome.clone() };
+        assert_eq!(again.handle(event), vec![], "{outcome:?}");
+        let expected = Snapshot { notice: unconfirmed.clone(), ..Shell::new().snapshot() };
+        assert_eq!(again.snapshot(), expected, "{outcome:?}");
+        assert_eq!(set(&mut again, "tenant", json!("acme")), Ok(vec![]));
+    }
 }
 
 #[test]
@@ -246,8 +260,8 @@ fn a_single_record_type_opens_its_form_directly() {
     let described = Answer::Described(Box::new(settings_description()));
     let read = Request::ReadSingle { path: "tenant-settings".to_owned() };
     assert_eq!(answer(&mut shell, 3, described), vec![effect(4, read)]);
-    let record = Answer::Record(body(json!({"default_language": "en"})));
-    assert_eq!(answer(&mut shell, 4, record), vec![]);
+    let loaded = record(body(json!({"default_language": "en"})));
+    assert_eq!(answer(&mut shell, 4, loaded), vec![]);
     let language = FieldState {
         value: json!("en"),
         ..field("default_language", "Default Language", data(35))
@@ -270,12 +284,14 @@ fn a_single_record_type_opens_its_form_directly() {
     assert_eq!(shell.snapshot(), expected);
 
     set(&mut shell, "default_language", json!("es")).unwrap();
+    // The server sent no version: the record is written unchecked.
     let replace = Request::ReplaceSingle {
         path: "tenant-settings".to_owned(),
         body: body(json!({"default_language": "es"})),
+        expect: None,
     };
     assert_eq!(invoke(&mut shell, Action::Save).unwrap(), vec![effect(5, replace)]);
-    let saved = Answer::Record(body(json!({"default_language": "es"})));
+    let saved = record(body(json!({"default_language": "es"})));
     assert_eq!(answer(&mut shell, 5, saved), vec![]);
     let after = shell.snapshot();
     assert_eq!(after.route, Route::Form { record_type: "tenant_settings".into(), name: None });

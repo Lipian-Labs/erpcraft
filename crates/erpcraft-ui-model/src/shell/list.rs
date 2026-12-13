@@ -8,8 +8,8 @@ use erpcraft_api::{RecordTypeDescription, RecordTypeSummary};
 use serde_json::Value;
 
 use crate::{
-    Action, ActionState, Answer, ColumnState, CommandError, Failure, RecordBody, Request, Route,
-    RowState, Snapshot, TableState,
+    Action, ActionState, Answer, ColumnState, CommandError, Failure, RecordBody, RecordTarget,
+    Request, Route, RowState, Snapshot, TableState,
 };
 
 use super::form::FormScreen;
@@ -125,7 +125,7 @@ impl ListScreen {
         Ok(next)
     }
 
-    /// Opens a record's form; its record is read first.
+    /// Opens a record's form; its record is read first, by name (its id comes with it).
     pub(super) fn open_row(&self, key: &str) -> Result<Next, CommandError> {
         let description = self
             .description
@@ -133,7 +133,8 @@ impl ListScreen {
             .filter(|_| self.rows.iter().any(|row| row.key == key))
             .ok_or_else(|| CommandError::NoSuchRow(key.to_owned()))?;
         let form = FormScreen::existing(Arc::clone(description), key);
-        let read = Request::Read { path: description.path.clone(), name: key.to_owned() };
+        let record = RecordTarget::Name(key.to_owned());
+        let read = Request::Read { path: description.path.clone(), record };
         Ok(Next::Open(Screen::Form(form), Some(Ask::new(Purpose::Read, read))))
     }
 
