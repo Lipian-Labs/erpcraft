@@ -17,3 +17,5 @@ ERPCraft's Rust crates, one folder per crate, named `erpcraft-*` (see `docs/plan
 | `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness |
 | `erpcraft-client` | The typed client of the HTTP API, for the Dashboard, station programs and the phone; native and wasm32 |
 | `erpcraft-ui-model` | The screens as data: what each screen shows, the commands it takes and the requests it makes, with no drawing and no I/O; native and wasm32 |
+| `erpcraft-ui` | The screens drawn with GPUI: views that paint the screen model's snapshot and send its commands, with requests run through a backend the program supplies |
+| `erpcraft-desktop` | The desktop program for Linux and Windows: one window with the screens, their requests made by `erpcraft-client` on a tokio runtime |

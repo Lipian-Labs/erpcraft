@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The screens in a headless window: a scripted model gives the snapshot and records the
+//! commands and events it gets, a scripted backend records the requests and answers at once.
+//! Each test draws a snapshot, acts as a user would (a click, typing, a key) and checks what
+//! reached the model and the backend. No timing, no network.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use erpcraft_api::FieldKind;
+use erpcraft_ui::{
+    BUSY_ID, Backend, NOTICE_ID, Outcome, PendingOutcome, REFUSAL_ID, ROW_ID, ScreenModel, Screens,
+    TITLE_ID, action_id, field_error_id, field_id,
+};
+use erpcraft_ui_model::{
+    Action, ActionState, Answer, ColumnState, Command, CommandError, Effect, Event, FieldState,
+    Notice, NoticeLevel, Request, RequestId, Route, RowState, SectionState, Snapshot, TableState,
+};
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext as _, Role, TestAppContext, WindowHandle, px, size};
+use serde_json::{Value, json};
+
+/// What reached the model and the backend.
+#[derive(Default)]
+struct Log {
+    commands: Vec<Command>,
+    events: Vec<Event>,
+    requests: Vec<Request>,
+}
+
+/// What the scripted model and backend answer.
+struct Script {
+    snapshot: Snapshot,
+    reply: Result<Vec<Effect>, CommandError>,
+    answer: Outcome,
+}
+
+impl Script {
+    /// A script showing `snapshot`, taking every command with no effect.
+    fn showing(snapshot: Snapshot) -> Self {
+        Self { snapshot, reply: Ok(Vec::new()), answer: Ok(Answer::Done) }
+    }
+}
+
+struct ScriptedModel {
+    snapshot: Snapshot,
+    reply: Result<Vec<Effect>, CommandError>,
+    log: Rc<RefCell<Log>>,
+}
+
+impl ScreenModel for ScriptedModel {
+    fn snapshot(&self) -> Snapshot {
+        self.snapshot.clone()
+    }
+
+    fn dispatch(&mut self, command: Command) -> Result<Vec<Effect>, CommandError> {
+        self.log.borrow_mut().commands.push(command);
+        self.reply.clone()
+    }
+
+    fn handle(&mut self, event: Event) -> Vec<Effect> {
+        self.log.borrow_mut().events.push(event);
+        Vec::new()
+    }
+}
+
+struct ScriptedBackend {
+    answer: Outcome,
+    log: Rc<RefCell<Log>>,
+}
+
+impl Backend for ScriptedBackend {
+    fn run(&self, request: Request) -> PendingOutcome {
+        self.log.borrow_mut().requests.push(request);
+        Box::pin(std::future::ready(self.answer.clone()))
+    }
+}
+
+/// Opens the screens on `script` in a headless window.
+fn open(cx: &mut TestAppContext, script: Script) -> (WindowHandle<Root>, Rc<RefCell<Log>>) {
+    cx.update(gpui_kit::init);
+    let log = Rc::new(RefCell::new(Log::default()));
+    let model = ScriptedModel { snapshot: script.snapshot, reply: script.reply, log: log.clone() };
+    let backend = ScriptedBackend { answer: script.answer, log: log.clone() };
+    let window = cx.open_window(size(px(1024.), px(768.)), |window, cx| {
+        let screens = cx.new(|_| Screens::new(model, backend));
+        Root::new(screens, window, cx)
+    });
+    (window, log)
+}
+
+fn field(name: &str, label: &str, kind: FieldKind) -> FieldState {
+    FieldState {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        kind,
+        value: Value::Null,
+        required: false,
+        read_only: false,
+        secret: false,
+        error: None,
+    }
+}
+
+fn action(action: Action, label: &str, enabled: bool) -> ActionState {
+    ActionState { action, label: label.to_owned(), enabled }
+}
+
+/// A company's form: a name, an abbreviation, a head count, a checkbox; Save and a disabled
+/// Delete.
+fn company_form() -> Snapshot {
+    Snapshot {
+        route: Route::Form { record_type: "company".to_owned(), name: Some("Acme Ltd".to_owned()) },
+        title: "Acme Ltd".to_owned(),
+        busy: false,
+        notice: None,
+        sections: vec![SectionState {
+            label: Some("Details".to_owned()),
+            fields: vec![
+                FieldState {
+                    value: json!("Acme Ltd"),
+                    ..field("company_name", "Company name", FieldKind::Data { max_length: 140 })
+                },
+                field("abbr", "Abbreviation", FieldKind::Data { max_length: 10 }),
+                field("employees", "Employees", FieldKind::Int),
+                FieldState {
+                    value: json!(true),
+                    ..field("is_group", "Is group", FieldKind::Check { default: false })
+                },
+            ],
+        }],
+        table: None,
+        actions: vec![action(Action::Save, "Save", true), action(Action::Delete, "Delete", false)],
+    }
+}
+
+/// The list of companies: two rows.
+fn company_list() -> Snapshot {
+    let row = |key: &str, abbr: &str| RowState {
+        key: key.to_owned(),
+        cells: vec![json!(key), json!(abbr)],
+    };
+    Snapshot {
+        route: Route::List { record_type: "company".to_owned() },
+        title: "Companies".to_owned(),
+        busy: false,
+        notice: None,
+        sections: Vec::new(),
+        table: Some(TableState {
+            columns: vec![
+                ColumnState {
+                    field: "name".to_owned(),
+                    label: "Name".to_owned(),
+                    kind: FieldKind::Data { max_length: 140 },
+                },
+                ColumnState {
+                    field: "abbr".to_owned(),
+                    label: "Abbreviation".to_owned(),
+                    kind: FieldKind::Data { max_length: 10 },
+                },
+            ],
+            rows: vec![row("Acme Ltd", "AC"), row("Globex", "GX")],
+            has_more: false,
+        }),
+        actions: vec![action(Action::New, "New", true)],
+    }
+}
+
+/// The sign-in form.
+fn sign_in_form() -> Snapshot {
+    Snapshot {
+        route: Route::SignIn,
+        title: "Sign in".to_owned(),
+        busy: false,
+        notice: None,
+        sections: vec![SectionState {
+            label: None,
+            fields: vec![
+                field("tenant", "Tenant", FieldKind::Data { max_length: 140 }),
+                field("email", "Email", FieldKind::Data { max_length: 140 }),
+                FieldState {
+                    secret: true,
+                    ..field("password", "Password", FieldKind::Data { max_length: 140 })
+                },
+            ],
+        }],
+        table: None,
+        actions: vec![action(Action::SignIn, "Sign in", true)],
+    }
+}
+
+#[gpui_kit::test]
+fn a_form_draws_its_title_fields_and_actions(cx: &mut TestAppContext) {
+    let (window, _log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(TITLE_ID).label(), Some("Acme Ltd"));
+        let name = window.find(field_id("company_name"));
+        assert_eq!(name.label(), Some("Company name"));
+        assert_eq!(name.value(), Some("Acme Ltd"));
+        assert_eq!(window.find(field_id("is_group")).checked(), Some(true));
+        assert_eq!(window.find(action_id(Action::Delete)).disabled(), Some(true));
+        assert_ne!(window.find(action_id(Action::Save)).disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn typing_into_a_text_field_sends_its_text(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("abbr"), cx);
+        window.input("AC", cx);
+    })
+    .unwrap();
+    // One command per edit, each with the text right after it.
+    let expected = [
+        Command::SetField { name: "abbr".to_owned(), value: json!("A") },
+        Command::SetField { name: "abbr".to_owned(), value: json!("AC") },
+    ];
+    assert_eq!(log.borrow().commands, expected);
+}
+
+#[gpui_kit::test]
+fn typing_into_a_number_field_sends_a_number(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("employees"), cx);
+        window.input("12", cx);
+    })
+    .unwrap();
+    let expected = Command::SetField { name: "employees".to_owned(), value: json!(12) };
+    assert_eq!(log.borrow().commands.last(), Some(&expected));
+}
+
+#[gpui_kit::test]
+fn clicking_a_checkbox_asks_for_the_other_value(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("is_group"), cx);
+    })
+    .unwrap();
+    let expected = Command::SetField { name: "is_group".to_owned(), value: json!(false) };
+    assert_eq!(log.borrow().commands, vec![expected]);
+}
+
+#[gpui_kit::test]
+fn an_action_runs_its_request_and_hands_the_answer_back(cx: &mut TestAppContext) {
+    let request = Request::Delete { path: "companies".to_owned(), name: "Acme Ltd".to_owned() };
+    let effect = Effect { id: RequestId(7), request: request.clone() };
+    let script = Script { reply: Ok(vec![effect]), ..Script::showing(company_form()) };
+    let (window, log) = open(cx, script);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(action_id(Action::Save), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let log = log.borrow();
+    assert_eq!(log.commands, vec![Command::Invoke { action: Action::Save }]);
+    assert_eq!(log.requests, vec![request]);
+    assert_eq!(log.events, vec![Event::Answered { id: RequestId(7), outcome: Ok(Answer::Done) }]);
+}
+
+#[gpui_kit::test]
+fn a_disabled_action_sends_nothing(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(action_id(Action::Delete), cx);
+    })
+    .unwrap();
+    assert_eq!(log.borrow().commands, Vec::new());
+}
+
+#[gpui_kit::test]
+fn a_list_draws_its_rows_and_a_click_opens_one(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(company_list()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find((ROW_ID, 0usize)).label(), Some("Acme Ltd"));
+        assert_eq!(window.find((ROW_ID, 1usize)).label(), Some("Globex"));
+        window.click((ROW_ID, 1usize), cx);
+    })
+    .unwrap();
+    assert_eq!(log.borrow().commands, vec![Command::OpenRow { key: "Globex".to_owned() }]);
+}
+
+#[gpui_kit::test]
+fn a_refused_command_is_shown(cx: &mut TestAppContext) {
+    let script = Script {
+        reply: Err(CommandError::NotAvailable(Action::Save)),
+        ..Script::showing(company_form())
+    };
+    let (window, _log) = open(cx, script);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(REFUSAL_ID).is_none());
+        window.click(action_id(Action::Save), cx);
+        let refusal = window.find(REFUSAL_ID);
+        assert_eq!(refusal.role(), Some(Role::Alert));
+        assert_eq!(refusal.label(), Some("that action is not available now"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn enter_on_the_sign_in_form_signs_in(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(sign_in_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field_id("password"), cx);
+        window.input("pw", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    let log = log.borrow();
+    // The harness types both characters within one update, so the edits' events are handled
+    // after both are applied; each must still carry the text of its own edit.
+    let expected = [
+        Command::SetField { name: "password".to_owned(), value: json!("p") },
+        Command::SetField { name: "password".to_owned(), value: json!("pw") },
+        Command::Invoke { action: Action::SignIn },
+    ];
+    assert_eq!(log.commands, expected);
+}
+
+#[gpui_kit::test]
+fn a_busy_screen_shows_it_and_takes_no_typing(cx: &mut TestAppContext) {
+    let snapshot = Snapshot { busy: true, ..company_form() };
+    let (window, log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(BUSY_ID).visible());
+        // A styled input reports no disabled flag to a snapshot (its native editor writes none;
+        // gpui-kit's own `readonly_and_disabled_inputs_reject_native_typing` asserts
+        // `disabled() == None`), so what a user sees is checked: typing changes nothing.
+        window.click(field_id("company_name"), cx);
+        window.input("ZZ", cx);
+        assert_eq!(window.find(field_id("company_name")).value(), Some("Acme Ltd"));
+    })
+    .unwrap();
+    // An enabled input would have sent each edit, busy or not: the scripted model takes all.
+    assert_eq!(log.borrow().commands, Vec::new());
+}
+
+#[gpui_kit::test]
+fn the_notice_and_a_fields_error_are_shown(cx: &mut TestAppContext) {
+    let mut snapshot = company_form();
+    snapshot.notice =
+        Some(Notice { level: NoticeLevel::Error, text: "The company was not saved.".to_owned() });
+    if let Some(abbr) = snapshot.sections[0].fields.get_mut(1) {
+        abbr.error = Some("Must be filled.".to_owned());
+    }
+    let (window, _log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let notice = window.find(NOTICE_ID);
+        assert_eq!(notice.role(), Some(Role::Alert));
+        assert_eq!(notice.label(), Some("The company was not saved."));
+        assert_eq!(window.find(field_error_id("abbr")).label(), Some("Must be filled."));
+    })
+    .unwrap();
+}

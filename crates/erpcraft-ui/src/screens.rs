@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`Screens`]: the root view. It holds the screen model and the backend, draws the model's
+//! snapshot on every frame, sends every interaction through [`Screens::dispatch`], and runs the
+//! effects the model asks for on GPUI's foreground executor, feeding each outcome back.
+
+use erpcraft_ui_model::{Action, Command, CommandError, Effect, Event, Route, Snapshot};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Window};
+
+use crate::backend::Backend;
+use crate::draw::Painter;
+use crate::model::ScreenModel;
+use crate::widgets::FieldWidgets;
+
+/// The root view of ERPCraft's screens. Open it in a window (inside the library's root, as
+/// `gpui_kit::open_window` does) after `gpui_kit::init`.
+///
+/// It keeps no application state of its own: what it draws is the model's snapshot, and what
+/// it holds besides is the text inputs' editing state, the title last given to the window, and
+/// the last refused command, shown until the next command is taken (the snapshot has no place
+/// for a refusal, since a refused command changes nothing in the model).
+pub struct Screens {
+    model: Box<dyn ScreenModel>,
+    backend: Box<dyn Backend>,
+    widgets: FieldWidgets,
+    refusal: Option<CommandError>,
+    window_title: Option<String>,
+}
+
+impl Screens {
+    /// Screens drawn from `model` (the application's [`erpcraft_ui_model::Shell`]), whose
+    /// requests `backend` makes.
+    pub fn new(model: impl ScreenModel, backend: impl Backend) -> Self {
+        Self {
+            model: Box::new(model),
+            backend: Box::new(backend),
+            widgets: FieldWidgets::default(),
+            refusal: None,
+            window_title: None,
+        }
+    }
+
+    /// What the open screen shows now.
+    pub fn snapshot(&self) -> Snapshot {
+        self.model.snapshot()
+    }
+
+    /// Sends `command` to the model: the one way in for buttons, keys, typing and rows. Its
+    /// effects are run; a refusal is shown, and stays until a later command is taken.
+    pub fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
+        match self.model.dispatch(command) {
+            Ok(effects) => {
+                self.refusal = None;
+                self.run(effects, cx);
+            }
+            Err(refusal) => self.refusal = Some(refusal),
+        }
+        cx.notify();
+    }
+
+    /// Gives `event` to the model (an outcome, or a change the server announced) and runs the
+    /// effects that follow.
+    pub fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
+        let effects = self.model.handle(event);
+        self.run(effects, cx);
+        cx.notify();
+    }
+
+    /// Enter in an input: on the sign-in form it sends the form.
+    pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.model.snapshot().route == Route::SignIn {
+            self.dispatch(Command::Invoke { action: Action::SignIn }, cx);
+        }
+    }
+
+    /// Starts each effect through the backend; each outcome comes back through
+    /// [`Screens::handle`] on the foreground executor. An outcome that arrives after the view
+    /// was closed is dropped.
+    fn run(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
+        for Effect { id, request } in effects {
+            let pending = self.backend.run(request);
+            cx.spawn(async move |screens, cx| {
+                let outcome = pending.await;
+                let event = Event::Answered { id, outcome };
+                // An error here means the view is gone, and nobody waits for the outcome.
+                let _closed = screens.update(cx, |screens, cx| screens.handle(event, cx));
+            })
+            .detach();
+        }
+    }
+}
+
+impl Render for Screens {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = self.model.snapshot();
+        self.widgets.sync(&snapshot, window, cx);
+        if self.window_title.as_deref() != Some(snapshot.title.as_str()) {
+            window.set_window_title(&snapshot.title);
+            self.window_title = Some(snapshot.title.clone());
+        }
+        let painter = Painter::new(&snapshot, &self.widgets, self.refusal.as_ref());
+        painter.screen(cx)
+    }
+}
