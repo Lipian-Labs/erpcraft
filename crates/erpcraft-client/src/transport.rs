@@ -20,8 +20,8 @@
 //! A keyed write keeps, across its tries, whether any of them may have been applied
 //! ([`Mark`]): once one may have (a server error, no answer after sending), the outcome the
 //! call returns says so too ([`Answer::call_uncertain`], and
-//! [`ClientError::EarlierTryMayHaveApplied`] around an error that alone would not), until an
-//! answer after the key lookup settles it.
+//! [`ClientError::EarlierTryMayHaveApplied`] around an error that alone would not), until a
+//! success settles it.
 //!
 //! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
 //! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
