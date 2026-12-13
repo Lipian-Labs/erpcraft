@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Reading the command line by hand: five commands and a handful of options do not need a
-//! parser crate. Options are `--name value` or `--name=value`. A value is never repeated in an
-//! error (an argument typed in the wrong place could be a password); option and command names
-//! are.
+//! parser crate. Options are `--name value` or `--name=value`. An error repeats only the names
+//! of known commands and options, never a word that was typed (a word in the wrong place could
+//! be a password). Help is `-h` or `--help` where a command, subcommand or option is expected;
+//! as an option's value it is just the value.
 
 use std::ffi::OsString;
 
@@ -20,36 +21,42 @@ const EMAIL: &str = "--email";
 const FULL_NAME: &str = "--full-name";
 /// `user create`'s repeatable option.
 const ROLE: &str = "--role";
-/// Any option starting with this is refused with its own message.
+/// Any word starting with this is refused with its own message, wherever it is.
 const PASSWORD_PREFIX: &str = "--password";
+/// The words that ask for help.
+const HELP: [&str; 2] = ["-h", "--help"];
+/// What the errors list as the commands and subcommands.
+const COMMANDS: &str = "migrate, tenant, user, help, --version";
+const TENANT_SUBCOMMANDS: &str = "create, list";
+const USER_SUBCOMMANDS: &str = "create";
 
-/// Why the command line could not be read.
+/// Why the command line could not be read. No variant holds a word that was typed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum UsageError {
     /// No command at all.
     #[error("no command given")]
     MissingCommand,
     /// A first word that is no command.
-    #[error("unknown command `{0}`")]
-    UnknownCommand(String),
+    #[error("unknown command; the commands are {commands}", commands = COMMANDS)]
+    UnknownCommand,
     /// `tenant` or `user` without what to do.
     #[error("`{0}` needs a subcommand")]
     MissingSubcommand(&'static str),
     /// `tenant` or `user` followed by a word that is not one of theirs.
-    #[error("unknown subcommand `{word}` of `{command}`")]
+    #[error("unknown subcommand of `{command}`; it takes {takes}")]
     UnknownSubcommand {
         /// `tenant` or `user`.
         command: &'static str,
-        /// What followed it.
-        word: String,
+        /// Its subcommands.
+        takes: &'static str,
     },
     /// An option the command does not take.
-    #[error("`{command}` does not take {option}")]
+    #[error("`{command}` does not take that option; it takes {takes}")]
     UnknownOption {
         /// The command.
         command: &'static str,
-        /// The option's name, without any value.
-        option: String,
+        /// The options it takes, by name, or "no options".
+        takes: String,
     },
     /// A word that is not an option where only options may be.
     #[error("`{0}` takes only options; a word that is not one was given")]
@@ -100,9 +107,10 @@ struct Spec {
     kind: Kind,
 }
 
-/// The options read for one command, by name.
+/// The options read for one command, by name, or a request for help.
 #[derive(Debug, Default)]
 struct Flags {
+    help: bool,
     values: Vec<(&'static str, String)>,
     switches: Vec<&'static str>,
 }
@@ -140,47 +148,70 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         .into_iter()
         .map(|arg| arg.into_string().map_err(|_| UsageError::NotUnicode))
         .collect::<Result<Vec<String>, UsageError>>()?;
-    if words.iter().any(|word| word == "--help" || word == "-h") {
-        return Ok(Command::Help);
+    if words.iter().any(|word| option_name(word).starts_with(PASSWORD_PREFIX)) {
+        return Err(UsageError::PasswordArgument);
     }
     let (first, rest) = words.split_first().ok_or(UsageError::MissingCommand)?;
     match first.as_str() {
-        "help" => no_options("help", rest).map(|()| Command::Help),
-        "--version" | "-V" => no_options("--version", rest).map(|()| Command::Version),
+        word if word == "help" || is_help(word) => Ok(Command::Help),
+        "--version" | "-V" => Ok(no_options("--version", rest)?.unwrap_or(Command::Version)),
         "migrate" => parse_migrate(rest),
         "tenant" => parse_tenant(rest),
         "user" => parse_user(rest),
-        other => Err(UsageError::UnknownCommand(other.to_owned())),
+        _ => Err(UsageError::UnknownCommand),
     }
 }
 
-fn no_options(command: &'static str, rest: &[String]) -> Result<(), UsageError> {
-    read_flags(command, rest, &[]).map(|_| ())
+/// `true` for a word that asks for help.
+fn is_help(word: &str) -> bool {
+    HELP.contains(&word)
+}
+
+/// The name part of an option word (before any `=`), or the whole word.
+fn option_name(word: &str) -> &str {
+    word.split_once('=').map_or(word, |(name, _)| name)
+}
+
+/// Checks that `command` was given no options: `Some(Help)` if it was asked for help.
+fn no_options(command: &'static str, rest: &[String]) -> Result<Option<Command>, UsageError> {
+    let flags = read_flags(command, rest, &[])?;
+    Ok(flags.help.then_some(Command::Help))
 }
 
 fn parse_migrate(rest: &[String]) -> Result<Command, UsageError> {
     let flags = read_flags("migrate", rest, &[Spec { name: STATUS, kind: Kind::Switch }])?;
-    Ok(if flags.switch(STATUS) { Command::MigrateStatus } else { Command::Migrate })
+    Ok(match (flags.help, flags.switch(STATUS)) {
+        (true, _) => Command::Help,
+        (false, true) => Command::MigrateStatus,
+        (false, false) => Command::Migrate,
+    })
 }
 
 fn parse_tenant(rest: &[String]) -> Result<Command, UsageError> {
     let (sub, options) = rest.split_first().ok_or(UsageError::MissingSubcommand("tenant"))?;
     match sub.as_str() {
+        word if is_help(word) => Ok(Command::Help),
         "create" => {
             let command = "tenant create";
             let mut flags =
                 read_flags(command, options, &[Spec { name: NAME, kind: Kind::Single }])?;
+            if flags.help {
+                return Ok(Command::Help);
+            }
             Ok(Command::TenantCreate { name: flags.required(command, NAME)? })
         }
-        "list" => no_options("tenant list", options).map(|()| Command::TenantList),
-        word => Err(UsageError::UnknownSubcommand { command: "tenant", word: word.to_owned() }),
+        "list" => Ok(no_options("tenant list", options)?.unwrap_or(Command::TenantList)),
+        _ => Err(UsageError::UnknownSubcommand { command: "tenant", takes: TENANT_SUBCOMMANDS }),
     }
 }
 
 fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
     let (sub, options) = rest.split_first().ok_or(UsageError::MissingSubcommand("user"))?;
+    if is_help(sub) {
+        return Ok(Command::Help);
+    }
     if sub != "create" {
-        return Err(UsageError::UnknownSubcommand { command: "user", word: sub.clone() });
+        return Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS });
     }
     let command = "user create";
     let specs = [
@@ -190,6 +221,9 @@ fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
         Spec { name: ROLE, kind: Kind::Repeated },
     ];
     let mut flags = read_flags(command, options, &specs)?;
+    if flags.help {
+        return Ok(Command::Help);
+    }
     let mut roles: Vec<String> = Vec::new();
     for role in flags.all(ROLE) {
         if !roles.contains(&role) {
@@ -207,7 +241,7 @@ fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
     }))
 }
 
-/// Reads `words` as options of `command`, each one of `specs`.
+/// Reads `words` as options of `command`, each one of `specs`; stops at a request for help.
 fn read_flags(
     command: &'static str,
     words: &[String],
@@ -216,6 +250,10 @@ fn read_flags(
     let mut flags = Flags::default();
     let mut words = words.iter().peekable();
     while let Some(word) = words.next() {
+        if is_help(word) {
+            flags.help = true;
+            return Ok(flags);
+        }
         let (name, inline) = match word.split_once('=') {
             Some((name, value)) => (name, Some(value.to_owned())),
             None => (word.as_str(), None),
@@ -232,7 +270,7 @@ fn read_flags(
             return Err(UsageError::Repeated(spec.name));
         }
         // The next word is the value unless it is an option itself: a value starting with `--`
-        // is given as `--option=value`.
+        // is given as `--option=value`. `-h` there is a value, not a request for help.
         let value = match inline {
             Some(value) => Some(value),
             None => words.next_if(|next| !next.starts_with("--")).cloned(),
@@ -247,14 +285,11 @@ fn find_spec(command: &'static str, name: &str, specs: &[Spec]) -> Result<Spec, 
     if !name.starts_with("--") {
         return Err(UsageError::UnexpectedArgument(command));
     }
-    if name.starts_with(PASSWORD_PREFIX) {
-        return Err(UsageError::PasswordArgument);
-    }
-    specs
-        .iter()
-        .find(|spec| spec.name == name)
-        .copied()
-        .ok_or_else(|| UsageError::UnknownOption { command, option: name.to_owned() })
+    specs.iter().find(|spec| spec.name == name).copied().ok_or_else(|| {
+        let names: Vec<&str> = specs.iter().map(|spec| spec.name).collect();
+        let takes = if names.is_empty() { "no options".to_owned() } else { names.join(", ") };
+        UsageError::UnknownOption { command, takes }
+    })
 }
 
 #[cfg(test)]

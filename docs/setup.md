@@ -2,7 +2,15 @@
 
 This page sets up one ERPCraft server on a Postgres database of your own: the database, the roles, the migrations, a tenant and its first user, the server, and a first sign-in from the desktop program. The full installation manual comes later, in phase 12 ([the plan](plan.md), "Phases"); one server is allowed but not the recommended architecture ([the plan](plan.md), "Deployment and high availability").
 
-You need Postgres 16 or later (the roles are granted `WITH SET`, which came in 16; CI tests on 18), and the three programs built from this repository: `erpcraft-admin` (the set-up program, `crates/erpcraft-admin`), `erpcraft-server` and `erpcraft-desktop` (`cargo build --release`).
+You need Postgres 16 or later (the roles are granted `WITH SET`, which came in 16; CI tests on 18), and the three programs built from this repository: `erpcraft-admin` (the set-up program, `crates/erpcraft-admin`), `erpcraft-server` and `erpcraft-desktop`. The commands below are for Linux; on Windows the programs end in `.exe` and the paths use `\`.
+
+`cargo build --release` in the repository's folder puts the three programs in `target/release/`. Either run them from there by path (`target/release/erpcraft-admin`), or copy them onto the `PATH`, which the commands below assume:
+
+```sh
+cargo build --release
+sudo install -m 755 target/release/erpcraft-admin target/release/erpcraft-server /usr/local/bin/
+install -D -m 755 target/release/erpcraft-desktop ~/.local/bin/erpcraft-desktop
+```
 
 ## One cluster for each environment
 
@@ -25,18 +33,24 @@ The simplest runner is a superuser. A runner with less is a role that owns the d
 ```sql
 CREATE ROLE erpcraft_owner NOLOGIN;
 CREATE ROLE erpcraft_app NOLOGIN;
-CREATE ROLE erpcraft_runner LOGIN PASSWORD 'choose one';
+CREATE ROLE erpcraft_runner LOGIN;
 GRANT erpcraft_owner TO erpcraft_runner WITH INHERIT FALSE, SET TRUE;
 ALTER DATABASE erpcraft OWNER TO erpcraft_runner;
+\password erpcraft_runner
 ```
+
+`\password` is `psql`'s: it asks for the new password twice without showing it and sends it hashed, so it lands neither in the `psql` history nor in the server's log, as a `PASSWORD '...'` literal could.
 
 On Postgres 15 and later the `public` schema belongs to `pg_database_owner`, so owning the database is enough; on a schema owned by someone else, `ALTER SCHEMA public OWNER TO erpcraft_runner` in that database. `erpcraft_owner` may have no member but the runner: the migrations refuse to run otherwise. Never give the runner's password to the server, which connects as a role of its own (step 4).
 
-`erpcraft-admin` reads the runner's URL from `ERPCRAFT_ADMIN_DATABASE_URL` and nowhere else: never from an argument, which other users of the machine can see. It never prints the URL, and no error repeats it. The URL holds the password, so set the variable in a way that keeps it out of your shell history.
+`erpcraft-admin` reads the runner's URL from `ERPCRAFT_ADMIN_DATABASE_URL` and nowhere else: never from an argument, which other users of the machine can see. It never prints the URL, and no error repeats it. The URL holds the runner's password, so type it at a prompt that keeps it out of the shell history, in the shell you run steps 3 to 6 from, and only there:
 
 ```sh
-export ERPCRAFT_ADMIN_DATABASE_URL='postgres://erpcraft_runner:...@localhost:5432/erpcraft'
+read -rs ERPCRAFT_ADMIN_DATABASE_URL   # paste postgres://erpcraft_runner:<password>@localhost:5432/erpcraft
+export ERPCRAFT_ADMIN_DATABASE_URL
 ```
+
+A URL whose host is another machine must say its TLS mode, for example `postgres://erpcraft_runner:<password>@db.example.com:5432/erpcraft?sslmode=verify-full` (with `sslrootcert=<file>` when the server's certificate is not signed by an authority the system trusts). sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the runner's password in clear, so `erpcraft-admin` refuses such a URL unless it names a mode; a weaker one (`require`, even `disable`) is yours to choose. `localhost`, a loopback address and a Unix socket need none.
 
 ## 3. Run the migrations
 
@@ -50,7 +64,7 @@ It applies every migration the program holds that the database does not, each in
 erpcraft-admin migrate --status
 ```
 
-It lists every migration as `applied` or `pending` and changes nothing. It exits with 0 when everything is applied and 3 when something is pending, so a script can wait for it. Run `migrate` before starting a server of a new version: until the database holds every migration the server holds, the server's readiness check answers `503` (step 8).
+It lists every migration as `applied` or `pending` and changes nothing. It exits with 0 when everything is applied and 3 when something is pending, so a script can wait for it. It is the full check: every migration by version, and the contents of each applied one against the program's (a changed one shows as `modified` and fails the command). Run `migrate` before starting a server of a new version: until the newest migration the server holds is applied, the server's readiness check answers `503` (step 8).
 
 The exit codes of every command: 0 done or nothing to do; 1 failed (standard error says why, with Postgres' hint when it gave one); 2 the arguments could not be read; 3 migrations are pending (`migrate --status` only); 4 the tenant or user exists already, nothing changed.
 
@@ -59,8 +73,9 @@ The exit codes of every command: 0 done or nothing to do; 1 failed (standard err
 The server connects as a login role of its own that is a member of `erpcraft_app`. As a superuser:
 
 ```sql
-CREATE ROLE erpcraft_server LOGIN PASSWORD 'choose another';
+CREATE ROLE erpcraft_server LOGIN;
 GRANT erpcraft_app TO erpcraft_server;
+\password erpcraft_server
 ```
 
 Keep it plain: no `SUPERUSER`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no membership of `erpcraft_owner`, owning nothing in the database. A login role that can create roles could hand itself more than `erpcraft_app` has, and the migrations cannot see or police the members of `erpcraft_app` (`20261210100000_ledger_roles.sql`). If you grant it `WITH INHERIT FALSE`, set `ERPCRAFT_DATABASE_ROLE=erpcraft_app` for the server (step 7) so each connection switches to it.
@@ -71,7 +86,7 @@ Keep it plain: no `SUPERUSER`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no mem
 erpcraft-admin tenant create --name "Acme Ltd"
 ```
 
-It prints `created tenant <id> Acme Ltd`. The database gives the new tenant everything else it needs in the same transaction: its ISO currencies and countries, its settings, the standard roles (System Manager and All) and the default permission rules. Its users name it at sign-in, so the name is taken exactly as typed: one with white space at either end or a control character is refused, and so is a name another tenant has (exit code 4). Companies are made later by the tenant's users.
+It prints `created tenant <id> Acme Ltd`. The database gives the new tenant everything else it needs in the same transaction: its ISO currencies and countries, its settings, the standard roles (System Manager and All) and the default permission rules. Its users name it at sign-in, so the name is taken exactly as typed: one with white space at either end or a control character is refused, and so is a name another tenant has (exit code 4). For now the name must be printable ASCII (letters without accents, digits, spaces and punctuation): every request after sign-in carries it in an HTTP header, which takes nothing else yet. Companies are made later by the tenant's users.
 
 ```sh
 erpcraft-admin tenant list
@@ -91,8 +106,26 @@ Everything that can be refused without the password (the email, the tenant, the 
 
 ## 7. Start the server
 
+The set-up is done, so take the runner's credentials out of the shell before anything else starts from it:
+
 ```sh
-export ERPCRAFT_DATABASE_URL='postgres://erpcraft_server:...@localhost:5432/erpcraft'
+unset ERPCRAFT_ADMIN_DATABASE_URL
+```
+
+The server must never see `ERPCRAFT_ADMIN_DATABASE_URL`: a process inherits its parent's environment, and that URL lets its holder change the schema and create users. Start the server from a shell that never had it, and never put it in the server's service environment (a systemd unit's `Environment=` or `EnvironmentFile=`, a container's variables).
+
+Run the server as a system user of its own, and give it a folder for attachments' content that it can write and others cannot read:
+
+```sh
+sudo useradd --system --home-dir /var/lib/erpcraft --shell /usr/sbin/nologin erpcraft
+sudo install -d -o erpcraft -g erpcraft -m 750 /var/lib/erpcraft /var/lib/erpcraft/files
+```
+
+Then, as that user (for example in `sudo -u erpcraft -s`), with the server's own URL typed at a prompt as in step 2:
+
+```sh
+read -rs ERPCRAFT_DATABASE_URL   # paste postgres://erpcraft_server:<password>@localhost:5432/erpcraft
+export ERPCRAFT_DATABASE_URL
 export ERPCRAFT_LISTEN=127.0.0.1:8080
 export ERPCRAFT_FILES_DIR=/var/lib/erpcraft/files
 erpcraft-server
@@ -107,7 +140,7 @@ curl -i http://127.0.0.1:8080/healthz
 curl -i http://127.0.0.1:8080/readyz
 ```
 
-`/healthz` answers `200` with `"status": "ok"` while the process is up; it never touches the database. `/readyz` answers `200` with `"status": "ready"` when the database answers and holds every migration this server holds, and `503` with the error code `UNAVAILABLE` otherwise. Both are outside `/api/v1` and need no credentials.
+`/healthz` answers `200` with `"status": "ok"` while the process is up; it never touches the database. `/readyz` answers `200` with `"status": "ready"` when the database answers `SELECT 1` within the readiness timeout and the newest migration recorded as successful in `_sqlx_migrations` is at least as new as the newest one this server embeds (`crates/erpcraft-server/src/health/handlers.rs`), and `503` with the error code `UNAVAILABLE` otherwise. It compares those two versions only: not each migration, and not their contents. For the full check, run `erpcraft-admin migrate --status` (step 3). Both routes are outside `/api/v1` and need no credentials.
 
 ## 9. Sign in with the desktop program
 

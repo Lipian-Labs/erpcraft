@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use common::{MIGRATIONS, NotAsked, PASSWORD, Piped, TestDb, migrated_by_admin, own_connection};
 use erpcraft_admin::cli::{DEFAULT_ROLE, NewAdminUser};
-use erpcraft_admin::migrate::{apply, embedded, read_status};
+use erpcraft_admin::migrate::{apply, read_status};
 use erpcraft_admin::privileges::MissingPrivilege;
 use erpcraft_admin::tenant::{Tenant, create_tenant, list_tenants};
 use erpcraft_admin::user::create_user;
@@ -38,8 +38,21 @@ fn new_user(tenant: &str, roles: &[&str]) -> NewAdminUser {
     }
 }
 
+/// The versions of erpcraft-db's migration files, read from their names (`<version>_<name>.sql`),
+/// oldest first: the expected values, independent of the program's own list.
 fn versions() -> Vec<i64> {
-    embedded().iter().map(|migration| migration.version).collect()
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../erpcraft-db/migrations");
+    let mut versions: Vec<i64> = std::fs::read_dir(&folder)
+        .expect("read erpcraft-db's migrations folder")
+        .map(|entry| entry.expect("a folder entry").file_name().into_string().expect("a name"))
+        .filter(|name| name.ends_with(".sql") && !name.ends_with(".down.sql"))
+        .map(|name| {
+            let (version, _) = name.split_once('_').expect("a <version>_<name>.sql file");
+            version.parse().expect("a numeric version")
+        })
+        .collect();
+    versions.sort_unstable();
+    versions
 }
 
 /// Users of `tenant` with [`EMAIL`].

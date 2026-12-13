@@ -195,7 +195,12 @@ mod tests {
         let (exit, out, err) = run_offline(&["tenant", "drop"]);
         assert_eq!(exit, Exit::Usage);
         assert_eq!(out, "");
-        assert_eq!(err, format!("error: unknown subcommand `drop` of `tenant`\n{USAGE_ADVICE}\n"));
+        assert_eq!(
+            err,
+            format!(
+                "error: unknown subcommand of `tenant`; it takes create, list\n{USAGE_ADVICE}\n"
+            )
+        );
     }
 
     #[test]

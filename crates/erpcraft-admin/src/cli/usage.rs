@@ -19,7 +19,8 @@ Usage:
 
 The database URL is read from ERPCRAFT_ADMIN_DATABASE_URL, never from an argument. Its role must
 be the migration runner: a superuser, or a role that owns the database and its schema and holds
-erpcraft_owner WITH SET TRUE (docs/setup.md).
+erpcraft_owner WITH SET TRUE (docs/setup.md). A URL to another machine must name its sslmode
+(sslmode=verify-full, or a weaker mode on purpose).
 
 The password of `user create` is asked for at the terminal, twice, without echo; when standard
 input is not a terminal, it is its first line. Never an argument or an environment variable.

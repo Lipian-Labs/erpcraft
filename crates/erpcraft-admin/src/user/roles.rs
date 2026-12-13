@@ -10,8 +10,13 @@ use crate::cli::NewAdminUser;
 use crate::error::AdminError;
 use crate::tenant::find_tenant;
 
-/// Role `$2` of tenant `$1`: its id and whether it is disabled.
-const FIND_ROLE: &str = "SELECT id, disabled FROM \"role\" WHERE tenant_id = $1 AND role_name = $2";
+/// Role `$2` of tenant `$1`: its id and whether it is disabled, its row locked `FOR SHARE` until
+/// the transaction ends. That lock conflicts with every `UPDATE` and `DELETE` of the row, so the
+/// role cannot be disabled, renamed or removed between this check and the commit of the grant;
+/// `FOR KEY SHARE` (what the foreign key takes) would let `disabled` change. The owner role,
+/// which runs this, owns the table, so it holds the `UPDATE` privilege the lock needs.
+const FIND_ROLE: &str =
+    "SELECT id, disabled FROM \"role\" WHERE tenant_id = $1 AND role_name = $2 FOR SHARE";
 
 /// Gives user `$2` of tenant `$1` role `$4` as row `$3`.
 const GRANT_ROLE: &str =

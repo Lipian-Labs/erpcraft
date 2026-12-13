@@ -71,11 +71,33 @@ fn roles_are_kept_in_order_once_each() {
 }
 
 #[test]
-fn help_and_version_are_read_anywhere_they_belong() {
-    assert_eq!(read(&["--help"]), Ok(Command::Help));
-    assert_eq!(read(&["help"]), Ok(Command::Help));
-    assert_eq!(read(&["user", "create", "-h"]), Ok(Command::Help));
+fn help_and_version_are_read_where_a_command_or_option_is_expected() {
+    for words in [
+        &["--help"][..],
+        &["help"],
+        &["-h"],
+        &["tenant", "-h"],
+        &["user", "--help"],
+        &["user", "create", "-h"],
+        &["user", "create", "--tenant", "Acme", "--help"],
+        &["tenant", "list", "-h"],
+        &["migrate", "--status", "-h"],
+        &["--version", "-h"],
+    ] {
+        assert_eq!(read(words), Ok(Command::Help), "{words:?}");
+    }
     assert_eq!(read(&["--version"]), Ok(Command::Version));
+}
+
+#[test]
+fn help_words_as_option_values_are_values() {
+    let expected = Command::TenantCreate { name: "-h".to_owned() };
+    assert_eq!(read(&["tenant", "create", "--name", "-h"]), Ok(expected));
+    let expected = Command::TenantCreate { name: "--help".to_owned() };
+    assert_eq!(read(&["tenant", "create", "--name=--help"]), Ok(expected));
+    let words = ["user", "create", "--tenant", "Acme", "--email", "-h", "--full-name", "Ana"];
+    let Ok(Command::UserCreate(user)) = read(&words) else { panic!("a user command") };
+    assert_eq!(user.email, "-h");
 }
 
 #[test]
@@ -83,8 +105,8 @@ fn missing_commands_and_subcommands_are_named() {
     assert_eq!(read(&[]), Err(UsageError::MissingCommand));
     assert_eq!(read(&["tenant"]), Err(UsageError::MissingSubcommand("tenant")));
     assert_eq!(read(&["user"]), Err(UsageError::MissingSubcommand("user")));
-    assert_eq!(read(&["migrat"]), Err(UsageError::UnknownCommand("migrat".to_owned())));
-    let unknown = UsageError::UnknownSubcommand { command: "tenant", word: "drop".to_owned() };
+    assert_eq!(read(&["migrat"]), Err(UsageError::UnknownCommand));
+    let unknown = UsageError::UnknownSubcommand { command: "tenant", takes: "create, list" };
     assert_eq!(read(&["tenant", "drop"]), Err(unknown));
 }
 
@@ -126,9 +148,30 @@ fn a_switch_given_a_value_is_refused() {
 fn unknown_options_are_named_without_their_values() {
     let error = read(&["tenant", "list", "--colour=red"]).unwrap_err();
     let expected =
-        UsageError::UnknownOption { command: "tenant list", option: "--colour".to_owned() };
+        UsageError::UnknownOption { command: "tenant list", takes: "no options".to_owned() };
     assert_eq!(error, expected);
-    assert!(!error.to_string().contains("red"));
+    assert!(!error.to_string().contains("colour"));
+    let error = read(&["tenant", "create", "--nmae", "Acme"]).unwrap_err();
+    assert_eq!(error.to_string(), "`tenant create` does not take that option; it takes --name");
+}
+
+#[test]
+fn no_usage_error_repeats_a_typed_word() {
+    let secret = "hunter2-secret";
+    let dashed = format!("--{secret}");
+    let cases: [Vec<&str>; 6] = [
+        vec![secret],
+        vec![&dashed],
+        vec!["tenant", secret],
+        vec!["user", &dashed],
+        vec!["tenant", "list", &dashed],
+        vec!["migrate", secret],
+    ];
+    for words in cases {
+        let error = read(&words).unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("hunter2"), "{words:?}: {shown}");
+    }
 }
 
 #[test]
@@ -142,10 +185,13 @@ fn a_stray_word_is_refused_without_repeating_it() {
 #[test]
 fn a_password_option_is_refused_without_repeating_it() {
     for word in ["--password", "--password=hunter2-secret", "--password-file"] {
-        let words = ["user", "create", "--tenant", "Acme", word];
-        let error = read(&words).unwrap_err();
-        assert_eq!(error, UsageError::PasswordArgument, "{word}");
-        assert!(!error.to_string().contains("hunter2"));
+        let in_place = ["user", "create", "--tenant", "Acme", word];
+        // Where a command or subcommand is expected too, not only among the options.
+        for words in [&in_place[..], &[word], &["user", word], &["tenant", "create", word]] {
+            let error = read(words).unwrap_err();
+            assert_eq!(error, UsageError::PasswordArgument, "{words:?}");
+            assert!(!format!("{error} {error:?}").contains("hunter2"));
+        }
     }
 }
 

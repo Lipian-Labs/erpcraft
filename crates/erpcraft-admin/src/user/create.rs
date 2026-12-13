@@ -6,7 +6,8 @@
 //!   command that was going to fail.
 //! - The password goes through erpcraft-auth's `prepare_password`, the policy and the argon2id
 //!   hashing the server uses, before the transaction starts: no lock is held while argon2 runs.
-//! - One transaction, acting as `erpcraft_owner`, looks the tenant and roles up again, creates
+//! - One transaction, acting as `erpcraft_owner`, looks the tenant and roles up again (the
+//!   role rows locked `FOR SHARE`, so none is disabled or removed before the commit), creates
 //!   the user (`create_user_on`), stores the hash and revokes any session (`set_password_on`,
 //!   through `user_set_password_hash`) and gives the roles. It commits all of it or nothing: a
 //!   refused email, an unknown role or a failure leaves no user behind.
