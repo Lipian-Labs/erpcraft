@@ -4,12 +4,13 @@
 //! `If-Match` go through and answer the new version, with a stale one they are refused with
 //! `412 PRECONDITION_FAILED` and change nothing, by name, by id and on the single record; an
 //! `If-Match` that is not one strong tag is a bad request; a record the caller may not read is
-//! still answered as missing whatever `If-Match` says; and a replayed write answers the `ETag`
-//! of its first answer. Built only with `--features postgres-tests`.
+//! still answered as missing whatever `If-Match` says, and so is a stale version to a caller who
+//! may write or delete a record but not read it; and a replayed write answers the `ETag` of its
+//! first answer. Built only with `--features postgres-tests`.
 //!
-//! The expected tags are read from the database's `modified_at` (microseconds since the epoch,
-//! the version's definition in `erpcraft_api::RecordVersion`'s contract), or compared between
-//! answers; none is computed by the server's code.
+//! The expected tags are built from the record's id and the database's `modified_at`
+//! (microseconds since the epoch: the version `erpcraft-records` defines; clients treat it as
+//! opaque), or compared between answers; none is computed by the server's code.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -45,7 +46,8 @@ async fn manager(fixture: &Fixture) -> User {
     fixture.user("manager@example.com", &["System Manager"]).await
 }
 
-/// The strong tag of company `id`'s stored `modified_at`, read as the superuser.
+/// The strong tag of company `id`'s version, `<id>.<micros>` from its stored `modified_at`, read
+/// as the superuser.
 async fn company_tag(fixture: &Fixture, id: i64) -> String {
     let micros: i64 = sqlx::query_scalar(
         "SELECT (extract(epoch FROM modified_at) * 1000000)::bigint FROM company \
@@ -56,7 +58,7 @@ async fn company_tag(fixture: &Fixture, id: i64) -> String {
     .fetch_one(&fixture.db.pool)
     .await
     .unwrap();
-    format!("\"{micros}\"")
+    format!("\"{id}.{micros}\"")
 }
 
 /// The tenant's stored time zone, read as the superuser.
@@ -237,6 +239,51 @@ async fn a_hidden_record_with_if_match_still_reads_as_missing() {
         let dropped = write_if(&fixture, &user, (Method::DELETE, &path), (None, &key, tag)).await;
         assert_eq!((dropped.status, dropped.code()), missing, "{tag}: {dropped:?}");
     }
+    fixture.finish().await;
+}
+
+/// Makes role `role_name` whose one right on companies is Write and Delete without Read,
+/// through the owner's connection (the application role may not write roles or rules).
+async fn blind_writer_role(fixture: &Fixture, role_name: &str) {
+    sqlx::query("INSERT INTO \"role\" (tenant_id, name, role_name) VALUES ($1, $2, $2)")
+        .bind(TENANT)
+        .bind(role_name)
+        .execute(&fixture.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO permission_rule \
+           (tenant_id, name, \"role\", record_type, \"read\", \"write\", \"delete\") \
+         SELECT $1, 'blind-company-writer', id, 'company', false, true, true \
+           FROM \"role\" WHERE tenant_id = $1 AND role_name = $2",
+    )
+    .bind(TENANT)
+    .bind(role_name)
+    .execute(&fixture.db.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_stale_version_is_missing_to_a_caller_who_may_write_but_not_read() {
+    let fixture = Fixture::new().await;
+    blind_writer_role(&fixture, "Blind Writer").await;
+    let user = fixture.user("blind@example.com", &["Blind Writer"]).await;
+    let patch = json!({ "tax_id": "X-1" });
+    let missing = (StatusCode::NOT_FOUND, Some("NOT_FOUND"));
+    let by_id = format!("{COMPANIES}/by-id/{COMPANY}");
+    for (step, path) in [TEST_CO, by_id.as_str(), "/api/v1/companies/No%20Such"].iter().enumerate()
+    {
+        let key = format!("blind-{step}");
+        let refused =
+            write_if(&fixture, &user, (Method::PATCH, path), (Some(&patch), &key, STALE)).await;
+        assert_eq!((refused.status, refused.code()), missing, "{path}: {refused:?}");
+        let key = format!("blind-drop-{step}");
+        let dropped = write_if(&fixture, &user, (Method::DELETE, path), (None, &key, STALE)).await;
+        assert_eq!((dropped.status, dropped.code()), missing, "{path}: {dropped:?}");
+    }
+    assert_eq!(test_co_tax_id(&fixture).await, None);
+    assert_eq!(fixture.company_id("Test Co").await, Some(COMPANY));
     fixture.finish().await;
 }
 

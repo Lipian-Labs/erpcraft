@@ -186,7 +186,11 @@ async fn attempt(
         Claimed::Reused => return Err(ServerError::IdempotencyKeyReused),
     }
     let reply = match apply(state, &mut tx, (context, plan)).await {
-        Err(ServerError::Records(refusal @ RecordError::Refused(_))) => {
+        // A stale version is answered like a refusal: to a caller who may not read the record
+        // it would tell that the record exists, so it is hidden as missing then.
+        Err(ServerError::Records(
+            refusal @ (RecordError::Refused(_) | RecordError::PreconditionFailed),
+        )) => {
             return Err(refused_write(state, &mut tx, (context, refusal)).await);
         }
         outcome => outcome?,

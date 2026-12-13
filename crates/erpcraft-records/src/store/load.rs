@@ -13,7 +13,7 @@ use crate::error::RecordError;
 use crate::scope::Key;
 use crate::shape::{ChildTable, ColumnKind, Shape};
 use crate::sql::{
-    lock_record, read_columns, read_record, read_stamp, select_by_id, select_id_by_name,
+    lock_record, read_columns, read_micros, read_record, select_by_id, select_id_by_name,
     select_rows, select_single, select_single_links,
 };
 use crate::version::Stamp;
@@ -74,7 +74,8 @@ pub(crate) async fn load_record(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(RecordError::NotFound)?;
-    let stamp = read_stamp(&row, ID_AND_NAME.saturating_add(shape.columns.len()))?;
+    let micros = read_micros(&row, ID_AND_NAME.saturating_add(shape.columns.len()))?;
+    let stamp = Stamp::of_record(id, micros);
     let mut records = vec![read_record(&row, &shape.columns)?];
     attach_rows(conn, shape, (tenant, &mut records)).await?;
     let record = records.pop().map(|(_, record)| record).ok_or(RecordError::NotFound)?;
@@ -98,7 +99,7 @@ pub(crate) async fn load_single(
         .ok_or(RecordError::NotFound)?;
     let mut record = Record::new();
     read_columns(&row, (&shape.columns, 0), &mut record)?;
-    let stamp = read_stamp(&row, shape.columns.len())?;
+    let stamp = Stamp::of_single(read_micros(&row, shape.columns.len())?);
     Ok(Loaded { record, stamp })
 }
 

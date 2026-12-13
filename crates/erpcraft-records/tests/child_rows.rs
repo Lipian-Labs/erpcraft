@@ -118,11 +118,12 @@ async fn a_change_of_rows_alone_moves_the_records_version_on() {
         .unwrap();
     let new = body(json!({"job_name": "Brackets", "company": "Test Co", "lines": [{"qty": 1}]}));
     let created = records.create(&mut tx, job, new).await.unwrap();
-    assert_eq!(created.version.as_str(), now.to_string());
+    let id = created.id.unwrap();
+    assert_eq!(created.version.as_str(), format!("{id}.{now}"));
     let rows = body(json!({"lines": [{"qty": 2}]}));
     let key = Key::Name("Brackets").expecting(Some(&created.version));
     let changed = records.update(&mut tx, job, (key, rows)).await.unwrap();
-    assert_eq!(changed.version.as_str(), now.checked_add(1).unwrap().to_string());
+    assert_eq!(changed.version.as_str(), format!("{id}.{}", now.checked_add(1).unwrap()));
     let same = body(json!({"lines": [{"qty": 2}]}));
     let unchanged = records.update(&mut tx, job, (Key::Name("Brackets"), same)).await.unwrap();
     assert_eq!(unchanged.version, changed.version);
