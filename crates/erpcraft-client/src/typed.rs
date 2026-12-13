@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use erpcraft_api::{ListQuery, Record};
+use erpcraft_api::{ListQuery, Record, RecordVersion};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -15,6 +15,7 @@ use crate::error::ClientError;
 use crate::key::IdempotencyKey;
 use crate::path::RecordRef;
 use crate::records::{Page, Written};
+use crate::target::{Versioned, WriteTarget};
 
 /// A record type as a struct: what it is written as and read back into, and where it lives.
 pub trait ApiRecord: Serialize + DeserializeOwned {
@@ -64,16 +65,24 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
         from_record(self.client.read(T::PATH, record).await?)
     }
 
+    /// Reads one record with its version, as [`Client::read_versioned`].
+    ///
+    /// # Errors
+    /// As [`TypedRecords::read`].
+    pub async fn read_versioned(&self, record: RecordRef<'_>) -> Result<Versioned<T>, ClientError> {
+        versioned(self.client.read_versioned(T::PATH, record).await?)
+    }
+
     /// Replaces one record with `body`, as [`Client::replace`].
     ///
     /// # Errors
     /// As [`TypedRecords::create`] and [`Client::replace`].
     pub async fn replace(
         &self,
-        record: RecordRef<'_>,
+        target: impl Into<WriteTarget<'_>>,
         body: &T,
     ) -> Result<Written<T>, ClientError> {
-        typed(self.client.replace(T::PATH, record, &to_record(body)?).await?)
+        typed(self.client.replace(T::PATH, target, &to_record(body)?).await?)
     }
 
     /// Changes the fields `changes` holds, as [`Client::update`]: untyped, since a change names
@@ -83,18 +92,21 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// As [`Client::update`]; [`ClientError::Convert`] when the answer does not read as `T`.
     pub async fn update(
         &self,
-        record: RecordRef<'_>,
+        target: impl Into<WriteTarget<'_>>,
         changes: &Record,
     ) -> Result<Written<T>, ClientError> {
-        typed(self.client.update(T::PATH, record, changes).await?)
+        typed(self.client.update(T::PATH, target, changes).await?)
     }
 
     /// Deletes one record, as [`Client::delete`].
     ///
     /// # Errors
     /// As [`Client::delete`].
-    pub async fn delete(&self, record: RecordRef<'_>) -> Result<Written<()>, ClientError> {
-        self.client.delete(T::PATH, record).await
+    pub async fn delete(
+        &self,
+        target: impl Into<WriteTarget<'_>>,
+    ) -> Result<Written<()>, ClientError> {
+        self.client.delete(T::PATH, target).await
     }
 
     /// Reads the record of a single record type, as [`Client::read_single`].
@@ -105,6 +117,15 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
         from_record(self.client.read_single(T::PATH).await?)
     }
 
+    /// Reads the record of a single record type with its version, as
+    /// [`Client::read_single_versioned`].
+    ///
+    /// # Errors
+    /// As [`TypedRecords::read_single`].
+    pub async fn read_single_versioned(&self) -> Result<Versioned<T>, ClientError> {
+        versioned(self.client.read_single_versioned(T::PATH).await?)
+    }
+
     /// Replaces the record of a single record type, as [`Client::replace_single`].
     ///
     /// # Errors
@@ -112,6 +133,20 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// [`TypedRecords::create`].
     pub async fn replace_single(&self, body: &T) -> Result<Written<T>, ClientError> {
         typed(self.client.replace_single(T::PATH, &to_record(body)?).await?)
+    }
+
+    /// Replaces the record of a single record type if it still has version `expected`, as
+    /// [`Client::replace_single_expecting`].
+    ///
+    /// # Errors
+    /// As [`TypedRecords::replace_single`].
+    pub async fn replace_single_expecting(
+        &self,
+        expected: Option<&RecordVersion>,
+        body: &T,
+    ) -> Result<Written<T>, ClientError> {
+        let record = to_record(body)?;
+        typed(self.client.replace_single_expecting(T::PATH, expected, &record).await?)
     }
 }
 
@@ -144,9 +179,14 @@ fn read_as<T: DeserializeOwned>(
 /// A write's answer read as `T`. The change is committed by now, so a failure keeps the
 /// write's key: sending it again with that key gives back the same answer.
 fn typed<T: DeserializeOwned>(written: Written<Record>) -> Result<Written<T>, ClientError> {
-    let Written { data, replayed, idempotency_key } = written;
+    let Written { data, replayed, version, idempotency_key } = written;
     let data = read_as(data, idempotency_key.as_ref())?;
-    Ok(Written { data, replayed, idempotency_key })
+    Ok(Written { data, replayed, version, idempotency_key })
+}
+
+/// A record read with its version, read as `T`.
+fn versioned<T: DeserializeOwned>(read: Versioned<Record>) -> Result<Versioned<T>, ClientError> {
+    Ok(Versioned { data: from_record(read.data)?, version: read.version })
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use std::time::Duration;
 use reqwest::{Method, Url};
 use serde::Serialize;
 
-use crate::credentials::Credentials;
+use crate::credentials::{Credentials, Store};
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
 use crate::retry::RetryPolicy;
@@ -39,6 +39,9 @@ pub struct Client {
     session: Arc<SessionState>,
     /// The idempotency key record writes use, when the caller gave one.
     record_key: Option<IdempotencyKey>,
+    /// The lineage of the credentials this clone may sign with, for a [`crate::BoundClient`]'s
+    /// clone; `None` signs with whatever credentials the store holds.
+    binding: Option<u64>,
 }
 
 impl Client {
@@ -80,6 +83,7 @@ impl Client {
             transport,
             session: Arc::new(SessionState::new()),
             record_key: None,
+            binding: None,
         })
     }
 
@@ -135,16 +139,42 @@ impl Client {
         path: &str,
         (signature, body): (Signature, Option<Vec<u8>>),
     ) -> Call {
-        Call { method, url: format!("{}{path}", self.base), signature, body }
+        Call { method, url: format!("{}{path}", self.base), signature, body, precondition: None }
     }
 
-    /// The bearer signature of a record call.
+    /// The bearer signature of a record call. A bound clone checks that the store still holds
+    /// its lineage's credentials and reads them under the same lock, so it never signs with a
+    /// successor's.
     ///
     /// # Errors
+    /// [`ClientError::SessionChanged`] for a bound clone whose credentials were replaced;
     /// [`ClientError::NotSignedIn`] without credentials.
     pub(crate) fn signed(&self) -> Result<Signature, ClientError> {
-        let bearer = self.session.with(|store| store.credentials().bearer());
-        bearer.map(Signature::Bearer).ok_or(ClientError::NotSignedIn)
+        self.session.with(|store| {
+            self.check_binding(store)?;
+            store.credentials().bearer().map(Signature::Bearer).ok_or(ClientError::NotSignedIn)
+        })
+    }
+
+    /// Whether `store` still holds the credentials this clone is bound to (always, unbound).
+    ///
+    /// # Errors
+    /// [`ClientError::SessionChanged`] when a sign-in, sign-out or API key replaced them.
+    pub(crate) fn check_binding(&self, store: &Store) -> Result<(), ClientError> {
+        match self.binding {
+            Some(lineage) if store.stamp().lineage != lineage => Err(ClientError::SessionChanged),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    /// Whether this clone is bound to one lineage's credentials.
+    pub(crate) fn is_bound(&self) -> bool {
+        self.binding.is_some()
+    }
+
+    /// A clone bound to the lineage `lineage`: it signs and refreshes only with its credentials.
+    pub(crate) fn bound_to(&self, lineage: u64) -> Self {
+        Self { binding: Some(lineage), ..self.clone() }
     }
 
     /// The state clones share.

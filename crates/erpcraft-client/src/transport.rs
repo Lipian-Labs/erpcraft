@@ -27,7 +27,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use erpcraft_api::REQUEST_ID_HEADER;
+use erpcraft_api::{ETAG_HEADER, REQUEST_ID_HEADER, RecordVersion};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::elapsed::{CallStart, Elapsed};
@@ -203,6 +203,8 @@ impl Transport {
         let request_id = header(response.headers(), REQUEST_ID_HEADER);
         let replayed =
             header(response.headers(), REPLAYED_HEADER).is_some_and(|value| value == "true");
+        let version = header(response.headers(), ETAG_HEADER)
+            .and_then(|value| RecordVersion::from_entity_tag(&value));
         let too_large = || ClientError::BodyTooLarge {
             status,
             limit: self.max_body,
@@ -216,7 +218,7 @@ impl Transport {
             .await
             .map_err(|error| transport_error(error, prepared))?
             .ok_or_else(too_large)?;
-        Ok(Answer { status, request_id, replayed, body, key: prepared.key.clone() })
+        Ok(Answer { status, request_id, replayed, version, body, key: prepared.key.clone() })
     }
 }
 
@@ -381,6 +383,7 @@ mod tests {
             url: "http://127.0.0.1/api/v1/auth/refresh".to_owned(),
             signature: crate::wire::Signature::Anonymous,
             body: None,
+            precondition: None,
         };
         let key = crate::key::IdempotencyKey::parse("k-1").unwrap();
         assert!(is_replayable(&crate::wire::prepare(call(reqwest::Method::GET), None)));

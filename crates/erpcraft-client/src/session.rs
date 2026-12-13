@@ -21,7 +21,12 @@
 //! - **A lost refresh spends the token.** When a refresh may have reached the server but its
 //!   answer did not arrive whole, the server may have rotated the token, and presenting it
 //!   again would look like reuse; the session is marked before the next refresh's turn, and
-//!   refreshing it gives [`ClientError::RefreshSpent`] without asking the server.
+//!   refreshing it gives [`ClientError::RefreshSpent`] without asking the server. The failing
+//!   refresh's own error says so too: [`ClientError::refresh_token_spent`] is true for it.
+//! - **A bound client refreshes only its own session.** The refresh of a
+//!   [`crate::BoundClient`] takes its ticket only while the store holds its lineage, under the
+//!   same lock, and fails with [`ClientError::SessionChanged`] once a sign-in, sign-out or API
+//!   key replaced it.
 //! - **Sign-out always signs out here.** The credentials are forgotten first; unless the server
 //!   answered with a refusal, the error carries a [`Revocation`] for [`Client::revoke`] to try
 //!   again.
@@ -118,10 +123,18 @@ impl Client {
     /// [`ClientError::CredentialsChanged`] when a sign-out, sign-in or API key replaced the
     /// session meanwhile; [`ClientError::RefreshSpent`] when an earlier refresh may have spent
     /// the token without its answer arriving; [`ClientError::Api`] with `UNAUTHENTICATED` when
-    /// the refresh token was used or expired.
+    /// the refresh token was used or expired. [`ClientError::refresh_token_spent`] tells, for
+    /// any of these, whether the session's refresh token may be presented again.
     pub async fn refresh(&self) -> Result<SessionResponse, ClientError> {
-        let ticket = self.session_state().with(|store| store.refresh_ticket());
-        self.refresh_with(ticket.ok_or(ClientError::NotSignedIn)?).await
+        let ticket = self.session_state().with(|store| {
+            self.check_binding(store)?;
+            store.refresh_ticket().ok_or(ClientError::NotSignedIn)
+        })?;
+        let refreshed = self.refresh_with(ticket).await;
+        refreshed.map_err(|error| match error {
+            ClientError::CredentialsChanged if self.is_bound() => ClientError::SessionChanged,
+            other => other,
+        })
     }
 
     /// An automatic refresh, after the server refused the credentials stamped `refused`: as
@@ -261,8 +274,27 @@ fn may_have_rotated(error: &ClientError) -> bool {
     }
 }
 
+impl ClientError {
+    /// For an error of [`Client::refresh`]: whether the session's refresh token may have been
+    /// spent, so the client will not present it again ([`ClientError::RefreshSpent`] from then
+    /// on) and only a new sign-in gives a new session. True for [`ClientError::RefreshSpent`]
+    /// and for a refresh that may have reached the server without its answer arriving whole (no
+    /// answer, a body cut short, unread or too large, a `5xx`). False when the token was
+    /// certainly not presented (nothing could be sent, no session, the credentials replaced
+    /// meanwhile) or the server refused it with a client status, rotating nothing: the server's
+    /// code then says whether the token is still good (`UNAUTHENTICATED`: used or expired).
+    /// For an error of any other call it says nothing of the refresh token.
+    pub fn refresh_token_spent(&self) -> bool {
+        match self {
+            Self::RefreshSpent => true,
+            Self::NotSignedIn | Self::CredentialsChanged | Self::SessionChanged => false,
+            other => may_have_rotated(other),
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use erpcraft_api::{ApiError, ErrorCode};
 
     use super::*;
@@ -290,7 +322,7 @@ mod tests {
         assert!(matches!(state.with(|store| store.after_wait(&ticket)), AfterWait::Proceed));
     }
 
-    fn revocation() -> Revocation {
+    pub(crate) fn revocation() -> Revocation {
         Revocation { tenant: "acme".to_owned(), access_token: "secret-access".to_owned() }
     }
 
@@ -335,7 +367,9 @@ mod tests {
         ];
         for error in lost {
             assert!(may_have_rotated(&error), "{error:?}");
+            assert!(error.refresh_token_spent(), "{error:?}");
         }
+        assert!(ClientError::RefreshSpent.refresh_token_spent());
     }
 
     #[test]
@@ -345,6 +379,16 @@ mod tests {
         let unsent = ClientError::Transport { source: unbuilt, idempotency_key: None };
         assert!(!may_have_rotated(&unsent));
         assert!(!may_have_rotated(&unauthenticated(401)));
+        let usable = [
+            unsent,
+            unauthenticated(401),
+            ClientError::NotSignedIn,
+            ClientError::CredentialsChanged,
+            ClientError::SessionChanged,
+        ];
+        for error in usable {
+            assert!(!error.refresh_token_spent(), "{error:?}");
+        }
     }
 
     fn unauthenticated(status: u16) -> ClientError {

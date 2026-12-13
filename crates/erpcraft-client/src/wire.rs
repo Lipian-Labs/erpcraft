@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Requests and answers as data, with no network: [`Prepared`] is everything one call sends
-//! (built once, sent again unchanged on a retry, idempotency key included), and [`decode`] turns
-//! an [`Answer`] into the envelope's data or a [`ClientError`].
+//! (built once, sent again unchanged on a retry, idempotency key and `If-Match` included), and
+//! [`decode`] turns an [`Answer`] into the envelope's data, with the record's version from its
+//! `ETag`, or a [`ClientError`].
 
-use erpcraft_api::{Envelope, IDEMPOTENCY_KEY_HEADER, Meta, TENANT_HEADER};
+use erpcraft_api::{
+    Envelope, IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, Meta, RecordVersion, TENANT_HEADER,
+};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 
@@ -57,6 +60,8 @@ pub(crate) struct Call {
     pub(crate) signature: Signature,
     /// The JSON body, if any.
     pub(crate) body: Option<Vec<u8>>,
+    /// The version a write expects the record to have (`If-Match`); `None` for no check.
+    pub(crate) precondition: Option<RecordVersion>,
 }
 
 /// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key.
@@ -76,6 +81,9 @@ pub(crate) fn prepare(call: Call, key: Option<IdempotencyKey>) -> Prepared {
     if let Some(key) = &key {
         headers.push((IDEMPOTENCY_KEY_HEADER, key.as_str().to_owned()));
     }
+    if let Some(version) = &call.precondition {
+        headers.push((IF_MATCH_HEADER, version.to_entity_tag()));
+    }
     Prepared { method: call.method, url: call.url, headers, body: call.body, key }
 }
 
@@ -93,6 +101,9 @@ pub(crate) struct Answer {
     pub(crate) request_id: Option<String>,
     /// Whether the server replayed an earlier answer for the same idempotency key.
     pub(crate) replayed: bool,
+    /// The record's version, from the `ETag` header; `None` without one or for one that is not
+    /// a single strong tag.
+    pub(crate) version: Option<RecordVersion>,
     /// The body.
     pub(crate) body: Vec<u8>,
     /// The idempotency key the request was sent with.
@@ -108,6 +119,8 @@ pub(crate) struct Reply<T> {
     pub(crate) meta: Option<Meta>,
     /// Whether the server replayed an earlier answer for the same idempotency key.
     pub(crate) replayed: bool,
+    /// The record's version, from the answer's `ETag`.
+    pub(crate) version: Option<RecordVersion>,
     /// The idempotency key the request was sent with.
     pub(crate) key: Option<IdempotencyKey>,
 }
@@ -121,12 +134,12 @@ pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<Reply<T>, Cl
     if !SUCCESS.contains(&answer.status) {
         return Err(failure(answer));
     }
-    let Answer { status, replayed, key, body, .. } = answer;
+    let Answer { status, replayed, version, key, body, .. } = answer;
     let undecoded = |source| ClientError::Decode { status, source, idempotency_key: key.clone() };
     let envelope: Envelope<T> =
         serde_json::from_slice(&body).map_err(|source| undecoded(Some(source)))?;
     let data = envelope.data.ok_or_else(|| undecoded(None))?;
-    Ok(Reply { data, meta: Some(envelope.meta), replayed, key })
+    Ok(Reply { data, meta: Some(envelope.meta), replayed, version, key })
 }
 
 /// A successful answer with no data (`204`, or a body that is ignored).
@@ -144,7 +157,13 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
             .ok()
             .map(|envelope| envelope.meta)
     };
-    Ok(Reply { data: (), meta, replayed: answer.replayed, key: answer.key })
+    Ok(Reply {
+        data: (),
+        meta,
+        replayed: answer.replayed,
+        version: answer.version,
+        key: answer.key,
+    })
 }
 
 /// The error of a failed answer: the server's error envelope, or just its status.
@@ -169,7 +188,7 @@ mod tests {
     fn answer(status: u16, body: &serde_json::Value) -> Answer {
         let body = serde_json::to_vec(body).unwrap();
         let request_id = Some("header-id".to_owned());
-        Answer { status, request_id, replayed: false, body, key: Some(key()) }
+        Answer { status, request_id, replayed: false, version: None, body, key: Some(key()) }
     }
 
     fn key() -> IdempotencyKey {
@@ -188,19 +207,35 @@ mod tests {
             url: "https://erp.example/api/v1/companies".to_owned(),
             signature: Signature::Bearer(bearer),
             body: Some(b"{}".to_vec()),
+            precondition: None,
         };
         let prepared = prepare(call, Some(key()));
         assert_eq!(header(&prepared, "authorization"), Some("Bearer t0k"));
         assert_eq!(header(&prepared, TENANT_HEADER), Some("acme"));
         assert_eq!(header(&prepared, IDEMPOTENCY_KEY_HEADER), Some("k1"));
         assert_eq!(header(&prepared, "content-type"), Some(JSON));
+        assert_eq!(header(&prepared, IF_MATCH_HEADER), None);
         assert!(is_write(&Method::DELETE) && !is_write(&Method::GET));
+    }
+
+    #[test]
+    fn a_write_that_expects_a_version_carries_it_as_one_strong_tag() {
+        let call = Call {
+            method: Method::PATCH,
+            url: "https://erp.example/api/v1/companies/Acme".to_owned(),
+            signature: Signature::Anonymous,
+            body: None,
+            precondition: RecordVersion::new("1765612345678901"),
+        };
+        let prepared = prepare(call, Some(key()));
+        assert_eq!(header(&prepared, IF_MATCH_HEADER), Some("\"1765612345678901\""));
     }
 
     #[test]
     fn sign_in_carries_no_credentials_and_refresh_only_the_tenant() {
         let url = "https://erp.example/api/v1/auth/sign-in".to_owned();
-        let call = Call { method: Method::POST, url, signature: Signature::Anonymous, body: None };
+        let signature = Signature::Anonymous;
+        let call = Call { method: Method::POST, url, signature, body: None, precondition: None };
         let prepared = prepare(call.clone(), None);
         assert_eq!(header(&prepared, "authorization"), None);
         assert_eq!(header(&prepared, TENANT_HEADER), None);
@@ -218,6 +253,37 @@ mod tests {
         let reply: Reply<Record> = decode(answer(200, &body)).unwrap();
         assert_eq!(reply.data.get("name"), Some(&json!("Acme")));
         assert_eq!(reply.meta.map(|meta| meta.request_id).as_deref(), Some("r1"));
+        assert_eq!(reply.version, None);
+        let versioned = Answer { version: RecordVersion::new("v7"), ..answer(200, &body) };
+        let reply: Reply<Record> = decode(versioned).unwrap();
+        assert_eq!(reply.version, RecordVersion::new("v7"));
+    }
+
+    #[test]
+    fn a_stale_version_becomes_an_api_error_with_its_code_and_key() {
+        let body = json!({"data": null, "meta": {"request_id": "r4", "cursor": null,
+            "has_more": null}, "error": {"code": "PRECONDITION_FAILED",
+            "message": "Read it again.", "details": []}});
+        let refused = decode::<Record>(answer(412, &body));
+        let Err(error @ ClientError::Api { status: 412, .. }) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(error.code(), Some(ErrorCode::PreconditionFailed));
+        assert_eq!(error.idempotency_key(), Some(&key()));
+        assert!(!error.outcome_unknown());
+    }
+
+    #[test]
+    fn an_error_code_this_client_does_not_know_keeps_only_the_status() {
+        let body = json!({"data": null, "meta": {"request_id": "r5", "cursor": null,
+            "has_more": null}, "error": {"code": "SOMETHING_NEWER", "message": "New.",
+            "details": []}});
+        let refused = decode::<Record>(answer(409, &body));
+        let Err(ClientError::Http { status, request_id, idempotency_key }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((status, request_id.as_deref()), (409, Some("header-id")));
+        assert_eq!(idempotency_key, Some(key()));
     }
 
     #[test]
@@ -264,8 +330,14 @@ mod tests {
 
     #[test]
     fn no_content_is_success_and_a_replay_is_reported() {
-        let empty =
-            Answer { status: 204, request_id: None, replayed: true, body: Vec::new(), key: None };
+        let empty = Answer {
+            status: 204,
+            request_id: None,
+            replayed: true,
+            version: None,
+            body: Vec::new(),
+            key: None,
+        };
         let reply = decode_empty(empty).unwrap();
         assert!(reply.replayed && reply.meta.is_none());
         let refused = decode_empty(answer(404, &json!(null)));

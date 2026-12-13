@@ -2,7 +2,8 @@
 //! [`ClientError`]: why a call failed, kept apart by who failed. The server's answer (an
 //! [`ApiError`] with its HTTP status and request id), an answer that is not the API's envelope,
 //! the transport, and the client's own refusals before anything is sent. A failed write carries
-//! the idempotency key it was sent with, so the same change can be sent again later.
+//! the idempotency key it was sent with, so the same change can be sent again later, and
+//! [`ClientError::outcome_unknown`] says whether it may have been applied.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -125,6 +126,11 @@ pub enum ClientError {
     /// session it refreshed; the pair was dropped and the newer credentials kept.
     #[error("the credentials changed while the session was being refreshed")]
     CredentialsChanged,
+    /// A [`crate::BoundClient`]'s session was replaced by a sign-in, a sign-out or an API key
+    /// since it was bound, so it signs and refreshes nothing more; nothing was sent. Bind again
+    /// ([`crate::Client::bound`]) to work with the credentials the client holds now.
+    #[error("the session this call was bound to has been replaced")]
+    SessionChanged,
     /// Signing out happened locally, but the server did not end the session for certain (the
     /// request was not sent, not answered, or answered with a failure), so the session may still
     /// be live there: pass `revocation` to [`crate::Client::revoke`] to try again.
@@ -261,6 +267,30 @@ impl ClientError {
         }
     }
 
+    /// Whether the request may or may not have taken effect: true exactly when nothing tells
+    /// either way. That is when no answer came for a request that may have been sent
+    /// ([`ClientError::Transport`] but for a failure before sending), and when the only answer
+    /// is a server error status (`5xx`, with or without the API's envelope, its body read or
+    /// not). An answer with a success status means it was applied (a body that could not be
+    /// read or converted then does not change that); a refusal with any other status (`4xx`,
+    /// `412` included) means it was not; and an error before anything was sent, or of the
+    /// change feed, means nothing was done. When it is true for a write, send it again with
+    /// its key ([`ClientError::idempotency_key`], which every such error of a record write
+    /// carries): the server applies it at most once and gives back its answer. Sign-in,
+    /// refresh and sign-out carry no key; for a refresh see
+    /// [`ClientError::refresh_token_spent`].
+    pub fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Api { status, .. }
+            | Self::Http { status, .. }
+            | Self::BodyUnread { status, .. }
+            | Self::BodyTooLarge { status, .. } => is_server_error(*status),
+            Self::Transport { source, .. } => !crate::transport::certainly_unsent(source),
+            Self::SignOutIncomplete { source, .. } => source.outcome_unknown(),
+            _ => false,
+        }
+    }
+
     /// Whether the server itself answered and refused the request (an API error with a client
     /// status other than `429`), so it certainly did not do it and will not on a retry. Every
     /// other failure (nothing sent, no answer, an answer lost or unread, the server failing or
@@ -274,6 +304,17 @@ impl ClientError {
         }
     }
 }
+
+/// Whether `status` is a server error (`5xx`), after which a request may or may not have
+/// taken effect.
+fn is_server_error(status: u16) -> bool {
+    const SERVER_ERRORS: std::ops::Range<u16> = 500..600;
+    SERVER_ERRORS.contains(&status)
+}
+
+#[cfg(test)]
+#[path = "outcome_tests.rs"]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {

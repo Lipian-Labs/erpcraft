@@ -28,12 +28,23 @@
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.
+//! - **Versions.** A read of one record ([`Client::read_versioned`]) and every write that gives
+//!   a record back ([`Written::version`]) carry its [`RecordVersion`], from the `ETag`. A
+//!   replace, update or delete states the version it expects through a [`WriteTarget`]
+//!   (`RecordRef::Name("Acme").expecting(version.as_ref())`), sent as `If-Match`; a record that
+//!   changed since comes back as [`ClientError::Api`] with `PRECONDITION_FAILED` (`412`), and
+//!   nothing was changed.
+//! - **Bound calls.** [`Client::bound`] gives a [`BoundClient`] whose calls sign and refresh only
+//!   with the session the client held then: once a sign-in, sign-out or API key replaced it,
+//!   they fail with [`ClientError::SessionChanged`] and send nothing.
 //! - **Record type descriptions.** [`Client::record_types`] lists the record types the caller
 //!   has any right on and [`Client::record_type`] describes one (list and form views, the
 //!   caller's rights, each field's access), for a UI's generic screens.
 //! - **Idempotent writes.** Every write sends an idempotency key, made once per call from the
 //!   system's random bytes and repeated on each retry; [`Written::replayed`] says when the
-//!   server answered from an earlier try.
+//!   server answered from an earlier try. [`ClientError::outcome_unknown`] says when a failed
+//!   write may or may not have been applied; every such error carries the write's key, to send
+//!   it again ([`Client::with_idempotency_key`]).
 //! - **Retries.** Only a failed connection, `503` and `429` are retried, waiting a doubling delay
 //!   or the server's `Retry-After` ([`RetryPolicy`]), and none starts past the call's deadline
 //!   ([`DEFAULT_MAX_ELAPSED`], ten minutes, by default); each try has a timeout on native targets.
@@ -42,27 +53,35 @@
 //!   record changed, or "read again"). Subscribe, wait for [`Subscription::live`], then read the
 //!   records. It reconnects and re-authenticates by itself, missing nothing.
 //! - **Errors.** [`ClientError`] keeps the server's error (code, message, fields, HTTP status and
-//!   request id) apart from transport, decoding and the client's own refusals.
+//!   request id) apart from transport, decoding and the client's own refusals. A failed refresh
+//!   says whether it may have spent the refresh token ([`ClientError::refresh_token_spent`]).
 
+mod bound;
 mod changes;
 mod client;
 mod credentials;
 mod elapsed;
 mod error;
 mod key;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod loopback;
 mod meta;
 mod path;
 mod records;
 mod retry;
 mod session;
+mod target;
 mod transport;
 mod typed;
 mod wire;
 
+pub use bound::BoundClient;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{
-    Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary, Target,
+    Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion,
+    Target,
 };
 pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;
@@ -70,5 +89,6 @@ pub use path::RecordRef;
 pub use records::{Page, Written};
 pub use retry::{DEFAULT_MAX_ELAPSED, RetryPolicy};
 pub use session::Revocation;
+pub use target::{Versioned, WriteTarget};
 pub use transport::DEFAULT_MAX_BODY;
 pub use typed::{ApiRecord, TypedRecords};
