@@ -61,8 +61,10 @@ use crate::service::AttachmentService;
 use crate::service::row::try_lock_content;
 use crate::store::ContentStore;
 
-/// What one sweep did.
+/// What one sweep did. A removal that failed is not an error of the sweep: it is counted in
+/// `failed`, with the first one's cause, and its content stays queued, so a caller must look.
 #[derive(Debug, Default)]
+#[must_use = "a sweep reports failed removals here, not as an error"]
 pub struct SweepReport {
     /// Contents removed from the store: no row of their tenant had their digest.
     pub removed: u64,
