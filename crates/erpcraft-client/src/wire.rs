@@ -108,6 +108,10 @@ pub(crate) struct Answer {
     pub(crate) body: Vec<u8>,
     /// The idempotency key the request was sent with.
     pub(crate) key: Option<IdempotencyKey>,
+    /// Whether a try of the call, this one or an earlier one, may have applied the write: a
+    /// failure decoded from this answer that alone would say it was not applied says it may
+    /// have been ([`ClientError::EarlierTryMayHaveApplied`]).
+    pub(crate) call_uncertain: bool,
 }
 
 /// The data of a successful answer, with what the server said about it.
@@ -168,14 +172,15 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
 
 /// The error of a failed answer: the server's error envelope, or just its status.
 fn failure(answer: Answer) -> ClientError {
-    let Answer { status, request_id: header_id, key: idempotency_key, .. } = answer;
-    match serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body) {
+    let Answer { status, request_id: header_id, key: idempotency_key, call_uncertain, .. } = answer;
+    let error = match serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body) {
         Ok(Envelope { error: Some(error), meta, .. }) => {
             let request_id = Some(meta.request_id).filter(|id| !id.is_empty()).or(header_id);
             ClientError::Api { status, error, request_id, idempotency_key }
         }
         Ok(_) | Err(_) => ClientError::Http { status, request_id: header_id, idempotency_key },
-    }
+    };
+    error.after_uncertain_try(call_uncertain)
 }
 
 #[cfg(test)]
@@ -188,7 +193,16 @@ mod tests {
     fn answer(status: u16, body: &serde_json::Value) -> Answer {
         let body = serde_json::to_vec(body).unwrap();
         let request_id = Some("header-id".to_owned());
-        Answer { status, request_id, replayed: false, version: None, body, key: Some(key()) }
+        let key = Some(key());
+        Answer {
+            status,
+            request_id,
+            replayed: false,
+            version: None,
+            body,
+            key,
+            call_uncertain: false,
+        }
     }
 
     fn key() -> IdempotencyKey {
@@ -274,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_before_the_key_lookup_after_an_uncertain_try_stays_unknown() {
+        let body = json!({"data": null, "meta": {"request_id": "r6", "cursor": null,
+            "has_more": null}, "error": {"code": "RATE_LIMITED", "message": "Slow down.",
+            "details": []}});
+        let limited = Answer { call_uncertain: true, ..answer(429, &body) };
+        let error = decode::<Record>(limited).unwrap_err();
+        assert!(matches!(error, ClientError::EarlierTryMayHaveApplied { .. }), "{error:?}");
+        assert!(error.outcome_unknown());
+        assert_eq!((error.status(), error.code()), (Some(429), Some(ErrorCode::RateLimited)));
+        assert_eq!(error.idempotency_key(), Some(&key()));
+        // A server error is unknown by itself, and is not wrapped.
+        let failed = Answer { call_uncertain: true, ..answer(502, &json!("Bad Gateway")) };
+        let error = decode::<Record>(failed).unwrap_err();
+        assert!(matches!(error, ClientError::Http { status: 502, .. }), "{error:?}");
+    }
+
+    #[test]
     fn an_error_code_this_client_does_not_know_keeps_only_the_status() {
         let body = json!({"data": null, "meta": {"request_id": "r5", "cursor": null,
             "has_more": null}, "error": {"code": "SOMETHING_NEWER", "message": "New.",
@@ -337,6 +368,7 @@ mod tests {
             version: None,
             body: Vec::new(),
             key: None,
+            call_uncertain: false,
         };
         let reply = decode_empty(empty).unwrap();
         assert!(reply.replayed && reply.meta.is_none());

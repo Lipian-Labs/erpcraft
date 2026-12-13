@@ -74,6 +74,7 @@ mod session;
 mod target;
 mod transport;
 mod typed;
+mod uncertainty;
 mod wire;
 
 pub use bound::BoundClient;

@@ -2,13 +2,16 @@
 //! The record calls' versions and write safety, against a server on this machine: a read gives
 //! the `ETag`'s version, a write states it in `If-Match` (by name, by id, on a single record),
 //! a stale version comes back as `PRECONDITION_FAILED` with the write's key, and a write whose
-//! answer was lost is an unknown outcome that keeps its key.
+//! answer was lost is an unknown outcome that keeps its key, as is one whose retry found no
+//! server after a `503`.
+
+use std::time::Duration;
 
 use erpcraft_api::ErrorCode;
 use serde_json::json;
 
 use super::*;
-use crate::loopback::{Canned, envelope, listener_and_client, serve};
+use crate::loopback::{Canned, closed_base, envelope, listener_and_client, serve};
 
 const ETAG_V1: &str = "etag: \"1765612345678901\"\r\n";
 const ETAG_V2: &str = "etag: \"1765612345678902\"\r\n";
@@ -113,8 +116,8 @@ async fn a_write_whose_answer_was_lost_is_unknown_and_keeps_its_key() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_write_that_reached_no_server_is_known_undone() {
-    // Nothing listens on the discard port: the connection is refused, nothing is sent.
-    let client = Client::new("http://127.0.0.1:9")
+    // Nothing listens on that port: the connection is refused, nothing is sent.
+    let client = Client::new(&closed_base())
         .unwrap()
         .with_retry_policy(crate::RetryPolicy::NONE)
         .with_api_key("acme", "key-1");
@@ -122,6 +125,48 @@ async fn a_write_that_reached_no_server_is_known_undone() {
     assert!(matches!(refused, ClientError::Transport { .. }), "{refused:?}");
     assert!(!refused.outcome_unknown());
     assert!(refused.idempotency_key().is_some());
+}
+
+/// One retry, after long enough a wait for the test's server to have closed its port.
+const ONE_RETRY: crate::RetryPolicy = crate::RetryPolicy {
+    max_retries: 1,
+    base_delay: Duration::from_millis(300),
+    max_delay: Duration::from_millis(300),
+    max_retry_after: Duration::from_secs(1),
+    max_elapsed: Duration::from_secs(60),
+};
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_whose_retry_found_no_server_after_a_503_is_still_unknown() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_retry_policy(ONE_RETRY).with_api_key("acme", "key-1");
+    let unavailable = Canned::Answer {
+        status: "503 Service Unavailable",
+        headers: String::new(),
+        body: String::new(),
+    };
+    // The server answers the first try `503` and closes its port: the retry is refused.
+    let server = serve(listener, vec![unavailable]);
+    let error = client.create("companies", &acme()).await.unwrap_err();
+    let sent = server.join().unwrap();
+    assert_eq!(sent.len(), 1);
+    let ClientError::EarlierTryMayHaveApplied { last } = &error else { panic!("{error:?}") };
+    assert!(matches!(**last, ClientError::Transport { .. }), "{last:?}");
+    assert!(!last.outcome_unknown(), "the last try alone sent nothing");
+    assert!(error.outcome_unknown());
+    let key = error.idempotency_key().unwrap();
+    assert!(sent[0].head.contains(&format!("idempotency-key: {}\r\n", key.as_str())));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_whose_every_try_found_no_server_is_known_undone() {
+    let client = Client::new(&closed_base())
+        .unwrap()
+        .with_retry_policy(ONE_RETRY)
+        .with_api_key("acme", "key-1");
+    let refused = client.create("companies", &acme()).await.unwrap_err();
+    assert!(matches!(refused, ClientError::Transport { .. }), "{refused:?}");
+    assert!(!refused.outcome_unknown());
 }
 
 /// A record type read as a plain JSON object, for the typed layer's calls.

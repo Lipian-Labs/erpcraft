@@ -103,3 +103,22 @@ fn an_incomplete_sign_out_is_unknown_only_when_its_cause_is() {
     let never_sent = ClientError::SignOutIncomplete { revocation, source: Box::new(unsent()) };
     assert!(!never_sent.outcome_unknown());
 }
+
+#[test]
+fn an_earlier_try_that_may_have_applied_leaves_the_outcome_unknown() {
+    // The last try sent nothing, or was refused before the key lookup: alone, not applied.
+    for last in [unsent(), api(429, ErrorCode::RateLimited), api(401, ErrorCode::Unauthenticated)] {
+        assert!(!last.outcome_unknown(), "{last:?}");
+        let status = last.status();
+        let error = last.after_uncertain_try(true);
+        assert!(error.outcome_unknown(), "{error:?}");
+        assert_eq!(error.idempotency_key(), Some(&key()));
+        assert_eq!(error.status(), status);
+        assert!(!error.server_refused());
+    }
+    // Not wrapped without an uncertain try, nor when the last try is unknown by itself.
+    let alone = unsent().after_uncertain_try(false);
+    assert!(matches!(alone, ClientError::Transport { .. }), "{alone:?}");
+    let failed = http(502).after_uncertain_try(true);
+    assert!(matches!(failed, ClientError::Http { status: 502, .. }), "{failed:?}");
+}

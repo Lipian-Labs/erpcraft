@@ -21,10 +21,9 @@ fn held_refresh_token(client: &Client) -> Option<String> {
 
 #[test]
 fn a_refresh_for_credentials_a_new_sign_in_replaced_sends_nothing() {
-    // Nothing listens on the discard port; natively no runtime runs here either. A request would
-    // need one and could not finish on the first poll, so `Ready(Superseded)` there means none
-    // was made.
-    let client = Client::new("http://127.0.0.1:9").unwrap();
+    // No runtime runs here: a request would need one and could not finish on the first poll,
+    // so `Ready(Superseded)` there means none was made (the server is never reached).
+    let client = Client::new("https://erp.example").unwrap();
     client.session_state().with(|store| store.set(signed_in("1")));
     let refused = client.session_state().with(|store| store.stamp());
     // A clone completes a new sign-in before the refresh takes its ticket.
