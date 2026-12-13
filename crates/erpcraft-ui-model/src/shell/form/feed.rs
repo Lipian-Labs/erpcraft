@@ -18,24 +18,31 @@ const MAX_SEEN_CHANGES: usize = 16;
 
 /// Changes to records of the form's type that did not match its record while a save was out.
 #[derive(Debug, Default)]
-pub(super) struct SeenChanges(VecDeque<(Option<i64>, String)>);
+pub(super) struct SeenChanges {
+    /// The changes kept, oldest first: the record's id, if the feed gave it, and its name.
+    changes: VecDeque<(Option<i64>, String)>,
+    /// Some were dropped to stay within the bound: one of them may have been about the record.
+    overflowed: bool,
+}
 
 impl SeenChanges {
     /// Remembers a change to the record `id` or `name`, dropping the oldest when full.
     fn remember(&mut self, id: Option<i64>, name: &str) {
-        if self.0.len() >= MAX_SEEN_CHANGES {
-            self.0.pop_front();
+        if self.changes.len() >= MAX_SEEN_CHANGES {
+            self.changes.pop_front();
+            self.overflowed = true;
         }
-        self.0.push_back((id, name.to_owned()));
+        self.changes.push_back((id, name.to_owned()));
     }
 
-    /// Whether one of the changes was about the record the save's answer names: by id when both
-    /// sides have one, by name otherwise.
+    /// Whether one of the changes may have been about the record the save's answer names: by id
+    /// when both sides have one, by name otherwise; and always once any change was dropped.
     pub(super) fn any_about(&self, id: Option<i64>, name: Option<&str>) -> bool {
-        self.0.iter().any(|(seen_id, seen_name)| match (seen_id, id) {
-            (Some(seen_id), Some(id)) => *seen_id == id,
-            _ => name.is_some_and(|name| name == seen_name),
-        })
+        self.overflowed
+            || self.changes.iter().any(|(seen_id, seen_name)| match (seen_id, id) {
+                (Some(seen_id), Some(id)) => *seen_id == id,
+                _ => name.is_some_and(|name| name == seen_name),
+            })
     }
 }
 

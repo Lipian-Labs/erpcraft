@@ -12,6 +12,8 @@ mod drafts;
 mod feed;
 mod write;
 
+pub(super) use write::leaves_unknown;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -177,6 +179,12 @@ impl FormScreen {
     /// The stored record's id, once known.
     pub(super) fn record_id(&self) -> Option<i64> {
         self.id
+    }
+
+    /// Whether the save or delete the form is busy with repeats one whose outcome is not known
+    /// (a retry): an answer that settles nothing leaves that outcome not known.
+    pub(super) fn write_unresolved(&self) -> bool {
+        self.unknown.is_some()
     }
 
     /// The save or delete the form waits for, if one is out.

@@ -4,13 +4,13 @@
 //! read, a reset during a create, and the read after every retry that succeeds.
 
 use erpcraft_api::{ApiError, ErrorCode};
-use erpcraft_ui_model::{Action, Event, Failure, RecordTarget, Request, Shell};
+use erpcraft_ui_model::{Action, Answer, Event, Failure, RecordTarget, Request, Shell};
 use serde_json::{Value, json};
 
 use crate::feed::{creating_initech, first_page, initech};
 use crate::support::{
-    all_rights, at_acme_form, body, effect, enabled, fail, field_of, invoke, read_acme, retry, set,
-    update_acme, value_of, versioned,
+    acme, all_rights, at_acme_form, body, effect, enabled, fail, field_of, globex, invoke,
+    read_acme, retry, set, update_acme, value_of, versioned,
 };
 use crate::writes::{acme_with, after_a_lost_save, error, precondition_failed};
 
@@ -214,4 +214,59 @@ fn a_reset_during_a_create_is_followed_by_a_read_once_it_is_created() {
     assert_eq!(fail(&mut refused, 5, Failure::Refused(refusal)), vec![]);
     assert_eq!(invoke(&mut refused, Action::Save).unwrap(), vec![effect(6, create_initech())]);
     assert_eq!(crate::support::answer(&mut refused, 6, initech()), vec![]);
+}
+
+#[test]
+fn a_left_retry_that_settles_nothing_makes_the_list_load_again() {
+    let limited = ApiError::new(ErrorCode::RateLimited, "Too many requests. Try again shortly.");
+    let unsettled = [Failure::Unreachable, Failure::CannotRetry, Failure::Refused(limited)];
+    for failure in unsettled {
+        let mut shell = after_a_lost_save();
+        assert_eq!(
+            invoke(&mut shell, Action::Retry).unwrap(),
+            vec![retry(7, lost_save_update(), 6)]
+        );
+        assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![effect(8, first_page())]);
+        let page = Answer::Page { records: vec![acme(), globex()], cursor: None };
+        assert_eq!(crate::support::answer(&mut shell, 8, page), vec![]);
+        // The first attempt may have landed after that page was read.
+        assert_eq!(
+            fail(&mut shell, 7, failure.clone()),
+            vec![effect(9, first_page())],
+            "{failure:?}"
+        );
+    }
+}
+
+/// `count` changes to other companies (ids from 10), announced by the feed.
+fn changes_to_others(shell: &mut Shell, count: i64) {
+    for id in 10..10 + count {
+        let changed = Event::Changed {
+            record_type: "company".to_owned(),
+            id: Some(id),
+            name: format!("OTHER-{id}"),
+            change: erpcraft_ui_model::ChangeKind::Updated,
+        };
+        assert_eq!(shell.handle(changed), vec![]);
+    }
+}
+
+#[test]
+fn a_create_reads_its_record_once_the_changes_seen_overflowed() {
+    let mut shell = creating_initech();
+    let changed = Event::Changed {
+        record_type: "company".to_owned(),
+        id: Some(3),
+        name: "INITECH".to_owned(),
+        change: erpcraft_ui_model::ChangeKind::Updated,
+    };
+    assert_eq!(shell.handle(changed), vec![]);
+    // Sixteen more push the change to INITECH out of the memory.
+    changes_to_others(&mut shell, 16);
+    assert_eq!(crate::support::answer(&mut shell, 5, initech()), vec![effect(6, read_initech())]);
+
+    // Sixteen changes, none to INITECH, fit: no read.
+    let mut within = creating_initech();
+    changes_to_others(&mut within, 16);
+    assert_eq!(crate::support::answer(&mut within, 5, initech()), vec![]);
 }

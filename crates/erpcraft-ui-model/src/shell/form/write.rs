@@ -254,8 +254,9 @@ impl FormScreen {
     }
 }
 
-/// Whether `outcome`, as the answer to a retry, leaves the first attempt not known.
-fn leaves_unknown(outcome: &Result<Answer, Failure>) -> bool {
+/// Whether `outcome`, as the answer to a retry, leaves the first attempt not known. The shell
+/// uses it too, for a retry whose form was left before its answer came.
+pub(in super::super) fn leaves_unknown(outcome: &Result<Answer, Failure>) -> bool {
     match outcome {
         Err(Failure::Unreachable | Failure::CannotRetry) => true,
         Err(Failure::Refused(error)) => error.code == ErrorCode::RateLimited,

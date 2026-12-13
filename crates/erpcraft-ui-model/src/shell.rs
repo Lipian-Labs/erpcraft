@@ -56,6 +56,9 @@ struct AbandonedWrite {
     record_id: Option<i64>,
     /// The record's name, for a stored record (none for a new one or a single record).
     name: Option<String>,
+    /// It was a retry of a write whose outcome was already not known when the form was left:
+    /// an answer that settles nothing (`form::leaves_unknown`) leaves it possibly applied.
+    unresolved: bool,
 }
 
 /// The most abandoned writes remembered; past it the oldest is forgotten (its answer then
@@ -143,8 +146,11 @@ impl Shell {
     }
 
     /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
-    /// delete that went through or may have ([`Failure::OutcomeUnknown`]; one that was
-    /// `Unreachable` was certainly not applied). Then it counts as a change to its record:
+    /// delete that went through or may have: [`Failure::OutcomeUnknown`], or, for a retry of a
+    /// write already not known, an answer that settles nothing (`Unreachable`, `CannotRetry`, a
+    /// rate limit), since the first attempt may have landed after the list behind was loaded.
+    /// A first attempt that was `Unreachable` was certainly not applied. Then it counts as a
+    /// change to its record:
     /// every list of its record type is stale and the open one loads its first page again, and
     /// an open form of the same record (the same id, else the same name, or the single record)
     /// goes stale as for a change the feed announced. A late read changes nothing.
@@ -153,7 +159,9 @@ impl Shell {
             return Vec::new();
         };
         let Some(write) = self.abandoned.remove(position) else { return Vec::new() };
-        if !matches!(outcome, Ok(_) | Err(Failure::OutcomeUnknown)) {
+        let may_have_landed = matches!(outcome, Ok(_) | Err(Failure::OutcomeUnknown))
+            || (write.unresolved && form::leaves_unknown(outcome));
+        if !may_have_landed {
             return Vec::new();
         }
         // A delete is taken as an update too: if it landed, the form's read says so.
@@ -226,10 +234,12 @@ impl Shell {
             let record_type = form.record_type().to_owned();
             let name = form.record_name().map(str::to_owned);
             let record_id = form.record_id();
+            let unresolved = form.write_unresolved();
             if self.abandoned.len() >= MAX_ABANDONED_WRITES {
                 self.abandoned.pop_front();
             }
-            self.abandoned.push_back(AbandonedWrite { id, record_type, record_id, name });
+            let write = AbandonedWrite { id, record_type, record_id, name, unresolved };
+            self.abandoned.push_back(write);
         }
         self.screen = previous;
         if touched && let Screen::List(list) = &mut self.screen {
