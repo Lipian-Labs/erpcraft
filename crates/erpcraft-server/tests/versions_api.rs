@@ -242,9 +242,10 @@ async fn a_hidden_record_with_if_match_still_reads_as_missing() {
     fixture.finish().await;
 }
 
-/// Makes role `role_name` whose one right on companies is Write and Delete without Read,
+/// Makes role `role_name` whose rights on companies are Create and Delete without Read (the
+/// database refuses a rule with Write and no Read, so Delete is the one write such a caller has),
 /// through the owner's connection (the application role may not write roles or rules).
-async fn blind_writer_role(fixture: &Fixture, role_name: &str) {
+async fn blind_deleter_role(fixture: &Fixture, role_name: &str) {
     sqlx::query("INSERT INTO \"role\" (tenant_id, name, role_name) VALUES ($1, $2, $2)")
         .bind(TENANT)
         .bind(role_name)
@@ -253,7 +254,7 @@ async fn blind_writer_role(fixture: &Fixture, role_name: &str) {
         .unwrap();
     sqlx::query(
         "INSERT INTO permission_rule \
-           (tenant_id, name, \"role\", record_type, \"read\", \"write\", \"delete\") \
+           (tenant_id, name, \"role\", record_type, \"read\", \"create\", \"delete\") \
          SELECT $1, 'blind-company-writer', id, 'company', false, true, true \
            FROM \"role\" WHERE tenant_id = $1 AND role_name = $2",
     )
@@ -265,24 +266,18 @@ async fn blind_writer_role(fixture: &Fixture, role_name: &str) {
 }
 
 #[tokio::test]
-async fn a_stale_version_is_missing_to_a_caller_who_may_write_but_not_read() {
+async fn a_stale_version_is_missing_to_a_caller_who_may_delete_but_not_read() {
     let fixture = Fixture::new().await;
-    blind_writer_role(&fixture, "Blind Writer").await;
-    let user = fixture.user("blind@example.com", &["Blind Writer"]).await;
-    let patch = json!({ "tax_id": "X-1" });
+    blind_deleter_role(&fixture, "Blind Deleter").await;
+    let user = fixture.user("blind@example.com", &["Blind Deleter"]).await;
     let missing = (StatusCode::NOT_FOUND, Some("NOT_FOUND"));
     let by_id = format!("{COMPANIES}/by-id/{COMPANY}");
     for (step, path) in [TEST_CO, by_id.as_str(), "/api/v1/companies/No%20Such"].iter().enumerate()
     {
-        let key = format!("blind-{step}");
-        let refused =
-            write_if(&fixture, &user, (Method::PATCH, path), (Some(&patch), &key, STALE)).await;
-        assert_eq!((refused.status, refused.code()), missing, "{path}: {refused:?}");
         let key = format!("blind-drop-{step}");
         let dropped = write_if(&fixture, &user, (Method::DELETE, path), (None, &key, STALE)).await;
         assert_eq!((dropped.status, dropped.code()), missing, "{path}: {dropped:?}");
     }
-    assert_eq!(test_co_tax_id(&fixture).await, None);
     assert_eq!(fixture.company_id("Test Co").await, Some(COMPANY));
     fixture.finish().await;
 }
