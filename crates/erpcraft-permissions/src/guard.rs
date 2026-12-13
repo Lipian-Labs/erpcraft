@@ -11,13 +11,17 @@
 //! value not loaded refuses).
 
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::{Access, Actor, LinkRestriction, RecordFacts, Target};
+use erpcraft_core::permissions::{
+    Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights,
+};
 use erpcraft_meta::{MetaError, PermissionRule, PermissionType, RecordType, Schema};
 use sqlx::PgConnection;
 
 use crate::error::PermissionError;
 use crate::filter::{FilterScope, ListFilter};
-use crate::load::{RecordKey, load_actor, load_record, load_rules, load_user_permissions};
+use crate::load::{
+    RecordKey, load_actor, load_all_rules, load_record, load_rules, load_user_permissions,
+};
 
 /// What a request wants to do.
 #[derive(Debug, Clone, Copy)]
@@ -95,9 +99,42 @@ impl Policy<'_> {
         self.access().decide(operation, Target::Record(facts)).map_err(PermissionError::Refused)
     }
 
+    /// What the user's roles grant on the record type as a whole (`Access::type_rights`): what
+    /// a UI shows, not a decision; every right in it is still decided record by record.
+    pub fn rights(&self) -> TypeRights {
+        self.access().type_rights()
+    }
+
     fn access(&self) -> Access<'_> {
         Access { actor: &self.actor, record_type: self.record_type, rules: &self.rules }
     }
+}
+
+/// What `principal`'s roles grant on every standalone and single record type of `schema`
+/// ([`Policy::rights`] for each), in schema order, child record types left out (their rows are
+/// reached through the parent). A record type the user has no right on comes with empty
+/// rights. Three queries however many record types there are: the user's roles, their user
+/// permissions, and the tenant's rules for every record type.
+///
+/// # Errors
+/// [`PermissionError::Database`].
+pub async fn record_type_rights<'s>(
+    conn: &mut PgConnection,
+    schema: &'s Schema,
+    principal: Principal,
+) -> Result<Vec<(&'s RecordType, TypeRights)>, PermissionError> {
+    let actor = load_actor(conn, principal).await?;
+    let all_rules = load_all_rules(conn, principal.tenant_id).await?;
+    let rights = schema
+        .record_types()
+        .iter()
+        .filter(|record_type| !record_type.is_child())
+        .map(|record_type| {
+            let rules = all_rules.get(&record_type.name).map_or(&[][..], Vec::as_slice);
+            (record_type, Access { actor: &actor, record_type, rules }.type_rights())
+        })
+        .collect();
+    Ok(rights)
 }
 
 /// The [`Policy`] of `principal` on `record_type`, in the three queries [`authorize`] makes

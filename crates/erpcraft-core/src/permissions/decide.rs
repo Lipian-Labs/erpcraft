@@ -25,7 +25,7 @@
 //! never be allowed without its record's user permissions being checked. Create is decided on
 //! the new record's facts (no id, its link values), as Frappe checks the new document.
 
-use erpcraft_meta::{PermissionRule, PermissionType, RecordType};
+use erpcraft_meta::{PermissionRule, PermissionSet, PermissionType, RecordType};
 
 use crate::permissions::record::RecordFacts;
 use crate::permissions::refusal::Refusal;
@@ -66,6 +66,19 @@ pub struct Access<'a> {
     pub rules: &'a [PermissionRule],
 }
 
+/// What the actor's roles grant on a record type as a whole, for a UI that shows or hides its
+/// screens and buttons (Frappe's `get_role_permissions`, with `get_doc_permissions`' clearing of
+/// submit, cancel and amend on a type that is not submittable). Not a decision: a right here is
+/// still decided record by record, and a granted one can be refused for one record (its user
+/// permissions, or an owner rule on a record the actor does not own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypeRights {
+    /// Every right some rule of one of the actor's roles grants on the type.
+    pub granted: PermissionSet,
+    /// The granted rights only owner rules grant: held on the actor's own records only.
+    pub owner_only: PermissionSet,
+}
+
 /// Whether the owner of a record is the actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ownership {
@@ -91,6 +104,23 @@ impl Access<'_> {
         match target {
             Target::RecordType => decide_for_type(operation, owner_only),
             Target::Record(record) => self.decide_for_record(record, owner_only),
+        }
+    }
+
+    /// What the actor's roles grant on the record type as a whole ([`TypeRights`]): submit,
+    /// cancel and amend never on a type that is not submittable, as [`Access::decide`] refuses
+    /// them there.
+    pub fn type_rights(&self) -> TypeRights {
+        use PermissionType::{Amend, Cancel, Submit};
+        let rights = self.role_rights();
+        let unsupported = if self.record_type.submittable {
+            PermissionSet::empty()
+        } else {
+            PermissionSet::of(&[Submit, Cancel, Amend])
+        };
+        TypeRights {
+            granted: rights.granted.difference(unsupported),
+            owner_only: rights.owner_only.difference(unsupported),
         }
     }
 
