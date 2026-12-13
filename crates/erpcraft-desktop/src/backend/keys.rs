@@ -218,14 +218,15 @@ impl FakeClock {
     /// Moves the clock on by `by`.
     pub(super) fn advance(&self, by: Duration) {
         let mut elapsed = self.elapsed.lock().unwrap_or_else(PoisonError::into_inner);
-        *elapsed += by;
+        *elapsed = elapsed.saturating_add(by);
     }
 }
 
 #[cfg(test)]
 impl Clock for FakeClock {
     fn now(&self) -> Instant {
-        self.start + *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner)
+        let elapsed = *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner);
+        self.start.checked_add(elapsed).unwrap_or(self.start)
     }
 }
 
