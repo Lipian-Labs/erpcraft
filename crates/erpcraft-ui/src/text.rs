@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Which input a field gets, how its value is shown as text, and how the text typed into it
+//! becomes the JSON value [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no
+//! window, no state.
+
+use erpcraft_api::FieldKind;
+use serde_json::Value;
+
+/// The input a field is drawn with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Editor {
+    /// A one-line text input whose text is read in the given form.
+    Line(TextForm),
+    /// A choice among fixed values.
+    Choice(Vec<String>),
+    /// A checkbox.
+    Check,
+}
+
+/// How the text of a [`Editor::Line`] becomes a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextForm {
+    /// The text itself, as a JSON string.
+    Plain,
+    /// A whole number; text that is not one is sent as typed, for the screen to refuse.
+    Integer,
+    /// JSON, for the kinds with no widget of their own yet (child rows, unknown kinds); text
+    /// that is not JSON is sent as a string, for the screen to refuse.
+    Json,
+}
+
+/// The input for a field of `kind`.
+pub(crate) fn editor_for(kind: &FieldKind) -> Editor {
+    match kind {
+        FieldKind::Data { .. }
+        | FieldKind::Text
+        | FieldKind::Link { .. }
+        | FieldKind::Currency { .. }
+        | FieldKind::Date => Editor::Line(TextForm::Plain),
+        FieldKind::Int => Editor::Line(TextForm::Integer),
+        FieldKind::Check { .. } => Editor::Check,
+        FieldKind::Select { options } => Editor::Choice(options.clone()),
+        FieldKind::Table { .. } | FieldKind::Unknown => Editor::Line(TextForm::Json),
+    }
+}
+
+/// Whether a field of `kind` is shown read-only whatever the snapshot says: a kind this
+/// client does not know is shown, never edited.
+pub(crate) fn always_read_only(kind: &FieldKind) -> bool {
+    matches!(kind, FieldKind::Unknown)
+}
+
+/// The hint an empty input of `kind` shows, if any.
+pub(crate) fn placeholder(kind: &FieldKind) -> Option<&'static str> {
+    match kind {
+        FieldKind::Date => Some("YYYY-MM-DD"),
+        // The model takes an amount as a whole number of minor units (cents), as a string.
+        FieldKind::Currency { .. } => Some("0 (minor units)"),
+        FieldKind::Table { .. } => Some("JSON rows"),
+        _ => None,
+    }
+}
+
+/// A value as an input shows it: nothing for `null`, a string as itself, anything else as JSON.
+pub(crate) fn shown_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A value as a table cell shows it: as [`shown_text`], with yes and no for a checkbox.
+pub(crate) fn cell_text(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "Yes".to_owned(),
+        Value::Bool(false) => "No".to_owned(),
+        other => shown_text(other),
+    }
+}
+
+/// The value of the text typed into an input read in `form`. Empty text is `null`.
+pub(crate) fn typed_value(form: TextForm, text: &str) -> Value {
+    if text.is_empty() {
+        return Value::Null;
+    }
+    match form {
+        TextForm::Plain => Value::String(text.to_owned()),
+        TextForm::Integer => {
+            text.trim().parse::<i64>().map_or_else(|_| Value::String(text.to_owned()), Value::from)
+        }
+        TextForm::Json => {
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_field_kind_gets_its_input() {
+        let table = [
+            (FieldKind::Data { max_length: 140 }, Editor::Line(TextForm::Plain)),
+            (FieldKind::Text, Editor::Line(TextForm::Plain)),
+            (FieldKind::Link { target: "country".to_owned() }, Editor::Line(TextForm::Plain)),
+            (FieldKind::Int, Editor::Line(TextForm::Integer)),
+            (
+                FieldKind::Currency { currency_field: "currency".to_owned() },
+                Editor::Line(TextForm::Plain),
+            ),
+            (FieldKind::Date, Editor::Line(TextForm::Plain)),
+            (FieldKind::Check { default: false }, Editor::Check),
+            (
+                FieldKind::Select { options: vec!["A".to_owned(), "B".to_owned()] },
+                Editor::Choice(vec!["A".to_owned(), "B".to_owned()]),
+            ),
+            (FieldKind::Table { child: "has_role".to_owned() }, Editor::Line(TextForm::Json)),
+            (FieldKind::Unknown, Editor::Line(TextForm::Json)),
+        ];
+        for (kind, editor) in table {
+            assert_eq!(editor_for(&kind), editor, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn hints_say_what_the_model_takes() {
+        let currency = FieldKind::Currency { currency_field: "currency".to_owned() };
+        assert_eq!(placeholder(&currency), Some("0 (minor units)"));
+        assert_eq!(placeholder(&FieldKind::Date), Some("YYYY-MM-DD"));
+        assert_eq!(placeholder(&FieldKind::Text), None);
+    }
+
+    #[test]
+    fn only_an_unknown_kind_is_always_read_only() {
+        assert!(always_read_only(&FieldKind::Unknown));
+        assert!(!always_read_only(&FieldKind::Text));
+    }
+
+    #[test]
+    fn values_show_as_text() {
+        assert_eq!(shown_text(&Value::Null), "");
+        assert_eq!(shown_text(&json!("Acme Ltd")), "Acme Ltd");
+        assert_eq!(shown_text(&json!(42)), "42");
+        assert_eq!(shown_text(&json!([{"role": "Admin"}])), r#"[{"role":"Admin"}]"#);
+        assert_eq!(cell_text(&json!(true)), "Yes");
+        assert_eq!(cell_text(&json!(false)), "No");
+        assert_eq!(cell_text(&json!("EUR")), "EUR");
+    }
+
+    #[test]
+    fn typed_text_becomes_the_value_of_its_form() {
+        assert_eq!(typed_value(TextForm::Plain, ""), Value::Null);
+        assert_eq!(typed_value(TextForm::Plain, " Acme "), json!(" Acme "));
+        assert_eq!(typed_value(TextForm::Integer, "-12"), json!(-12));
+        assert_eq!(typed_value(TextForm::Integer, "12a"), json!("12a"));
+        assert_eq!(typed_value(TextForm::Integer, ""), Value::Null);
+        assert_eq!(
+            typed_value(TextForm::Json, r#"[{"role":"Admin"}]"#),
+            json!([{"role": "Admin"}])
+        );
+        assert_eq!(typed_value(TextForm::Json, "[{"), json!("[{"));
+    }
+}

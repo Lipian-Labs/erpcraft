@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-ui"
+description = "ERPCraft's screens drawn with GPUI: views that paint the screen model's snapshot and send its commands, with the requests run through a backend the program supplies, so the desktop and later the browser share them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# A field's type (`FieldKind`) picks its input and how its text becomes a JSON value.
+erpcraft-api = { path = "../erpcraft-api" }
+# The screens as data: the snapshot drawn, the commands sent, the effects run and their events.
+erpcraft-ui-model = { path = "../erpcraft-ui-model" }
+# The UI library (docs/plan.md, "Desktop UI"): GPUI and its components, one pinned version.
+gpui-kit = "=0.13.0"
+# A field's value and a table cell are JSON.
+serde_json = "1"
+
+[dev-dependencies]
+# Headless windows for the views' tests: `#[gpui_kit::test]`, clicks, typing and element queries.
+gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+
+[lints]
+workspace = true

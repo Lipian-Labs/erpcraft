@@ -117,6 +117,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      - name: Install the libraries the UI crates link against (fonts, X11, Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libssl-dev pkg-config
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
@@ -137,6 +141,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      - name: Install the libraries the UI crates link against (fonts, X11, Wayland)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libssl-dev pkg-config
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets
@@ -144,6 +153,10 @@ jobs:
         run: cargo test --workspace
       - name: Kernel builds for wasm32
         run: cargo build -p erpcraft-ledger-kernel --target wasm32-unknown-unknown
+      # The views (erpcraft-ui) need nightly Rust for this target today; their browser build
+      # comes with erpcraft-web (docs/plan.md, "The browser UI").
+      - name: Screen model builds for wasm32
+        run: cargo build -p erpcraft-ui-model --target wasm32-unknown-unknown
 
   postgres:
     name: Postgres (ledger constraints)
