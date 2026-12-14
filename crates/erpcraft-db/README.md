@@ -1,12 +1,13 @@
 # erpcraft-db
 
-ERPCraft's Postgres schema: the migrations and the constraints that keep the books right even when application code is wrong (`docs/plan.md`, "5. The database as the last line"). Queries and the posting path will live here too (`docs/plan.md`, "Architecture").
+ERPCraft's Postgres schema: the migrations and the constraints that keep the books right even when application code is wrong (`docs/plan.md`, "5. The database as the last line"). Queries and the posting path will live here too (`docs/plan.md`, "Architecture"). It also holds the TLS rule both programs that connect apply to their database URL (`check_tls`), so erpcraft-admin and erpcraft-server share one check.
 
 ## Files
 
 | File | What it holds |
 |---|---|
-| `src/lib.rs` | `MIGRATOR`: every migration in `migrations/`, embedded into the binary |
+| `src/lib.rs` | `MIGRATOR`: every migration in `migrations/`, embedded into the binary; re-exports the TLS check |
+| `src/endpoint.rs` | The TLS check: `check_tls`, `HOST_ADDRESS_VAR`, `RemoteEndpoint` and `TlsCheckError`; the endpoint sqlx will connect to (socket, `hostaddr`, `PGHOSTADDR`, host) and whether the URL names its `sslmode`, with its tests |
 | `build.rs` | Rebuilds the crate when a migration file is added |
 | `migrations/20261209120000_ledger_balance.sql` | `ledger_journals` and `ledger_postings`, the deferred balance trigger and the insert-only triggers |
 | `migrations/20261210090000_ledger_balance_once_per_journal.sql` | Sums each journal once per transaction instead of once per posting, through a pending set only the trigger functions can write |
@@ -54,6 +55,7 @@ ERPCraft's Postgres schema: the migrations and the constraints that keep the boo
 - A posting is `(journal_id, account_id, currency, amount)`, like the kernel's `Posting`: `account_id` is a `bigint` record id, the kernel's `i64`; `currency` is the ISO 4217 numeric code, `amount` is signed minor units in `numeric(39,0)`, checked to stay inside `i128`.
 - `ledger_postings_balanced` is a deferred constraint trigger: at `COMMIT`, every journal that got a posting must sum to zero in each currency, or the transaction fails with `23514` (`check_violation`). A journal balanced only across currencies is refused. Each journal is summed once per transaction, not once per posting: an AFTER INSERT row trigger, which fires only for rows really inserted and is named to fire before the check, marks the journal pending in `ledger_balance_pending` (keyed by the transaction id), and only the deferred firing that removes the mark sums the journal. A posting added after an early `SET CONSTRAINTS ... IMMEDIATE` check marks it again. The pending table grants nothing to anyone and the trigger functions are `SECURITY DEFINER` with `search_path` ending in `pg_temp`, so a session can neither clear its own marks nor shadow the tables with temporary ones.
 - `UPDATE`, `DELETE` and `TRUNCATE` on either ledger table fail with `23001` (`restrict_violation`), even when they would touch no row. Corrections are reversing journals.
+- The TLS check (`src/endpoint.rs`): a connection that leaves this machine must have its `sslmode` named in the URL (`sslmode=verify-full`, or a weaker mode on purpose): the URL carries the role's password, and sqlx's default, `prefer`, falls back to plaintext when TLS is declined. erpcraft-admin applies it to `ERPCRAFT_ADMIN_DATABASE_URL` and erpcraft-server to `ERPCRAFT_DATABASE_URL`; each passes the URL, the options sqlx parsed from it and the inherited `PGHOSTADDR` (`HOST_ADDRESS_VAR`) as a value, so the tests set no environment, and maps `TlsCheckError` onto its own error, which names its variable. `check_tls` judges the endpoint sqlx will really use, following sqlx-postgres 0.9.1: a Unix socket (the URL's host or `host` parameter starting with `/`) stays here; otherwise sqlx connects to the `hostaddr` address if there is one (the URL's last `hostaddr` parameter, else an inherited `PGHOSTADDR` that parses as an address), else to the host (from the URL, its `host` parameter, or `PGHOST`), and only a loopback address or `localhost` stays here. The mode counts only when named in the URL's query, read with the same `url` parser sqlx uses (percent-decoded, never the fragment); `PGSSLMODE` alone does not satisfy the rule. The error names what leaves the machine (the host, the `hostaddr` parameter, or `PGHOSTADDR`) and never a value.
 
 ## Running the tests
 

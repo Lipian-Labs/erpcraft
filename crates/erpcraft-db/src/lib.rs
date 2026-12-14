@@ -4,6 +4,13 @@
 //!
 //! The migrations are plain SQL files in `migrations/`, named `<UTC timestamp>_<topic>.sql`,
 //! append-only, and embedded into the binary by [`MIGRATOR`].
+//!
+//! [`check_tls`] is the rule both programs that connect apply to their database URL: a connection
+//! that leaves this machine must name its `sslmode` (the [`endpoint`] module).
+
+pub mod endpoint;
+
+pub use endpoint::{HOST_ADDRESS_VAR, RemoteEndpoint, TlsCheckError, check_tls};
 
 use sqlx::migrate::Migrator;
 
