@@ -17,6 +17,8 @@ pub const REFUSAL_ID: &str = "refusal";
 pub const ROW_ID: &str = "row";
 /// What a table says when a load of it finished with no rows.
 pub const EMPTY_TABLE_ID: &str = "empty-table";
+/// What a table says when the model has more rows than it shows.
+pub const MORE_ROWS_ID: &str = "more-rows";
 
 /// The id of the input of the field `name`.
 pub fn field_id(name: &str) -> String {

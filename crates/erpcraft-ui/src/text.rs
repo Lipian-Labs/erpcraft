@@ -10,6 +10,8 @@ use serde_json::Value;
 pub(crate) const BUSY_TEXT: &str = "Working…";
 /// What a table says when a load of it finished with no rows.
 pub(crate) const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
+/// What a table says when the model has more rows than it shows.
+pub(crate) const MORE_ROWS_TEXT: &str = "There are more rows to load.";
 /// What follows the visible label of a field that must be filled.
 const REQUIRED_MARK: &str = " *";
 /// What follows the accessible name of a field that must be filled.

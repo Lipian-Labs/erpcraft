@@ -22,8 +22,8 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::ids::{
-    BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id,
-    field_id,
+    BUSY_ID, EMPTY_TABLE_ID, MORE_ROWS_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id,
+    field_error_id, field_id,
 };
 use crate::screens::Screens;
 use crate::text::{self, Editor};
@@ -208,7 +208,8 @@ fn checkbox(field: &FieldState, disabled: bool, cx: &Context<Screens>) -> AnyEle
 
 /// The table: a heading row, then a row per record, each opened by a click or by Enter. It says
 /// it is empty only when the model says a load finished with no rows: while the rows are still
-/// coming the busy indicator speaks for it, and after a failed load the notice does.
+/// coming the busy indicator speaks for it, and after a failed load the notice does. Under the
+/// rows it says so when the model has more than it shows.
 fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
     let border = cx.theme().border;
     let heading = div()
@@ -226,6 +227,7 @@ fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
         .child(heading)
         .children(table.rows.iter().enumerate().map(|(index, row)| table_row(index, row, cx)))
         .when(table.content == TableContent::Empty, |rows| rows.child(empty_table()))
+        .when(table.has_more, |rows| rows.child(more_rows()))
 }
 
 /// What an empty table says.
@@ -237,6 +239,18 @@ fn empty_table() -> impl IntoElement {
         .aria_label(text::EMPTY_TABLE_TEXT)
         .px_2()
         .child(text::EMPTY_TABLE_TEXT)
+}
+
+/// What a table says when the model has more rows than it shows, beside the Load more action.
+fn more_rows() -> impl IntoElement {
+    div()
+        .id(MORE_ROWS_ID)
+        .role(Role::Status)
+        .test_support()
+        .aria_label(text::MORE_ROWS_TEXT)
+        .px_2()
+        .text_sm()
+        .child(text::MORE_ROWS_TEXT)
 }
 
 /// One row of the table. It is a tab stop; a click or Enter sends `OpenRow` with its key.

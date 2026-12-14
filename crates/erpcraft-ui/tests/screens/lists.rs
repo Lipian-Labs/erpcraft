@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Lists: rows drawn and opened, and what a table with no rows says while its rows are coming,
-//! once a load finished with none, and after a load failed.
+//! Lists: rows drawn and opened, what a table with no rows says while its rows are coming, once
+//! a load finished with none, and after a load failed, and what a table with more rows says.
 
-use erpcraft_ui::{BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, ROW_ID};
+use erpcraft_ui::{BUSY_ID, EMPTY_TABLE_ID, MORE_ROWS_ID, NOTICE_ID, ROW_ID};
 use erpcraft_ui_model::{Command, Notice, NoticeLevel, Snapshot, TableContent};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Role, TestAppContext};
@@ -70,6 +70,32 @@ fn a_list_whose_load_failed_shows_the_error_and_not_that_it_is_empty(cx: &mut Te
         assert_eq!(error.role(), Some(Role::Alert));
         assert_eq!(error.label(), Some(unreachable));
         assert!(window.try_find(EMPTY_TABLE_ID).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_list_with_more_rows_says_so(cx: &mut TestAppContext) {
+    let mut snapshot = company_list();
+    if let Some(table) = snapshot.table.as_mut() {
+        table.has_more = true;
+    }
+    let (window, _log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let more = window.find(MORE_ROWS_ID);
+        assert_eq!(more.role(), Some(Role::Status));
+        assert_eq!(more.label(), Some("There are more rows to load."));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_list_with_no_more_rows_does_not_say_there_are_more(cx: &mut TestAppContext) {
+    let (window, _log) = open(cx, Script::showing(company_list()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(MORE_ROWS_ID).is_none());
     })
     .unwrap();
 }
