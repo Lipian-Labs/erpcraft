@@ -128,6 +128,17 @@ pub enum AdminError {
         /// The email looked for (trimmed and lower-cased, as users are stored).
         email: String,
     },
+    /// The account a password was asked for is no longer the one the tenant and email name.
+    #[error(
+        "the user with the email {email:?} in the tenant {tenant:?} was replaced by another \
+         account while the password was typed; nothing changed, run the command again"
+    )]
+    UserReplaced {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The email looked for.
+        email: String,
+    },
     /// The audit row of a change could not be written; the change was rolled back with it.
     #[error("the audit row could not be written, so nothing was changed")]
     Audit(#[source] AuditLogError),

@@ -31,7 +31,8 @@ use crate::password::{Terminal, read_new_password};
 ///
 /// # Errors
 /// [`AdminError::Auth`] (an email that is not one, a refused password),
-/// [`AdminError::UnknownTenant`], [`AdminError::UnknownUser`], [`AdminError::Password`],
+/// [`AdminError::UnknownTenant`], [`AdminError::UnknownUser`], [`AdminError::UserReplaced`]
+/// (the account changed while the password was typed), [`AdminError::Password`],
 /// [`AdminError::Audit`], what the set-up check refuses, or [`AdminError::Database`].
 pub async fn reset_password(
     admin: &Admin,
@@ -41,7 +42,7 @@ pub async fn reset_password(
     let email = parse_email(&named.email)?;
     check_set_up(&admin.pool).await?;
     let mut lookup = begin_as_owner(&admin.pool).await?;
-    find_user(&mut lookup, (named, &email)).await?;
+    let checked = find_user(&mut lookup, (named, &email)).await?;
     lookup.rollback().await.map_err(AdminError::database("rolling back"))?;
 
     let password = read_new_password(terminal)?;
@@ -51,6 +52,12 @@ pub async fn reset_password(
     let mut tx = begin_as_owner(&admin.pool).await?;
     let found = find_user(&mut tx, (named, &email)).await?;
     let target = (found.tenant, found.user);
+    // The password was typed for the account checked before the prompt: another account that
+    // took its tenant and email since is not given it.
+    if (checked.tenant.0, checked.user.0) != (found.tenant.0, found.user.0) {
+        let (tenant, email) = (named.tenant.clone(), email.as_str().to_owned());
+        return Err(AdminError::UserReplaced { tenant, email });
+    }
     auth.set_password_on(&mut tx, target, &prepared).await.map_err(AdminError::Auth)?;
     audit_password_set(&mut tx, &admin.operator, target).await?;
     tx.commit().await.map_err(AdminError::database("committing the password"))?;
