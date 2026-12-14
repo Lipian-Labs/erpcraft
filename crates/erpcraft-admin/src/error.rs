@@ -75,6 +75,16 @@ pub enum AdminError {
         #[source]
         source: sqlx::Error,
     },
+    /// Another session held the migration lock for longer than `migrate` waits.
+    #[error(
+        "another migration is running: its lock was not released within {waited_secs} second(s), \
+         so nothing was applied; run `erpcraft-admin migrate` again when it has finished, or wait \
+         longer with --lock-timeout <seconds>"
+    )]
+    MigrationRunning {
+        /// How long this run waited, in seconds.
+        waited_secs: u32,
+    },
     /// The migrator failed otherwise.
     #[error("the migrations could not be run")]
     Migrate(#[source] MigrateError),

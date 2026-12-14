@@ -12,7 +12,7 @@ use crate::cli::{Command, NewAdminUser, USAGE, parse};
 use crate::connect::{connect, options_from};
 use crate::error::AdminError;
 use crate::exit::Exit;
-use crate::migrate::{Entry, State, apply, embedded, read_status};
+use crate::migrate::{Entry, LockWait, State, apply_within, embedded, read_status};
 use crate::output::Output;
 use crate::password::Terminal;
 use crate::tenant::{create_tenant, list_tenants};
@@ -80,7 +80,7 @@ async fn dispatch(
 ) -> Result<Exit, AdminError> {
     match command {
         Command::Help | Command::Version => Ok(Exit::Success),
-        Command::Migrate => migrate(pool, &mut console.output).await,
+        Command::Migrate { lock_wait } => migrate(pool, lock_wait, &mut console.output).await,
         Command::MigrateStatus => status(pool, &mut console.output).await,
         Command::TenantCreate { name } => {
             let tenant = create_tenant(pool, &name).await?;
@@ -103,11 +103,15 @@ async fn dispatch(
 }
 
 /// `migrate`: on a connection of its own, dropped after an error so the migrator's lock goes
-/// with it (see `migrate/apply.rs`).
-async fn migrate(pool: &PgPool, output: &mut Output<'_>) -> Result<Exit, AdminError> {
+/// with it (see `migrate/apply.rs`), waiting at most `lock_wait` for another run's lock.
+async fn migrate(
+    pool: &PgPool,
+    lock_wait: LockWait,
+    output: &mut Output<'_>,
+) -> Result<Exit, AdminError> {
     let action = "taking a connection";
     let mut conn = pool.acquire().await.map_err(AdminError::database(action))?.detach();
-    let applied = apply(&mut conn).await?;
+    let applied = apply_within(&mut conn, lock_wait).await?;
     let total = embedded().len();
     for entry in &applied {
         result_line(output, &format!("applied {} {}", entry.version, entry.description))?;

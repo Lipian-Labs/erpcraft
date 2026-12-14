@@ -6,8 +6,9 @@ pub const USAGE: &str = "\
 erpcraft-admin: sets up an ERPCraft database.
 
 Usage:
-  erpcraft-admin migrate
-      Apply the migrations not applied yet, once (two runs at once are safe).
+  erpcraft-admin migrate [--lock-timeout <seconds>]
+      Apply the migrations not applied yet, once (two runs at once are safe). It waits 60 seconds
+      for another run to finish, or the seconds given (0 does not wait), then fails.
   erpcraft-admin migrate --status
       List the applied and pending migrations; change nothing.
   erpcraft-admin tenant create --name <name>

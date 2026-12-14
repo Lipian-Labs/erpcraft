@@ -24,8 +24,41 @@ fn user(roles: &[&str]) -> Command {
 
 #[test]
 fn migrate_and_its_status_are_read() {
-    assert_eq!(read(&["migrate"]), Ok(Command::Migrate));
+    // Without the option, the wait is the default: 60 seconds.
+    assert_eq!(read(&["migrate"]), Ok(Command::Migrate { lock_wait: LockWait::seconds(60) }));
     assert_eq!(read(&["migrate", "--status"]), Ok(Command::MigrateStatus));
+}
+
+#[test]
+fn the_wait_for_the_migration_lock_is_read_in_seconds() {
+    fn waiting(seconds: u32) -> Result<Command, UsageError> {
+        Ok(Command::Migrate { lock_wait: LockWait::seconds(seconds) })
+    }
+    assert_eq!(read(&["migrate", "--lock-timeout", "5"]), waiting(5));
+    assert_eq!(read(&["migrate", "--lock-timeout=300"]), waiting(300));
+    assert_eq!(read(&["migrate", "--lock-timeout", "0"]), waiting(0));
+}
+
+#[test]
+fn a_wait_that_is_not_whole_seconds_is_refused_without_repeating_it() {
+    let refused: Result<Command, UsageError> = Err(UsageError::NotSeconds("--lock-timeout"));
+    for typed in ["soon", "-1", "1.5", "", "4294967296", "hunter2-secret"] {
+        let option = format!("--lock-timeout={typed}");
+        assert_eq!(read(&["migrate", &option]), refused, "{typed:?}");
+    }
+    let error = read(&["migrate", "--lock-timeout", "hunter2-secret"]).unwrap_err();
+    assert_eq!(error.to_string(), "--lock-timeout takes a whole number of seconds, 0 or more");
+    assert_eq!(read(&["migrate", "--lock-timeout"]), Err(UsageError::MissingValue("--lock-timeout")));
+    let twice = ["migrate", "--lock-timeout", "1", "--lock-timeout", "2"];
+    assert_eq!(read(&twice), Err(UsageError::Repeated("--lock-timeout")));
+}
+
+#[test]
+fn the_status_takes_no_wait_because_it_takes_no_lock() {
+    let refused =
+        UsageError::UnknownOption { command: "migrate --status", takes: "no options".to_owned() };
+    assert_eq!(read(&["migrate", "--status", "--lock-timeout", "5"]), Err(refused.clone()));
+    assert_eq!(read(&["migrate", "--lock-timeout=5", "--status"]), Err(refused));
 }
 
 #[test]

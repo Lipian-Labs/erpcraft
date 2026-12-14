@@ -10,9 +10,14 @@ use std::ffi::OsString;
 use thiserror::Error;
 
 use super::command::{Command, DEFAULT_ROLE, NewAdminUser};
+use crate::migrate::LockWait;
 
-/// `migrate`'s one switch.
+/// `migrate`'s switch.
 const STATUS: &str = "--status";
+/// `migrate`'s option: how many seconds to wait for another run's lock.
+const LOCK_TIMEOUT: &str = "--lock-timeout";
+/// What `migrate --status` is called in an error: it takes no option of its own.
+const MIGRATE_STATUS: &str = "migrate --status";
 /// `tenant create`'s one option.
 const NAME: &str = "--name";
 /// `user create`'s options.
@@ -28,6 +33,8 @@ const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
 const COMMANDS: &str = "migrate, tenant, user, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
+/// What an error says a command with no options takes.
+const NO_OPTIONS: &str = "no options";
 const USER_SUBCOMMANDS: &str = "create";
 
 /// Why the command line could not be read. No variant holds a word that was typed.
@@ -78,6 +85,9 @@ pub enum UsageError {
     /// An option given twice that may be given once.
     #[error("{0} is given more than once")]
     Repeated(&'static str),
+    /// An option that takes seconds, given something else.
+    #[error("{0} takes a whole number of seconds, 0 or more")]
+    NotSeconds(&'static str),
     /// An attempt to pass a password as an argument.
     #[error(
         "the password is never taken as an argument: it is asked for at the terminal, or read \
@@ -122,11 +132,13 @@ impl Flags {
         command: &'static str,
         option: &'static str,
     ) -> Result<String, UsageError> {
-        let found = self.values.iter().position(|(name, _)| *name == option);
-        match found {
-            Some(at) => Ok(self.values.swap_remove(at).1),
-            None => Err(UsageError::MissingOption { command, option }),
-        }
+        self.optional(option).ok_or(UsageError::MissingOption { command, option })
+    }
+
+    /// The value of a single option, if it was given.
+    fn optional(&mut self, option: &'static str) -> Option<String> {
+        let at = self.values.iter().position(|(name, _)| *name == option)?;
+        Some(self.values.swap_remove(at).1)
     }
 
     /// Every value of a repeatable option, in the order given.
@@ -179,12 +191,32 @@ fn no_options(command: &'static str, rest: &[String]) -> Result<Option<Command>,
 }
 
 fn parse_migrate(rest: &[String]) -> Result<Command, UsageError> {
-    let flags = read_flags("migrate", rest, &[Spec { name: STATUS, kind: Kind::Switch }])?;
-    Ok(match (flags.help, flags.switch(STATUS)) {
-        (true, _) => Command::Help,
-        (false, true) => Command::MigrateStatus,
-        (false, false) => Command::Migrate,
-    })
+    let specs = [
+        Spec { name: STATUS, kind: Kind::Switch },
+        Spec { name: LOCK_TIMEOUT, kind: Kind::Single },
+    ];
+    let mut flags = read_flags("migrate", rest, &specs)?;
+    if flags.help {
+        return Ok(Command::Help);
+    }
+    let typed = flags.optional(LOCK_TIMEOUT);
+    if flags.switch(STATUS) {
+        // The status takes no lock, so a wait for one means nothing there.
+        return match typed {
+            None => Ok(Command::MigrateStatus),
+            Some(_) => Err(UsageError::UnknownOption {
+                command: MIGRATE_STATUS,
+                takes: NO_OPTIONS.to_owned(),
+            }),
+        };
+    }
+    let lock_wait = match typed {
+        Some(seconds) => LockWait::seconds(
+            seconds.parse().map_err(|_| UsageError::NotSeconds(LOCK_TIMEOUT))?,
+        ),
+        None => LockWait::default(),
+    };
+    Ok(Command::Migrate { lock_wait })
 }
 
 fn parse_tenant(rest: &[String]) -> Result<Command, UsageError> {
@@ -287,7 +319,7 @@ fn find_spec(command: &'static str, name: &str, specs: &[Spec]) -> Result<Spec, 
     }
     specs.iter().find(|spec| spec.name == name).copied().ok_or_else(|| {
         let names: Vec<&str> = specs.iter().map(|spec| spec.name).collect();
-        let takes = if names.is_empty() { "no options".to_owned() } else { names.join(", ") };
+        let takes = if names.is_empty() { NO_OPTIONS.to_owned() } else { names.join(", ") };
         UsageError::UnknownOption { command, takes }
     })
 }

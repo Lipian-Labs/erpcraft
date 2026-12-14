@@ -60,7 +60,7 @@ A URL whose host is another machine must say its TLS mode, for example `postgres
 erpcraft-admin migrate
 ```
 
-It applies every migration the program holds that the database does not, each in a transaction of its own, and prints one line for each (`applied <version> <description>`). Run again, it applies nothing and says so. Two runs at once are safe: sqlx's migrator takes an advisory lock on the database first, so the second waits and then finds nothing to do. A migration that was applied with other contents than the program holds stops it with the migration's version, and so does a migration in the database that the program does not know (the program is older than the database).
+It applies every migration the program holds that the database does not, each in a transaction of its own, and prints one line for each (`applied <version> <description>`). Run again, it applies nothing and says so. Two runs at once are safe: sqlx's migrator takes an advisory lock on the database first, so the second waits and then finds nothing to do. It waits 60 seconds; if the lock is still held then, it stops with exit code 1, saying another migration is running, and applies nothing. `--lock-timeout <seconds>` changes the wait (`erpcraft-admin migrate --lock-timeout 600`; `0` does not wait at all). A run that died and left its connection open holds the lock until Postgres closes that session: end it there (`pg_terminate_backend`) and run `migrate` again. A migration that was applied with other contents than the program holds stops it with the migration's version, and so does a migration in the database that the program does not know (the program is older than the database).
 
 ```sh
 erpcraft-admin migrate --status

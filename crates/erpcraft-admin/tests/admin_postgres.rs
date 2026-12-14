@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The set-up program against Postgres: `migrate` and its status on an empty database, twice
-//! and twice at once, a changed migration; `tenant create` and `tenant list`; `user create`
+//! and twice at once, a changed migration, a second run giving up on the first's lock; `tenant
+//! create` and `tenant list`; `user create`
 //! signed in with afterwards; and the refusals (a duplicate, a weak password, an unknown tenant or
 //! role, a role short of privileges), each leaving nothing behind.
 
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 use common::{MIGRATIONS, NotAsked, PASSWORD, Piped, TestDb, migrated_by_admin, own_connection};
 use erpcraft_admin::cli::{DEFAULT_ROLE, NewAdminUser};
-use erpcraft_admin::migrate::{apply, read_status};
+use erpcraft_admin::migrate::{LockWait, apply, apply_within, read_status};
 use erpcraft_admin::privileges::MissingPrivilege;
 use erpcraft_admin::tenant::{Tenant, create_tenant, list_tenants};
 use erpcraft_admin::user::create_user;
@@ -22,6 +23,7 @@ use erpcraft_admin::{AdminError, Exit};
 use erpcraft_auth::clock::SystemClock;
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{AuthError, AuthService, SignIn, TenantId};
+use sqlx::migrate::Migrate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
@@ -131,6 +133,43 @@ async fn a_changed_migration_stops_migrate_and_shows_in_the_status() {
     assert!(
         matches!(problem, Some(AdminError::MigrationModified { version }) if version == changed)
     );
+}
+
+#[tokio::test]
+async fn a_second_migrate_gives_up_while_the_first_holds_the_lock() {
+    let db = migrated_by_admin().await;
+    let shared = MIGRATIONS.read().await;
+    let mut first = own_connection(&db).await;
+    // What a run in progress holds: sqlx's own migration lock, on its session.
+    first.lock().await.expect("the first run takes the lock");
+    let mut second = own_connection(&db).await;
+    let without_waiting = apply_within(&mut second, LockWait::seconds(0)).await;
+    // After an error the connection is dropped, not reused.
+    drop(second);
+    let mut third = own_connection(&db).await;
+    let after_a_second = apply_within(&mut third, LockWait::seconds(1)).await;
+    drop(third);
+    first.unlock().await.expect("the first run ends");
+    let mut fourth = own_connection(&db).await;
+    let once_free = apply_within(&mut fourth, LockWait::seconds(1)).await;
+    drop(shared);
+    first.close().await.expect("close");
+    fourth.close().await.expect("close");
+    db.drop_db().await;
+
+    let refused = without_waiting.unwrap_err();
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 0 }), "{refused:?}");
+    let refused = after_a_second.unwrap_err();
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 1 }), "{refused:?}");
+    assert_eq!(refused.exit(), Exit::Failure);
+    assert_eq!(
+        refused.to_string(),
+        "another migration is running: its lock was not released within 1 second(s), so nothing \
+         was applied; run `erpcraft-admin migrate` again when it has finished, or wait longer \
+         with --lock-timeout <seconds>"
+    );
+    let applied = once_free.expect("migrate once the lock is free");
+    assert!(applied.is_empty(), "everything was applied before: {applied:?}");
 }
 
 #[tokio::test]
