@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::credentials::{Credentials, Store};
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
+use crate::links::LinkMemory;
 use crate::retry::RetryPolicy;
 use crate::session::SessionState;
 use crate::transport::{DEFAULT_MAX_BODY, HELD_BODY_WAIT, Transport};
@@ -42,6 +43,8 @@ pub struct Client {
     /// The lineage of the credentials this clone may sign with, for a [`crate::BoundClient`]'s
     /// clone; `None` signs with whatever credentials the store holds.
     binding: Option<u64>,
+    /// The link ids of the records the typed layer last read or wrote, shared by clones.
+    links: Arc<LinkMemory>,
 }
 
 impl Client {
@@ -84,6 +87,7 @@ impl Client {
             session: Arc::new(SessionState::new()),
             record_key: None,
             binding: None,
+            links: Arc::new(LinkMemory::default()),
         })
     }
 
@@ -175,6 +179,11 @@ impl Client {
     /// A clone bound to the lineage `lineage`: it signs and refreshes only with its credentials.
     pub(crate) fn bound_to(&self, lineage: u64) -> Self {
         Self { binding: Some(lineage), ..self.clone() }
+    }
+
+    /// The link ids the typed layer remembers, shared by clones.
+    pub(crate) fn link_memory(&self) -> &LinkMemory {
+        &self.links
     }
 
     /// The state clones share.

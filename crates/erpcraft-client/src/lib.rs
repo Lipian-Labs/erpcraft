@@ -33,7 +33,10 @@
 //!   replace, update or delete states the version it expects through a [`WriteTarget`]
 //!   (`RecordRef::Name("Acme").expecting(version.as_ref())`), sent as `If-Match`; a record that
 //!   changed since comes back as [`ClientError::Api`] with `PRECONDITION_FAILED` (`412`), and
-//!   nothing was changed.
+//!   nothing was changed. A record's version does not move when a record it links to is
+//!   renamed; its links' ids travel next to their names (`erpcraft_api::LINKS_KEY`), and a
+//!   write that sends them back links by id. An untyped [`Record`] keeps them as read; the
+//!   typed layer remembers them by version and puts them back on a write that states it.
 //! - **Bound calls.** [`Client::bound`] gives a [`BoundClient`] whose calls sign and refresh only
 //!   with the session the client held then: once a sign-in, sign-out or API key replaced it,
 //!   they fail with [`ClientError::SessionChanged`] and send nothing.
@@ -63,6 +66,7 @@ mod credentials;
 mod elapsed;
 mod error;
 mod key;
+mod links;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod loopback;
