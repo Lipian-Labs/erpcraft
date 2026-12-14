@@ -57,6 +57,10 @@ pub(crate) struct RowLink {
     pub(crate) target: SqlIdent,
     /// The id of the record it names; `None` when the tenant has no such record.
     pub(crate) id: Option<i64>,
+    /// Whether the stored record already links to that record in this field of some row of the
+    /// same table field: a link the caller found there, which the user permissions do not
+    /// refuse them to leave or send back.
+    pub(crate) is_held: bool,
 }
 
 impl Resolved {
@@ -255,17 +259,18 @@ impl Resolver<'_> {
             }
             _ => return Ok(SqlValue::of(value, None)),
         };
-        self.note(place, (target, id));
+        let is_held = id.is_some_and(|id| self.held.holds(place.table, &column.field.name, id));
+        self.note(place, (target, id, is_held));
         Ok(SqlValue::Int(id))
     }
 
     /// Keeps what `link_guard` decides on for the link at `place` to the record `id` of
     /// `target`: a row's link with what was found, and the record's own (whose ids `columns`
-    /// lists) only when it names no record.
-    fn note(&mut self, place: Place<'_>, (target, id): (&SqlIdent, Option<i64>)) {
+    /// lists) only when it names no record. `is_held` says the stored record holds it there.
+    fn note(&mut self, place: Place<'_>, (target, id, is_held): (&SqlIdent, Option<i64>, bool)) {
         if place.table.is_some() {
             let path = place.path.to_owned();
-            self.row_links.push(RowLink { path, target: target.clone(), id });
+            self.row_links.push(RowLink { path, target: target.clone(), id, is_held });
         } else if id.is_none() {
             self.details.push(missing_link(place.path, target));
         }

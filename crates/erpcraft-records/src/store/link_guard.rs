@@ -19,7 +19,9 @@
 //!   link a row names is asked about on its own (`Policy::allows_row_link`): the user
 //!   permissions that apply on the record's type must allow the linked record, as ERPNext
 //!   applies them to the link fields of child tables. A row's link the stored record already
-//!   holds is asked about like any other.
+//!   holds (in that field of some row of the same table field) is not asked about: the caller
+//!   found it there and can read it, so a user who may write the record can still save it, and
+//!   only the links they add or change are checked.
 //! - What the decision reads is loaded once (`erpcraft_permissions::load_policy`: the user's
 //!   roles, their user permissions, the tenant's rules for the record type) and every round and
 //!   every row's link is decided in memory, so the queries are the same three whichever links
@@ -75,9 +77,8 @@ pub(crate) async fn allow_links(
     let policy = load_policy(conn, schema, (principal, check.scope.record_type)).await?;
     let facts = check.resolved.facts(check.base.clone());
     let restricted = restricted_links(&policy, (&check, facts))?;
-    let rows = refused_rows(&check.resolved.row_links, |target, id| {
-        policy.allows_row_link(target, id)
-    });
+    let rows =
+        refused_rows(&check.resolved.row_links, |target, id| policy.allows_row_link(target, id));
     let missing: Vec<ErrorDetail> = check.resolved.missing.iter().cloned().chain(rows).collect();
     let details = refused_links(check.shape, &missing, &restricted);
     if details.is_empty() { Ok(()) } else { Err(RecordError::Invalid(details)) }
@@ -111,9 +112,11 @@ fn restricted_links(
 
 /// One detail per link of `rows`, in their order, that names no record or one the user
 /// permissions refuse (`is_allowed`, asked with the linked record type and the record's id), in
-/// the same words. Every link is decided in memory, whatever the others hold.
+/// the same words. A link the stored record already holds is never refused. Every link is
+/// decided in memory, whatever the others hold.
 fn refused_rows(rows: &[RowLink], is_allowed: impl Fn(&str, i64) -> bool) -> Vec<ErrorDetail> {
     rows.iter()
+        .filter(|link| !link.is_held)
         .filter(|link| !link.id.is_some_and(|id| is_allowed(link.target.as_str(), id)))
         .map(|link| missing_link(&link.path, &link.target))
         .collect()
@@ -177,6 +180,7 @@ mod tests {
             path: path.to_owned(),
             target: party.clone(),
             id,
+            is_held: false,
         };
         let rows = [
             link("lines[0].party", Some(REFUSED)),
@@ -187,6 +191,9 @@ mod tests {
         let refused = refused_rows(&rows, is_allowed);
         assert_eq!(refused, [no_party("lines[0].party"), no_party("lines[2].party")]);
         assert_eq!(refused_rows(&rows, |_, _| true), [no_party("lines[2].party")]);
+        // A link the stored record already holds is left alone, refused or not.
+        let held = RowLink { is_held: true, ..link("lines[0].party", Some(REFUSED)) };
+        assert_eq!(refused_rows(&[held], is_allowed), []);
         // After the record's own, in the order of the rows.
         assert_eq!(
             refused_links(&shape, &refused, &["party".to_owned()]),

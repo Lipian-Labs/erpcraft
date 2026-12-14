@@ -217,7 +217,7 @@ async fn a_replace_and_an_update_refuse_a_row_link_as_a_create_does() {
 }
 
 #[tokio::test]
-async fn a_row_link_the_stored_record_holds_is_checked_like_any_other() {
+async fn a_row_link_the_stored_record_holds_is_left_alone() {
     let mut jobs = Jobs::new().await;
     let (manager, held) = (jobs.manager, jobs.held);
     // Written by a user the user permissions do not restrict.
@@ -230,9 +230,16 @@ async fn a_row_link_the_stored_record_holds_is_checked_like_any_other() {
     // A change of another field: the row's link is looked up again by its stored name.
     let patch = body(json!({"due": "2027-01-15"}));
     let updated = jobs.records.update(&mut jobs.conn, scope(held, "job"), (key, patch)).await;
-    let expected = [names_no("company", "lines[0].company")];
-    assert_eq!(invalid_details(replaced), expected);
-    assert_eq!(invalid_details(updated), expected);
+    replaced.unwrap();
+    assert_eq!(updated.unwrap().record.get("due"), Some(&json!("2027-01-15")));
+    assert_eq!(jobs.stored_row_companies("Brackets").await, [Some(OTHER_COMPANY)]);
+    // The same link in a new record is one the user adds: refused.
+    let new = json!({
+        "job_name": "Hinges", "company": "Test Co",
+        "lines": [{"company": "Other Co", "qty": 1}]
+    });
+    let added = jobs.create(held, new).await;
+    assert_eq!(invalid_details(added), [names_no("company", "lines[0].company")]);
     jobs.finish().await;
 }
 
