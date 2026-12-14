@@ -73,6 +73,9 @@ async fn a_wrong_password_and_an_unknown_tenant_read_the_same() {
     for body in [
         sign_in_body(TENANT_NAME, &user.email, "not the password at all"),
         sign_in_body("No such tenant", &user.email, PASSWORD),
+        // The name is not trimmed: a session for a padded name could not be used afterwards.
+        sign_in_body(" Test tenant ", &user.email, PASSWORD),
+        sign_in_body("Test\0tenant", &user.email, PASSWORD),
         sign_in_body(TENANT_NAME, "nobody@example.com", PASSWORD),
     ] {
         let reply = fixture.send(request(None, (Method::POST, SIGN_IN), (Some(&body), None))).await;

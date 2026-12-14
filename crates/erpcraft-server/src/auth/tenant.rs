@@ -30,15 +30,11 @@ pub(crate) async fn tenant_from_headers(
     find_tenant(pool, &name).await?.ok_or(ServerError::Unauthenticated)
 }
 
-/// The tenant's name `headers` carry in [`TENANT_HEADER`], decoded; `None` without the header,
-/// for a value that is not a percent-encoded UTF-8 name, or for a name with white space at
-/// either end.
+/// The tenant's name `headers` carry in [`TENANT_HEADER`], decoded; `None` without the header
+/// or for a value that is not a percent-encoded UTF-8 name.
 pub(crate) fn tenant_name(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(TENANT_HEADER)?.to_str().ok()?;
-    let name = decode_tenant_name(value).ok()?;
-    // No stored name starts or ends with white space, and `find_tenant` trims what a person
-    // typed at sign-in: a header is not typed, so `%20acme%20` must not pass for `acme`.
-    (name.trim() == name).then_some(name)
+    decode_tenant_name(value).ok()
 }
 
 /// The tenant named `name`, if there is one.
@@ -49,13 +45,7 @@ pub(crate) async fn find_tenant(
     pool: &PgPool,
     name: &str,
 ) -> Result<Option<TenantId>, ServerError> {
-    let name = name.trim();
-    // A control character is in no stored name, and Postgres refuses a NUL in a text parameter:
-    // such a name is an unknown tenant, never a database error.
-    let unusable = name.is_empty()
-        || name.chars().count() > MAX_TENANT_NAME_CHARS
-        || name.chars().any(char::is_control);
-    if unusable {
+    if !could_be_stored(name) {
         return Ok(None);
     }
     let id: Option<i64> = sqlx::query_scalar(FIND_TENANT)
@@ -64,6 +54,18 @@ pub(crate) async fn find_tenant(
         .await
         .map_err(ServerError::Database)?;
     Ok(id.map(TenantId))
+}
+
+/// Whether a tenant could be stored under `name`. No stored name is empty, longer than the
+/// column, padded with white space or holds a control character (Postgres refuses a NUL in a
+/// text parameter), so any such name is an unknown tenant, never a database error. The name is
+/// not trimmed: sign-in and the requests after it must name the tenant by the same bytes, or a
+/// session issued for ` acme ` could not be used, refreshed or signed out.
+fn could_be_stored(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= MAX_TENANT_NAME_CHARS
+        && !name.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -90,9 +92,19 @@ mod tests {
         for value in ["Test tenant", "%", "%zz", "%FF"] {
             assert_eq!(tenant_name(&with_tenant(value)), None, "{value}");
         }
-        for value in ["%20acme", "acme%20", "%20acme%20", "acme%0A", "%C2%A0acme"] {
-            assert_eq!(tenant_name(&with_tenant(value)), None, "{value}");
-        }
         assert_eq!(tenant_name(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn only_a_name_that_could_be_stored_is_looked_up() {
+        for name in
+            ["acme", "Société Générale", "Acme\u{a0}Ltd", &"a".repeat(MAX_TENANT_NAME_CHARS)]
+        {
+            assert!(could_be_stored(name), "{name:?}");
+        }
+        let long = "a".repeat(MAX_TENANT_NAME_CHARS.saturating_add(1));
+        for name in ["", " acme", "acme ", "acme\n", "\u{a0}acme", "ac\0me", "ac\u{85}me", &long] {
+            assert!(!could_be_stored(name), "{name:?}");
+        }
     }
 }
