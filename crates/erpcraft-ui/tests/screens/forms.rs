@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Forms and the sign-in form: fields drawn, typing, checkboxes, actions and their effects,
-//! refusals, a busy screen, the notice and a field's error, Discard, the password emptied once
-//! sent, and Retry after an outcome not known.
+//! Forms and the sign-in form: fields drawn and named for assistive technology, typing,
+//! checkboxes, actions and their effects, refusals, a busy screen, the notice and a field's
+//! error, Discard, the password emptied once sent, and Retry after an outcome not known.
 
+use erpcraft_api::FieldKind;
 use erpcraft_ui::{BUSY_ID, NOTICE_ID, REFUSAL_ID, TITLE_ID, action_id, field_error_id, field_id};
 use erpcraft_ui_model::{
-    Action, Answer, Command, CommandError, Effect, Event, Failure, Notice, NoticeLevel, RecordTarget,
-    RecordVersion, Request, RequestId, Snapshot,
+    Action, Answer, Command, CommandError, Effect, Event, Failure, FieldState, Notice, NoticeLevel,
+    RecordTarget, RecordVersion, Request, RequestId, SectionState, Snapshot,
 };
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Role, TestAppContext};
 use serde_json::json;
 
-use crate::support::{Script, action, company_form, open, sign_in_form};
+use crate::support::{Script, action, company_form, field, open, sign_in_form};
 
 #[gpui_kit::test]
 fn a_form_draws_its_title_fields_and_actions(cx: &mut TestAppContext) {
@@ -26,6 +27,47 @@ fn a_form_draws_its_title_fields_and_actions(cx: &mut TestAppContext) {
         assert_eq!(window.find(field_id("is_group")).checked(), Some(true));
         assert_eq!(window.find(action_id(Action::Delete)).disabled(), Some(true));
         assert_ne!(window.find(action_id(Action::Save)).disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+/// A form with a field of every kind, then a secret one as the sign-in form's password is.
+fn every_kind_form() -> Snapshot {
+    let kinds = [
+        ("data", "Data", FieldKind::Data { max_length: 140 }),
+        ("text", "Text", FieldKind::Text),
+        ("link", "Link", FieldKind::Link { target: "country".to_owned() }),
+        ("int", "Int", FieldKind::Int),
+        ("currency", "Currency", FieldKind::Currency { currency_field: "currency".to_owned() }),
+        ("date", "Date", FieldKind::Date),
+        ("check", "Check", FieldKind::Check { default: false }),
+        ("select", "Select", FieldKind::Select { options: vec!["A".to_owned(), "B".to_owned()] }),
+        ("table", "Table", FieldKind::Table { child: "has_role".to_owned() }),
+        ("unknown", "Unknown", FieldKind::Unknown),
+    ];
+    let mut fields: Vec<FieldState> =
+        kinds.into_iter().map(|(name, label, kind)| field(name, label, kind)).collect();
+    fields.push(FieldState {
+        secret: true,
+        ..field("password", "Password", FieldKind::Data { max_length: 128 })
+    });
+    Snapshot { sections: vec![SectionState { label: None, fields }], ..company_form() }
+}
+
+#[gpui_kit::test]
+fn every_field_kind_is_named_by_its_label(cx: &mut TestAppContext) {
+    let snapshot = every_kind_form();
+    let fields: Vec<FieldState> =
+        snapshot.sections.iter().flat_map(|section| section.fields.clone()).collect();
+    let (window, _log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for field in &fields {
+            let drawn = window.find(field_id(&field.name));
+            assert_eq!(drawn.label(), Some(field.label.as_str()), "{}", field.name);
+        }
+        // The secret is the masked input a screen reader announces as a password field.
+        assert_eq!(window.find(field_id("password")).role(), Some(Role::PasswordInput));
     })
     .unwrap();
 }
