@@ -212,9 +212,9 @@ fn parse_migrate(rest: &[String]) -> Result<Command, UsageError> {
         };
     }
     let lock_wait = match typed {
-        Some(seconds) => LockWait::seconds(
-            seconds.parse().map_err(|_| UsageError::NotSeconds(LOCK_TIMEOUT))?,
-        ),
+        Some(seconds) => {
+            LockWait::seconds(seconds.parse().map_err(|_| UsageError::NotSeconds(LOCK_TIMEOUT))?)
+        }
         None => LockWait::default(),
     };
     Ok(Command::Migrate { lock_wait })

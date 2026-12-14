@@ -48,7 +48,10 @@ fn a_wait_that_is_not_whole_seconds_is_refused_without_repeating_it() {
     }
     let error = read(&["migrate", "--lock-timeout", "hunter2-secret"]).unwrap_err();
     assert_eq!(error.to_string(), "--lock-timeout takes a whole number of seconds, 0 or more");
-    assert_eq!(read(&["migrate", "--lock-timeout"]), Err(UsageError::MissingValue("--lock-timeout")));
+    assert_eq!(
+        read(&["migrate", "--lock-timeout"]),
+        Err(UsageError::MissingValue("--lock-timeout"))
+    );
     let twice = ["migrate", "--lock-timeout", "1", "--lock-timeout", "2"];
     assert_eq!(read(&twice), Err(UsageError::Repeated("--lock-timeout")));
 }

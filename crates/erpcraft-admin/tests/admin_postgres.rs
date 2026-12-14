@@ -178,7 +178,8 @@ async fn a_second_migrate_gives_up_while_the_first_holds_the_lock() {
 #[tokio::test]
 async fn a_tenant_is_created_with_what_its_triggers_add_and_listed() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let duplicate = create_tenant(&as_operator(&db.pool), TENANT_NAME).await;
     let (roles, settings): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM \"role\" WHERE tenant_id = $1 \
@@ -203,7 +204,8 @@ async fn a_tenant_is_created_with_what_its_triggers_add_and_listed() {
 #[tokio::test]
 async fn a_new_user_signs_in_with_the_password_given() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
     let created = create_user(&as_operator(&db.pool), &new, &mut Piped::line(PASSWORD)).await;
     let auth = AuthService::new(db.pool.clone(), Arc::new(SystemClock)).expect("auth");
@@ -237,7 +239,8 @@ async fn a_new_user_signs_in_with_the_password_given() {
 #[tokio::test]
 async fn a_second_user_with_the_same_email_is_refused() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
     let admin = as_operator(&db.pool);
     create_user(&admin, &new, &mut Piped::line(PASSWORD)).await.expect("the first user");
@@ -254,7 +257,8 @@ async fn a_second_user_with_the_same_email_is_refused() {
 #[tokio::test]
 async fn a_weak_password_is_refused_with_nothing_left_behind() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
     let refused = create_user(&as_operator(&db.pool), &new, &mut Piped::line("too short")).await;
     let count = users_with_email(&db.pool, tenant.id).await;
@@ -268,7 +272,8 @@ async fn a_weak_password_is_refused_with_nothing_left_behind() {
 #[tokio::test]
 async fn an_unknown_tenant_or_role_is_refused_before_the_password() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let nobody = new_user("Nobody Ltd", &[DEFAULT_ROLE]);
     let admin = as_operator(&db.pool);
     let no_tenant = create_user(&admin, &nobody, &mut NotAsked).await;

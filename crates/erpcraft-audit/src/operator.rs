@@ -211,7 +211,8 @@ mod tests {
     #[test]
     fn a_new_tenant_changes_its_name_from_nothing() {
         let changes = tenant_changes("Acme Ltd").unwrap();
-        let expected = r#"{"fields":[{"kind":"value","field":"name","old":null,"new":"Acme Ltd"}],"rows":[]}"#;
+        let expected =
+            r#"{"fields":[{"kind":"value","field":"name","old":null,"new":"Acme Ltd"}],"rows":[]}"#;
         assert_eq!(changes, expected);
     }
 }

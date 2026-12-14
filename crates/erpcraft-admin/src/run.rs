@@ -17,9 +17,7 @@ use crate::operator::{Admin, operator_named};
 use crate::output::Output;
 use crate::password::Terminal;
 use crate::tenant::{create_tenant, list_tenants};
-use crate::user::{
-    Switched, UserAccount, create_user, disable_user, enable_user, reset_password,
-};
+use crate::user::{Switched, UserAccount, create_user, disable_user, enable_user, reset_password};
 
 /// What the program was started with.
 #[derive(Debug, Clone, Default)]
@@ -143,9 +141,9 @@ enum Switch {
 fn switched_line(named: &UserRef, switched: &Switched, wanted: Switch) -> String {
     let (id, email, tenant) = (switched.user.id, &switched.user.email, &named.tenant);
     match (wanted, switched.changed) {
-        (Switch::Disabled, true) => format!(
-            "disabled user {id} {email} in tenant {tenant}; their open sessions were ended"
-        ),
+        (Switch::Disabled, true) => {
+            format!("disabled user {id} {email} in tenant {tenant}; their open sessions were ended")
+        }
         (Switch::Disabled, false) => {
             format!("user {id} {email} in tenant {tenant} is disabled already; nothing changed")
         }
