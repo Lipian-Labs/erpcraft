@@ -33,12 +33,6 @@ use crate::widgets::{FieldWidgets, Widget};
 const SCREEN_ID: &str = "screen";
 /// The key that opens a focused row, as GPUI names it.
 const ENTER_KEY: &str = "enter";
-/// What the busy indicator says.
-const BUSY_TEXT: &str = "Working…";
-/// What an empty table says.
-const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
-/// What follows the label of a field that must be filled.
-const REQUIRED_MARK: &str = " *";
 
 /// One frame's drawing: the snapshot, the widgets holding its fields' editing state, and the
 /// last refusal.
@@ -100,11 +94,7 @@ impl<'frame> Painter<'frame> {
     fn field(&self, field: &FieldState, cx: &Context<Screens>) -> Div {
         let danger = cx.theme().danger;
         let is_check = text::editor_for(&field.kind) == Editor::Check;
-        let label = if field.required {
-            format!("{}{REQUIRED_MARK}", field.label)
-        } else {
-            field.label.clone()
-        };
+        let label = text::shown_label(&field.label, field.required);
         div()
             .flex()
             .flex_col()
@@ -167,9 +157,9 @@ fn busy() -> impl IntoElement {
         .id(BUSY_ID)
         .role(Role::ProgressIndicator)
         .test_support()
-        .aria_label(BUSY_TEXT)
+        .aria_label(text::BUSY_TEXT)
         .text_sm()
-        .child(BUSY_TEXT)
+        .child(text::BUSY_TEXT)
 }
 
 /// The snapshot's notice, coloured by its level.
@@ -243,9 +233,9 @@ fn empty_table() -> impl IntoElement {
         .id(EMPTY_TABLE_ID)
         .role(Role::Status)
         .test_support()
-        .aria_label(EMPTY_TABLE_TEXT)
+        .aria_label(text::EMPTY_TABLE_TEXT)
         .px_2()
-        .child(EMPTY_TABLE_TEXT)
+        .child(text::EMPTY_TABLE_TEXT)
 }
 
 /// One row of the table. It is a tab stop; a click or Enter sends `OpenRow` with its key.

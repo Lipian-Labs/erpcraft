@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Which input a field gets, how its value is shown as text, and how the text typed into it
-//! becomes the JSON value [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no
-//! window, no state.
+//! The words the screens draw beyond the snapshot's own, which input a field gets, how its
+//! value is shown as text, and how the text typed into it becomes the JSON value
+//! [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no window, no state.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
+
+/// What the busy indicator says.
+pub(crate) const BUSY_TEXT: &str = "Working…";
+/// What a table says when a load of it finished with no rows.
+pub(crate) const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
+/// What follows the visible label of a field that must be filled.
+const REQUIRED_MARK: &str = " *";
+
+/// The label drawn for a field: its label, marked when it must be filled.
+pub(crate) fn shown_label(label: &str, required: bool) -> String {
+    if required { format!("{label}{REQUIRED_MARK}") } else { label.to_owned() }
+}
 
 /// The input a field is drawn with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +144,12 @@ mod tests {
         assert_eq!(placeholder(&currency), Some("0 (minor units)"));
         assert_eq!(placeholder(&FieldKind::Date), Some("YYYY-MM-DD"));
         assert_eq!(placeholder(&FieldKind::Text), None);
+    }
+
+    #[test]
+    fn a_required_fields_label_is_marked() {
+        assert_eq!(shown_label("Company name", true), "Company name *");
+        assert_eq!(shown_label("Company name", false), "Company name");
     }
 
     #[test]
