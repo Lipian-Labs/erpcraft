@@ -11,7 +11,8 @@
 //!   fetching. A list never holds a row [`authorize`] would refuse to read.
 //! - [`load_policy`]: what [`authorize`] loads for one record type, once, as a [`Policy`] whose
 //!   [`Policy::decide`] answers for any record's facts in memory, for a caller that asks several
-//!   times and must make the same queries however many.
+//!   times and must make the same queries however many. [`Policy::allows_row_link`] answers the
+//!   same way for a link in a child row, which the decision does not read.
 //! - [`link_restrictions`]: the link fields of a record type the user's user permissions
 //!   restrict, with the ids each may hold, for a reader that shows link values a record held
 //!   once (its history hides the ones outside them), by the rule [`authorize`] applies.

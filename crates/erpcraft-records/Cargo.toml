@@ -56,6 +56,10 @@ name = "link_ids"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "link_permissions"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "series_names"
 required-features = ["postgres-tests"]
 

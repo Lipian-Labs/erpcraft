@@ -11,7 +11,9 @@
 //! value not loaded refuses).
 
 use erpcraft_auth::Principal;
-use erpcraft_core::permissions::{Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights};
+use erpcraft_core::permissions::{
+    Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights, row_link_allowed,
+};
 use erpcraft_meta::{MetaError, PermissionRule, PermissionType, RecordType, Schema};
 use sqlx::PgConnection;
 
@@ -74,8 +76,9 @@ pub async fn authorize(
 /// What every decision about one record type for one user reads, loaded once by
 /// [`load_policy`]: the record type, the user's roles and user permissions, and the tenant's
 /// rules for the record type. [`Policy::decide`] then answers for any record's facts in memory,
-/// so a caller that must ask several times (`erpcraft-records` emptying each refused link in
-/// turn) makes the same queries however many times it asks.
+/// and [`Policy::allows_row_link`] for a link in one of its child rows, so a caller that must
+/// ask several times (`erpcraft-records` emptying each refused link in turn, then asking about
+/// each row's link) makes the same queries however many times it asks.
 #[derive(Debug, Clone)]
 pub struct Policy<'s> {
     record_type: &'s RecordType,
@@ -95,6 +98,14 @@ impl Policy<'_> {
         facts: &RecordFacts,
     ) -> Result<(), PermissionError> {
         self.access().decide(operation, Target::Record(facts)).map_err(PermissionError::Refused)
+    }
+
+    /// May a child row of a record of this record type link to the record `id` of record type
+    /// `target`, by the user's user permissions (`erpcraft_core::permissions::row_link_allowed`)?
+    /// Decided in memory, as [`Policy::decide`] is, which reads the record's own links only: a
+    /// write asks this for each link its rows hold.
+    pub fn allows_row_link(&self, target: &str, id: i64) -> bool {
+        row_link_allowed(&self.actor.user_permissions, self.record_type, (target, id))
     }
 
     /// What the user's roles grant on the record type as a whole (`Access::type_rights`): what

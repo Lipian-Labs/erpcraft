@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Shared by this crate's Postgres tests (`records`, `child_rows`, `link_ids`, `series_names`,
-//! `versions`): users with roles, scopes, bodies as JSON, the audit rows a record has, and a
-//! made-up `job` record type with its tables. The databases themselves come
-//! from `erpcraft-db`'s test helpers (`common`), included by path, so every test migrates a
-//! database of its own: one tenant (`TENANT`) with its ISO currencies and countries, and two
-//! companies, `Test Co` (`TC`) and `Other Co` (`OC`), in the United States with the US dollar.
+//! Shared by this crate's Postgres tests (`records`, `child_rows`, `link_ids`,
+//! `link_permissions`, `series_names`, `versions`): users with roles, scopes, bodies as JSON,
+//! the audit rows a record has, and a made-up `job` record type with its tables. The databases
+//! themselves come from `erpcraft-db`'s test helpers (`common`), included by path, so every
+//! test migrates a database of its own: one tenant (`TENANT`) with its ISO currencies and
+//! countries, and two companies, `Test Co` (`TC`) and `Other Co` (`OC`), in the United States
+//! with the US dollar.
 // Each test binary uses only part of it.
 #![allow(dead_code)]
 

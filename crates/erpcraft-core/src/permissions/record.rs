@@ -11,7 +11,9 @@
 //!
 //! The links of child rows are not read: Frappe checks them for one record but not in lists
 //! (`db_query.py` filters on the parent's link fields only), and ERPCraft keeps the two answers
-//! the same.
+//! the same for a stored record. A write is checked further: each link its rows will hold is
+//! asked about on its own (`restrict::row_link_allowed`), so a user cannot link a row to a
+//! record their user permissions refuse.
 
 use std::collections::BTreeMap;
 

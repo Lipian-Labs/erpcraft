@@ -242,6 +242,22 @@ fn link_restrictions_name_the_restricted_links_with_their_allowed_ids() {
     assert!(link_restrictions(&[], &invoice()).is_empty());
 }
 
+#[test]
+fn a_rows_link_is_allowed_by_the_restrictions_on_the_parents_record_type() {
+    let invoice = invoice();
+    let restricted = only_company(COMPANY_A, only_all());
+    assert!(row_link_allowed(&restricted, &invoice, ("company", COMPANY_A)));
+    assert!(!row_link_allowed(&restricted, &invoice, ("company", COMPANY_B)));
+    // Restricted on companies only: a row's link to another record type is free.
+    assert!(row_link_allowed(&restricted, &invoice, ("currency", COMPANY_B)));
+    // A restriction that applies on another record type leaves an invoice's rows alone.
+    let elsewhere = only_company(COMPANY_A, Applicability::Only("company".to_owned()));
+    assert!(row_link_allowed(&elsewhere, &invoice, ("company", COMPANY_B)));
+    let on_invoices = only_company(COMPANY_A, Applicability::Only("invoice".to_owned()));
+    assert!(!row_link_allowed(&on_invoices, &invoice, ("company", COMPANY_B)));
+    assert!(row_link_allowed(&[], &invoice, ("company", COMPANY_B)));
+}
+
 fn only_all() -> Applicability {
     Applicability::AllRecordTypes
 }

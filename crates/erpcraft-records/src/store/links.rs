@@ -4,7 +4,9 @@
 //! request, within the caller's tenant; a name the tenant has no record of is noted, naming the
 //! field (`table[index].field` in a row), and refused by `link_guard` together with the links
 //! the caller's user permissions refuse, in the same words ([`missing_link`]), so a caller can't
-//! tell a record they may not see from one that does not exist.
+//! tell a record they may not see from one that does not exist. The user permissions are asked
+//! about the rows' links as about the record's own: every link a row names is listed with its
+//! path and the id found ([`RowLink`]) for `link_guard` to decide on.
 //!
 //! A link the body names by id (`_links`, `body::links`) is linked by that id only where the id
 //! tells the caller nothing new: the stored record already holds that link in that place, or
@@ -38,9 +40,27 @@ pub(crate) struct Resolved {
     /// The record's own link fields and their target ids, for the permission check (a name not
     /// found is empty here).
     links: Vec<(String, Option<i64>)>,
-    /// A detail for each link whose name the tenant has no record of, the record's own in the
-    /// order of its columns, then its rows'; refused by `link_guard`, never written.
+    /// A detail for each of the record's own links whose name the tenant has no record of, in
+    /// the order of its columns; refused by `link_guard`, never written.
     pub(crate) missing: Vec<ErrorDetail>,
+    /// Every link the rows name, in the order of the table fields and their rows, for
+    /// `link_guard` to refuse those naming no record and those the user permissions refuse.
+    pub(crate) row_links: Vec<RowLink>,
+}
+
+/// A link a child row names: where, to which record type, and the record found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowLink {
+    /// The path errors name it by (`table[index].field`).
+    pub(crate) path: String,
+    /// The record type linked to (its table).
+    pub(crate) target: SqlIdent,
+    /// The id of the record it names; `None` when the tenant has no such record.
+    pub(crate) id: Option<i64>,
+    /// Whether the stored record already links to that record in this field of some row of the
+    /// same table field: a link the caller found there, which the user permissions do not
+    /// refuse them to leave or send back.
+    pub(crate) is_held: bool,
 }
 
 impl Resolved {
@@ -68,8 +88,9 @@ pub(crate) fn missing_link(path: &str, target: &SqlIdent) -> ErrorDetail {
 }
 
 /// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name the tenant
-/// has no record of is left empty and noted in [`Resolved::missing`], for the caller to refuse
-/// through `link_guard` before anything is written.
+/// has no record of is left empty and noted, in [`Resolved::missing`] for the record's own links
+/// and in [`Resolved::row_links`] (which lists every link of the rows) for a row's, for the
+/// caller to refuse through `link_guard` before anything is written.
 ///
 /// An id the body gives for a link is used only where it tells the caller nothing new: when
 /// the record as stored (`before`, `None` for a new record) already links to it in that place,
@@ -92,13 +113,20 @@ pub(crate) async fn resolve(
         ids: HashMap::new(),
         names: HashMap::new(),
         details: Vec::new(),
+        row_links: Vec::new(),
     };
     let (columns, links) = resolver.columns(&shape.columns, &mut checked.columns).await?;
     let mut children = Vec::new();
     for (child, rows) in shape.children.iter().zip(&mut checked.children) {
         children.push(resolver.rows(child, rows).await?);
     }
-    Ok(Resolved { columns, children, links, missing: resolver.details })
+    Ok(Resolved {
+        columns,
+        children,
+        links,
+        missing: resolver.details,
+        row_links: resolver.row_links,
+    })
 }
 
 /// Where a link sits: the path errors name it by, and the table field of its row (`None` for
@@ -160,7 +188,10 @@ struct Resolver<'c> {
     ids: HashMap<(String, String), Option<i64>>,
     /// The name found for each target and id.
     names: HashMap<(String, i64), Option<String>>,
+    /// A detail for each of the record's own links that names no record.
     details: Vec<ErrorDetail>,
+    /// Every link the rows name, with the id found.
+    row_links: Vec<RowLink>,
 }
 
 /// The record's values ready to bind, and its link fields with their ids.
@@ -205,8 +236,8 @@ impl Resolver<'_> {
         Ok(resolved)
     }
 
-    /// The value to bind for `value` of `column`; a link's name or id is looked up, and one not
-    /// found is noted against `place`. A link found by id takes its target's name.
+    /// The value to bind for `value` of `column`; a link's name or id is looked up and what was
+    /// found noted against `place`. A link found by id takes its target's name.
     async fn value(
         &mut self,
         column: &Column<'_>,
@@ -228,10 +259,21 @@ impl Resolver<'_> {
             }
             _ => return Ok(SqlValue::of(value, None)),
         };
-        if id.is_none() {
+        let is_held = id.is_some_and(|id| self.held.holds(place.table, &column.field.name, id));
+        self.note(place, (target, id, is_held));
+        Ok(SqlValue::Int(id))
+    }
+
+    /// Keeps what `link_guard` decides on for the link at `place` to the record `id` of
+    /// `target`: a row's link with what was found, and the record's own (whose ids `columns`
+    /// lists) only when it names no record. `is_held` says the stored record holds it there.
+    fn note(&mut self, place: Place<'_>, (target, id, is_held): (&SqlIdent, Option<i64>, bool)) {
+        if place.table.is_some() {
+            let path = place.path.to_owned();
+            self.row_links.push(RowLink { path, target: target.clone(), id, is_held });
+        } else if id.is_none() {
             self.details.push(missing_link(place.path, target));
         }
-        Ok(SqlValue::Int(id))
     }
 
     /// The link a body names by `id` under `name`: that record, under its current name, when
