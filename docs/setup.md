@@ -6,7 +6,7 @@ You need Postgres 16 or later (the roles are granted `WITH SET`, which came in 1
 
 `cargo build --release` in the repository's folder puts the three programs in `target/release/`. Either run them from there by path (`target/release/erpcraft-admin`), or copy them onto the `PATH`, which the commands below assume:
 
-On Linux the desktop program needs some development packages before it builds; `crates/erpcraft-desktop/README.md` lists them. The set-up program and the server need none.
+On Linux all three programs need OpenSSL's development files and `pkg-config` before they build (on Debian or Ubuntu, `sudo apt-get install libssl-dev pkg-config`). The desktop program needs more packages for its window; `crates/erpcraft-desktop/README.md` lists them.
 
 ```sh
 cargo build --release
