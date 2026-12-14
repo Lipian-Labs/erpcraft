@@ -3,8 +3,8 @@
 
 use erpcraft_api::{ApiError, ErrorCode, FieldKind, RecordTypeKind, RecordTypeSummary, Rights};
 use erpcraft_ui_model::{
-    Action, Answer, ColumnState, Command, CommandError, Failure, FieldState, Notice, NoticeLevel,
-    Request, Route, RowState, SectionState, Shell, Snapshot, TableContent, TableState,
+    Action, Answer, ColumnState, Command, CommandError, Credentials, Failure, FieldState, Notice,
+    NoticeLevel, Request, Route, RowState, SectionState, Shell, Snapshot, TableContent, TableState,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +46,22 @@ fn sign_in_is_enabled_only_when_all_three_fields_are_filled() {
     set(&mut shell, "password", json!("hunter2-hunter2")).unwrap();
     assert_eq!(enabled(&shell, Action::SignIn), Some(true));
     set(&mut shell, "email", json!("")).unwrap();
+    assert_eq!(enabled(&shell, Action::SignIn), Some(false));
+}
+
+#[test]
+fn the_tenants_name_is_sent_without_white_space_at_either_end() {
+    let mut shell = filled_sign_in();
+    set(&mut shell, "tenant", json!(" \tacme  ltd \n")).unwrap();
+    // Inner spaces are part of the name and stay.
+    let sent = Credentials { tenant: "acme  ltd".to_owned(), ..credentials() };
+    assert_eq!(invoke(&mut shell, Action::SignIn).unwrap(), vec![effect(1, Request::SignIn(sent))]);
+}
+
+#[test]
+fn a_tenant_name_of_only_white_space_does_not_enable_sign_in() {
+    let mut shell = filled_sign_in();
+    set(&mut shell, "tenant", json!("  \t ")).unwrap();
     assert_eq!(enabled(&shell, Action::SignIn), Some(false));
 }
 

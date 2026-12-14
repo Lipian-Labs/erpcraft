@@ -312,7 +312,7 @@ pub struct RequestId(pub u64);
 /// form, so it cannot be written anywhere by accident.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
-    /// The tenant's name.
+    /// The tenant's name, without white space at either end.
     pub tenant: String,
     /// The email as typed.
     pub email: String,

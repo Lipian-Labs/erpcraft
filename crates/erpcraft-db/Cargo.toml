@@ -22,6 +22,10 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "postgres",
   "runtime-tokio",
 ] }
+thiserror = "2"
+# The URL parser sqlx itself uses (sqlx-core's `Url`), so the TLS guard reads the query exactly
+# as sqlx does: percent-decoded, without the fragment (MIT or Apache-2.0).
+url = "2.5.9"
 
 [dev-dependencies]
 # The record-type definitions and the generator, for the tests that compare the migrations with

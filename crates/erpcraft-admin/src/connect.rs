@@ -4,14 +4,15 @@
 //! program does one thing at a time.
 //!
 //! The URL carries the runner's password, so a connection that leaves this machine must have its
-//! `sslmode` named in the URL (`crate::endpoint`). erpcraft-server takes its URL as it is.
+//! `sslmode` named in the URL (erpcraft-db's `check_tls`, which erpcraft-server applies to its
+//! own URL too).
 
 use std::ffi::OsString;
 use std::str::FromStr;
 
+use erpcraft_db::{HOST_ADDRESS_VAR, check_tls};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 
-use crate::endpoint::{HOST_ADDRESS_VAR, check_tls};
 use crate::error::AdminError;
 
 /// The variable holding the Postgres URL of the migration runner, next to the server's

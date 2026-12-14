@@ -22,8 +22,8 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::ids::{
-    BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id,
-    field_id,
+    BUSY_ID, EMPTY_TABLE_ID, MORE_ROWS_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id,
+    field_error_id, field_id,
 };
 use crate::screens::Screens;
 use crate::text::{self, Editor};
@@ -33,12 +33,6 @@ use crate::widgets::{FieldWidgets, Widget};
 const SCREEN_ID: &str = "screen";
 /// The key that opens a focused row, as GPUI names it.
 const ENTER_KEY: &str = "enter";
-/// What the busy indicator says.
-const BUSY_TEXT: &str = "Working…";
-/// What an empty table says.
-const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
-/// What follows the label of a field that must be filled.
-const REQUIRED_MARK: &str = " *";
 
 /// One frame's drawing: the snapshot, the widgets holding its fields' editing state, and the
 /// last refusal.
@@ -96,15 +90,11 @@ impl<'frame> Painter<'frame> {
             .children(section.fields.iter().map(|field| self.field(field, cx)))
     }
 
-    /// A field: its label, its input, and what is wrong with it.
+    /// A field: its label (a checkbox carries its own), its input, and what is wrong with it.
     fn field(&self, field: &FieldState, cx: &Context<Screens>) -> Div {
         let danger = cx.theme().danger;
         let is_check = text::editor_for(&field.kind) == Editor::Check;
-        let label = if field.required {
-            format!("{}{REQUIRED_MARK}", field.label)
-        } else {
-            field.label.clone()
-        };
+        let label = text::shown_label(&field.label, field.required);
         div()
             .flex()
             .flex_col()
@@ -132,18 +122,21 @@ impl<'frame> Painter<'frame> {
             return checkbox(field, disabled, cx);
         }
         let id = field_id(&field.name);
+        let name = text::accessible_name(&field.label, field.required);
         match self.widgets.widget(&field.name) {
-            Some(Widget::Line(input)) => Input::new(input)
-                .id(id)
-                .aria_label(field.label.clone())
-                .disabled(disabled)
-                .into_any_element(),
+            Some(Widget::Line(input)) => {
+                Input::new(input).id(id).aria_label(name).disabled(disabled).into_any_element()
+            }
             Some(Widget::Choice(select)) => Select::new(select)
                 .id(id)
-                .accessibility_label(field.label.clone())
+                .accessibility_label(name)
                 .disabled(disabled)
                 .into_any_element(),
-            // Not reached: every field but a checkbox gets its widget before the frame is drawn.
+            // Not reached. `Screens::render` syncs the widgets with this very snapshot before it
+            // makes the painter, and the sync keeps or makes a widget, by name, for every field
+            // that is not a checkbox (`Held::new` gives one for every other editor). The arm
+            // stays because the widgets are found by name in a map, which the type cannot rule
+            // out; tying each field to its widget by type would cost more than this one arm.
             None => div().into_any_element(),
         }
     }
@@ -167,9 +160,9 @@ fn busy() -> impl IntoElement {
         .id(BUSY_ID)
         .role(Role::ProgressIndicator)
         .test_support()
-        .aria_label(BUSY_TEXT)
+        .aria_label(text::BUSY_TEXT)
         .text_sm()
-        .child(BUSY_TEXT)
+        .child(text::BUSY_TEXT)
 }
 
 /// The snapshot's notice, coloured by its level.
@@ -201,11 +194,13 @@ fn refusal_line(refusal: &CommandError, cx: &Context<Screens>) -> impl IntoEleme
         .child(text)
 }
 
-/// A checkbox for `field`: a click asks for the other value, sent as a `SetField`.
+/// A checkbox for `field`, carrying its own label (marked, and named as required, when it must
+/// be filled): a click asks for the other value, sent as a `SetField`.
 fn checkbox(field: &FieldState, disabled: bool, cx: &Context<Screens>) -> AnyElement {
     let name = field.name.clone();
     Checkbox::new(field_id(&field.name))
-        .label(field.label.clone())
+        .label(text::shown_label(&field.label, field.required))
+        .accessibility_label(text::accessible_name(&field.label, field.required))
         .checked(field.value.as_bool().unwrap_or(false))
         .disabled(disabled)
         .on_change(cx.listener(move |screens, checked: &bool, _, cx| {
@@ -217,7 +212,8 @@ fn checkbox(field: &FieldState, disabled: bool, cx: &Context<Screens>) -> AnyEle
 
 /// The table: a heading row, then a row per record, each opened by a click or by Enter. It says
 /// it is empty only when the model says a load finished with no rows: while the rows are still
-/// coming the busy indicator speaks for it, and after a failed load the notice does.
+/// coming the busy indicator speaks for it, and after a failed load the notice does. Under the
+/// rows it says so when the model has more than it shows.
 fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
     let border = cx.theme().border;
     let heading = div()
@@ -235,6 +231,7 @@ fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
         .child(heading)
         .children(table.rows.iter().enumerate().map(|(index, row)| table_row(index, row, cx)))
         .when(table.content == TableContent::Empty, |rows| rows.child(empty_table()))
+        .when(table.has_more, |rows| rows.child(more_rows()))
 }
 
 /// What an empty table says.
@@ -243,9 +240,21 @@ fn empty_table() -> impl IntoElement {
         .id(EMPTY_TABLE_ID)
         .role(Role::Status)
         .test_support()
-        .aria_label(EMPTY_TABLE_TEXT)
+        .aria_label(text::EMPTY_TABLE_TEXT)
         .px_2()
-        .child(EMPTY_TABLE_TEXT)
+        .child(text::EMPTY_TABLE_TEXT)
+}
+
+/// What a table says when the model has more rows than it shows, beside the Load more action.
+fn more_rows() -> impl IntoElement {
+    div()
+        .id(MORE_ROWS_ID)
+        .role(Role::Status)
+        .test_support()
+        .aria_label(text::MORE_ROWS_TEXT)
+        .px_2()
+        .text_sm()
+        .child(text::MORE_ROWS_TEXT)
 }
 
 /// One row of the table. It is a tab stop; a click or Enter sends `OpenRow` with its key.

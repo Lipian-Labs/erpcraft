@@ -4,7 +4,9 @@
 //! menu). That editing state is all they keep: every edit is sent at once as a
 //! [`erpcraft_ui_model::Command::SetField`], and the field's value is always the snapshot's.
 //!
-//! A widget is made when its field first appears, and all are dropped when the screen changes.
+//! A widget is made when its field first appears, made again when its field's kind or `secret`
+//! flag changes (a text input's masking is set when it is made), and all are dropped when the
+//! screen changes.
 //! Each widget remembers the value the model is known to hold for its field: the snapshot's
 //! value when the widget was made or last filled, and the snapshot's value right after each of
 //! the user's edits the model took. The snapshot's value is put into the widget whenever it
@@ -97,9 +99,7 @@ impl FieldWidgets {
         }
         let fields: Vec<&FieldState> =
             snapshot.sections.iter().flat_map(|section| section.fields.iter()).collect();
-        self.held.retain(|name, held| {
-            fields.iter().any(|field| &field.name == name && field.kind == held.kind)
-        });
+        self.held.retain(|name, held| fields.iter().any(|field| held.is_for(name, field)));
         if std::mem::take(&mut self.secrets_dropped) {
             for held in self.held.values_mut().filter(|held| held.secret) {
                 held.empty(window, cx);
@@ -116,6 +116,13 @@ impl FieldWidgets {
 }
 
 impl Held {
+    /// Whether this widget, kept for the field `name`, still fits `field`: the same name, kind
+    /// and `secret` flag. A field that turns secret, or stops being one, needs a widget made
+    /// with the other masking.
+    fn is_for(&self, name: &str, field: &FieldState) -> bool {
+        field.name == name && field.kind == self.kind && field.secret == self.secret
+    }
+
     /// The widget for `field`, holding its value; `None` when its input is a checkbox.
     fn new(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> Option<Self> {
         match text::editor_for(&field.kind) {

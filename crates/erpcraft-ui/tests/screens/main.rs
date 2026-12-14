@@ -8,6 +8,7 @@
 // Marks the whole crate as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
 
+mod fields;
 mod forms;
 mod lists;
 mod support;

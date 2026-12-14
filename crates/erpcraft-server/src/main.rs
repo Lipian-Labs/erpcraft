@@ -6,10 +6,12 @@
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::time::Duration;
 
-use erpcraft_server::{AppState, Settings, StartError, app, connect_lazy};
+use erpcraft_db::HOST_ADDRESS_VAR;
+use erpcraft_server::{
+    AppState, DatabaseUrlError, Settings, StartError, app, connect_lazy, database_options,
+};
 use sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -21,10 +23,10 @@ const FEED_CLOSE_WAIT: Duration = Duration::from_secs(10);
 /// Why the server could not start, or stopped serving.
 #[derive(Debug, Error)]
 enum ServeError {
-    /// The database URL could not be read. Its parse error is not kept: it could repeat the
-    /// URL, password and all.
-    #[error("ERPCRAFT_DATABASE_URL is not a valid Postgres URL")]
-    DatabaseUrl,
+    /// The database URL was refused: not a valid Postgres URL, or leaving this machine without
+    /// naming its `sslmode`. Neither case keeps the URL or its parse error.
+    #[error(transparent)]
+    DatabaseUrl(DatabaseUrlError),
     /// The app could not be built.
     #[error("the app could not be built")]
     Start(#[source] StartError),
@@ -118,10 +120,13 @@ async fn serve(settings: Settings) -> Result<(), ServeError> {
     served
 }
 
-/// The connection options in `url`; its parse error is dropped, never logged (it could repeat
-/// the password).
+/// The connection options in `url`, refused when it leaves this machine without naming its
+/// `sslmode` (`database_options`). `PGHOSTADDR` is read as sqlx reads it (`std::env::var`, so a
+/// value that is not UTF-8 counts as unset there too). Neither the URL nor its parse error is
+/// ever logged: either could repeat the password.
 fn connect_options(url: &str) -> Result<PgConnectOptions, ServeError> {
-    PgConnectOptions::from_str(url).map_err(|_| ServeError::DatabaseUrl)
+    let inherited_address = std::env::var(HOST_ADDRESS_VAR).ok();
+    database_options(url, inherited_address.as_deref()).map_err(ServeError::DatabaseUrl)
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM where there is one. If a signal can't be watched, the
@@ -168,7 +173,7 @@ mod tests {
     #[test]
     fn a_bad_database_url_is_refused_without_repeating_it() {
         let error = connect_options("postgres://ana:hunter2@db:not-a-port/erp").unwrap_err();
-        assert!(matches!(error, ServeError::DatabaseUrl));
+        assert!(matches!(error, ServeError::DatabaseUrl(DatabaseUrlError::Invalid)));
         assert!(error.source().is_none());
         assert!(!format!("{error} {error:?}").contains("hunter2"));
     }

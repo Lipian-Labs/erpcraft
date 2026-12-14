@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The sign-in form: tenant, email and password. Each holds exactly what was last sent, with an
 //! error when it is not text or too long. The password is held only until the form is sent: it
-//! moves into the request, and it is never in a snapshot or in `Debug` output.
+//! moves into the request, and it is never in a snapshot or in `Debug` output. The tenant's name
+//! is sent without white space at either end: the server names a tenant by its exact bytes, and
+//! whoever runs the shell keeps the name as sent for every later request.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
@@ -153,7 +155,7 @@ impl SignInScreen {
     /// The three fields as credentials, when each holds text that fits.
     fn credentials(&self) -> Option<Credentials> {
         Some(Credentials {
-            tenant: filled_text(&self.tenant, TENANT_MAX_LENGTH)?,
+            tenant: tenant_name(&self.tenant)?,
             email: filled_text(&self.email, EMAIL_MAX_LENGTH)?,
             password: filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?,
         })
@@ -169,6 +171,15 @@ fn checked(value: &Value, max_length: u16) -> Result<Value, Issue> {
 fn filled_text(value: &Value, max_length: u16) -> Option<String> {
     let value = checked(value, max_length).ok().filter(is_filled)?;
     value.as_str().map(str::to_owned)
+}
+
+/// The tenant's name as sent: the field's text without white space at either end, which no
+/// tenant's name holds (a space typed or pasted after it would name another tenant); inner
+/// spaces stay. `None` when the field is not filled text that fits, or holds only white space.
+fn tenant_name(value: &Value) -> Option<String> {
+    let text = filled_text(value, TENANT_MAX_LENGTH)?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// One of the form's text fields, showing `value` as sent.
