@@ -5,21 +5,30 @@
 //! A link naming a record the tenant does not have, and a link to a record the caller's user
 //! permissions refuse, are answered alike: [`RecordError::Invalid`] naming the field, in the same
 //! words ([`missing_link`]), so a caller can't tell an existing record of the linked type from a
-//! missing one. Every such link is named at once, whichever of the two it is:
+//! missing one. That holds for the record's own links and for the links in its child rows
+//! (`lines[1].company`), by name and by id (#89). Every such link is named at once, whichever of
+//! the two it is, the record's own in the order of its columns and then the rows' in the order
+//! of the rows:
 //!
 //! - The decision (`erpcraft_core::permissions`) names the first refused link only. So it is
 //!   asked again with that link emptied (an empty link always passes), until it allows the record
 //!   or refuses it for another reason; each round empties one more link field, so there are at
 //!   most as many rounds as the record has link fields, plus one. Names not found are empty
 //!   already, so they never change the answer.
+//! - The decision reads the record's own links, not its rows'. Once it allows the record, each
+//!   link a row names is asked about on its own (`Policy::allows_row_link`): the user
+//!   permissions that apply on the record's type must allow the linked record, as ERPNext
+//!   applies them to the link fields of child tables. A row's link the stored record already
+//!   holds is asked about like any other.
 //! - What the decision reads is loaded once (`erpcraft_permissions::load_policy`: the user's
-//!   roles, their user permissions, the tenant's rules for the record type) and every round is
-//!   decided in memory, so the queries are the same three whichever links are refused or
-//!   missing: neither their count nor the time they take says which linked records exist.
+//!   roles, their user permissions, the tenant's rules for the record type) and every round and
+//!   every row's link is decided in memory, so the queries are the same three whichever links
+//!   are refused or missing, in the record or in its rows: neither their count nor the time they
+//!   take says which linked records exist.
 //! - Every other refusal (no rule granting the operation, owner-only rules, a user restricted to
 //!   some records of this record type) comes before the decision looks at links and does not
-//!   depend on them: it is returned as it is, even when a link names no record, so it says
-//!   nothing about the linked records either.
+//!   depend on them, the rows' included: it is returned as it is, even when a link names no
+//!   record, so it says nothing about the linked records either.
 //! - All of this runs before a series number is taken and before the insert or update, as the
 //!   single check before it did.
 
@@ -29,7 +38,7 @@ use erpcraft_meta::{PermissionType, Schema};
 use erpcraft_permissions::{PermissionError, Policy, load_policy};
 use sqlx::PgConnection;
 
-use super::links::{Resolved, missing_link};
+use super::links::{Resolved, RowLink, missing_link};
 use crate::error::RecordError;
 use crate::scope::Scope;
 use crate::shape::{ColumnKind, Shape};
@@ -43,19 +52,20 @@ pub(crate) struct LinkCheck<'a> {
     pub(crate) operation: PermissionType,
     /// The record type's shape.
     pub(crate) shape: &'a Shape<'a>,
-    /// The body's links as ids, and the names not found.
+    /// The body's links as ids, the record's own and its rows', and the names not found.
     pub(crate) resolved: &'a Resolved,
     /// The record's facts before its links are added.
     pub(crate) base: RecordFacts,
 }
 
 /// Refuses unless `check.scope.principal` may do `check.operation` to the record with its new
-/// link values, and every link names a record the caller may have.
+/// link values, and every link, its own and its rows', names a record the caller may have.
 ///
 /// # Errors
 /// [`RecordError::Refused`] for a refusal that does not depend on the links,
-/// [`RecordError::Invalid`] naming every link that names no record or one the user permissions
-/// refuse (and nothing else), [`RecordError::NotFound`] or [`RecordError::Database`].
+/// [`RecordError::Invalid`] naming every link, of the record and then of its rows, that names no
+/// record or one the user permissions refuse (and nothing else), [`RecordError::NotFound`] or
+/// [`RecordError::Database`].
 pub(crate) async fn allow_links(
     conn: &mut PgConnection,
     schema: &Schema,
@@ -65,7 +75,11 @@ pub(crate) async fn allow_links(
     let policy = load_policy(conn, schema, (principal, check.scope.record_type)).await?;
     let facts = check.resolved.facts(check.base.clone());
     let restricted = restricted_links(&policy, (&check, facts))?;
-    let details = refused_links(check.shape, &check.resolved.missing, &restricted);
+    let rows = refused_rows(&check.resolved.row_links, |target, id| {
+        policy.allows_row_link(target, id)
+    });
+    let missing: Vec<ErrorDetail> = check.resolved.missing.iter().cloned().chain(rows).collect();
+    let details = refused_links(check.shape, &missing, &restricted);
     if details.is_empty() { Ok(()) } else { Err(RecordError::Invalid(details)) }
 }
 
@@ -95,9 +109,20 @@ fn restricted_links(
     }
 }
 
+/// One detail per link of `rows`, in their order, that names no record or one the user
+/// permissions refuse (`is_allowed`, asked with the linked record type and the record's id), in
+/// the same words. Every link is decided in memory, whatever the others hold.
+fn refused_rows(rows: &[RowLink], is_allowed: impl Fn(&str, i64) -> bool) -> Vec<ErrorDetail> {
+    rows.iter()
+        .filter(|link| !link.id.is_some_and(|id| is_allowed(link.target.as_str(), id)))
+        .map(|link| missing_link(&link.path, &link.target))
+        .collect()
+}
+
 /// One detail per link of `shape` that names no record or one the user permissions refuse
-/// (`restricted`): the record's own in the order of its columns, then the rows' (`missing`'s
-/// details whose path is no column's name, in their order).
+/// (`restricted`, for the record's own): the record's own in the order of its columns, then the
+/// rows' (`missing`'s details whose path is no column's name, in their order: the refused links
+/// of the rows, as [`refused_rows`] gives them).
 fn refused_links(
     shape: &Shape<'_>,
     missing: &[ErrorDetail],
@@ -135,6 +160,37 @@ mod tests {
         assert_eq!(
             refused_links(&shape, &missing, &restricted),
             [no_party("party"), no_party("currency"), no_party("lines[1].party")]
+        );
+    }
+
+    #[test]
+    fn a_rows_link_missing_or_refused_reads_alike_in_row_order() {
+        const ALLOWED: i64 = 1;
+        const REFUSED: i64 = 2;
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "order").unwrap();
+        let lines = shape.children.first().unwrap();
+        let ColumnKind::Link(party) = &lines.columns.first().unwrap().kind else {
+            panic!("the rows' first column is their link to a party");
+        };
+        let link = |path: &str, id: Option<i64>| RowLink {
+            path: path.to_owned(),
+            target: party.clone(),
+            id,
+        };
+        let rows = [
+            link("lines[0].party", Some(REFUSED)),
+            link("lines[1].party", Some(ALLOWED)),
+            link("lines[2].party", None),
+        ];
+        let is_allowed = |target: &str, id: i64| target == "party" && id == ALLOWED;
+        let refused = refused_rows(&rows, is_allowed);
+        assert_eq!(refused, [no_party("lines[0].party"), no_party("lines[2].party")]);
+        assert_eq!(refused_rows(&rows, |_, _| true), [no_party("lines[2].party")]);
+        // After the record's own, in the order of the rows.
+        assert_eq!(
+            refused_links(&shape, &refused, &["party".to_owned()]),
+            [no_party("party"), no_party("lines[0].party"), no_party("lines[2].party")]
         );
     }
 
