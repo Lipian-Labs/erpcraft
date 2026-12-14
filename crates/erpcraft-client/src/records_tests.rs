@@ -3,7 +3,8 @@
 //! the `ETag`'s version, a write states it in `If-Match` (by name, by id, on a single record),
 //! a stale version comes back as `PRECONDITION_FAILED` with the write's key, and a write whose
 //! answer was lost is an unknown outcome that keeps its key, as is one whose retry found no
-//! server after a `503`.
+//! server after a `503`; and a typed write that states the version read sends back the link ids
+//! read with it (`crate::links`), one that states none does not.
 
 use std::time::Duration;
 
@@ -206,4 +207,44 @@ struct Company(Record);
 
 impl crate::ApiRecord for Company {
     const PATH: &'static str = "companies";
+}
+
+/// A record type as a struct with no field for link ids, for the typed layer's link memory.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Branch {
+    name: String,
+    company: Option<String>,
+}
+
+impl crate::ApiRecord for Branch {
+    const PATH: &'static str = "branches";
+}
+
+/// A branch as the server reads it, linking to company 1, named "Test Co" then.
+fn read_branch() -> serde_json::Value {
+    json!({"name": "North", "company": "Test Co",
+           "_links": {"company": {"id": 1, "name": "Test Co"}}})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_typed_write_stating_the_version_read_sends_the_links_ids_back() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    let answers = vec![
+        Canned::ok(ETAG_V1, envelope(&read_branch())),
+        Canned::ok(ETAG_V2, envelope(&read_branch())),
+        Canned::ok(ETAG_V2, envelope(&read_branch())),
+    ];
+    let server = serve(listener, answers);
+    let branches = client.records::<Branch>();
+    let read = branches.read_versioned(RecordRef::Name("North")).await.unwrap();
+    let target = RecordRef::Name("North").expecting(read.version.as_ref());
+    branches.replace(target, &read.data).await.unwrap();
+    // No version stated: names only, as before.
+    branches.replace(RecordRef::Name("North"), &read.data).await.unwrap();
+    let sent = server.join().unwrap();
+    let with_version: serde_json::Value = serde_json::from_str(&sent[1].body).unwrap();
+    assert_eq!(with_version["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
+    let without: serde_json::Value = serde_json::from_str(&sent[2].body).unwrap();
+    assert_eq!(without.get("_links"), None);
 }

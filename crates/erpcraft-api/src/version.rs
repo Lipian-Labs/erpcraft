@@ -11,7 +11,9 @@
 //!
 //! The token is opaque: a client compares it for equality and sends it back, nothing else. It
 //! changes on every stored change of the record, child rows included, and a record never has
-//! the same version twice.
+//! the same version twice. It is the record's own stored state only: renaming a record it links
+//! to changes the names a read shows, not the version. A write that must link to the records
+//! read sends the read's link ids back ([`crate::LINKS_KEY`]).
 
 use serde::{Deserialize, Serialize};
 

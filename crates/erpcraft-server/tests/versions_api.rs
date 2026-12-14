@@ -5,8 +5,11 @@
 //! `412 PRECONDITION_FAILED` and change nothing, by name, by id and on the single record; an
 //! `If-Match` that is not one strong tag is a bad request; a record the caller may not read is
 //! still answered as missing whatever `If-Match` says, and so is a stale version to a caller who
-//! may write or delete a record but not read it; and a replayed write answers the `ETag` of its
-//! first answer. Built only with `--features postgres-tests`.
+//! may write or delete a record but not read it; a replayed write answers the `ETag` of its
+//! first answer; and a body read with its links' ids (`_links`, #77) and sent back with its
+//! `If-Match` after the linked record was renamed and its old name taken by another links to the
+//! record it was read with (the rename left the version as it was). Built only with
+//! `--features postgres-tests`.
 //!
 //! The expected tags are built from the record's id and the database's `modified_at`
 //! (microseconds since the epoch: the version `erpcraft-records` defines; clients treat it as
@@ -307,5 +310,45 @@ async fn a_replayed_write_answers_the_etag_of_its_first_answer() {
     assert_eq!(remade.header(REPLAYED_HEADER), Some("true"));
     assert!(etag(&made).is_some());
     assert_eq!(etag(&remade), etag(&made));
+    fixture.finish().await;
+}
+
+/// Test Co's stored parent company, read as the superuser.
+async fn test_co_parent(fixture: &Fixture) -> Option<i64> {
+    sqlx::query_scalar("SELECT parent_company FROM company WHERE tenant_id = $1 AND id = $2")
+        .bind(TENANT)
+        .bind(COMPANY)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_body_sent_back_after_a_linked_rename_links_to_the_record_it_was_read_with() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    let parent = json!({ "parent_company": "Other Co" });
+    let linked = fixture.write(&user, (Method::PATCH, TEST_CO), (Some(&parent), "p1")).await;
+    assert_eq!(linked.status, StatusCode::OK, "{linked:?}");
+    let saved = fixture.call(&user, (Method::GET, TEST_CO), None).await;
+    let entry = json!({ "id": OTHER_COMPANY, "name": "Other Co" });
+    assert_eq!(saved.body["data"]["_links"]["parent_company"], entry);
+    // Other Co is renamed, and a new company takes its old name; Test Co's version stays.
+    let other = format!("{COMPANIES}/by-id/{OTHER_COMPANY}");
+    let rename = json!({ "company_name": "Old Other Co" });
+    let renamed = fixture.write(&user, (Method::PATCH, &other), (Some(&rename), "r1")).await;
+    assert_eq!(renamed.status, StatusCode::OK, "{renamed:?}");
+    let body = json!({
+        "company_name": "Other Co", "abbr": "OC2", "country": common::US,
+        "default_currency": "USD"
+    });
+    let made = fixture.write(&user, (Method::POST, COMPANIES), (Some(&body), "c1")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{made:?}");
+    let version = etag(&saved).unwrap();
+    let sent = Some(&saved.body["data"]);
+    let put = write_if(&fixture, &user, (Method::PUT, TEST_CO), (sent, "w1", version)).await;
+    assert_eq!(put.status, StatusCode::OK, "{put:?}");
+    assert_eq!(test_co_parent(&fixture).await, Some(OTHER_COMPANY));
+    assert_eq!(put.body["data"]["parent_company"], json!("Old Other Co"));
     fixture.finish().await;
 }

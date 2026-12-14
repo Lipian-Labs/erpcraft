@@ -37,8 +37,9 @@ impl Records {
         &self.schema
     }
 
-    /// Creates a record from `body`: every required field given, links by the target's name.
-    /// Returns it as stored (`id`, `name` and every field) with its version. A record type named
+    /// Creates a record from `body`: every required field given, links by the target's name or
+    /// by the id `_links` gives (`erpcraft_api::LINKS_KEY`). Returns it as stored (`id`, `name`,
+    /// every field and `_links`) with its version. A record type named
     /// by a numbering series takes the series' next number in the caller's transaction, once
     /// nothing else can refuse the create before the insert; the body may not carry `name` then.
     ///

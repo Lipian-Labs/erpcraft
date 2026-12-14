@@ -95,7 +95,10 @@ fn field_text(
         Some(Checked::Text(None) | Checked::Date(None) | Checked::Int(None)) => {
             Err(NEEDED_BY_SERIES)
         }
-        Some(Checked::Money(_) | Checked::Bool(_) | Checked::Link(_)) | None => Err(NOT_IN_NAME),
+        Some(
+            Checked::Money(_) | Checked::Bool(_) | Checked::Link(_) | Checked::LinkById { .. },
+        )
+        | None => Err(NOT_IN_NAME),
     }
 }
 

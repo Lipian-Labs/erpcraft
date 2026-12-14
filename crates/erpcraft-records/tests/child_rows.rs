@@ -3,7 +3,8 @@
 //! migrated database: a made-up `job` record type (named by a field, with money, a date, a link
 //! and a table of rows that link too) is added to the platform schema with the migration
 //! `erpcraft_meta::alter_tables` writes, and the generic operations create, change and read it;
-//! a change of its rows alone moves the record's version on.
+//! a change of its rows alone moves the record's version on. Its links read with their ids
+//! (`_links`), in the record and in each row; `link_ids` tests writing by them.
 //! Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -13,48 +14,15 @@
 mod common;
 mod support;
 
-use erpcraft_meta::{AlterOptions, Field, NamingRule, RecordType, Schema, alter_tables};
 use erpcraft_records::{Key, RecordError};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, Connection};
+use sqlx::Connection;
 
-use common::{TENANT, TestDb};
-use support::{add_user, audit_operations, body, grant_system_manager, platform, records, scope};
-
-/// The platform's record types and the made-up `job` with its `job_line` rows.
-fn schema_with_jobs() -> Schema {
-    let line = RecordType::child("job_line", "Job Line").section(
-        None,
-        vec![Field::link("company", "Company", "company"), Field::int("qty", "Qty").required()],
-    );
-    let job =
-        RecordType::standalone("job", "Job", NamingRule::Field { field: "job_name".to_owned() })
-            .section(
-                None,
-                vec![
-                    Field::data("job_name", "Job Name").required().unique(),
-                    Field::link("company", "Company", "company").required(),
-                    Field::link("currency", "Currency", "currency"),
-                    Field::currency("amount", "Amount", "currency"),
-                    Field::date("due", "Due"),
-                    Field::table("lines", "Lines", "job_line"),
-                ],
-            );
-    let mut record_types = platform().record_types().to_vec();
-    record_types.extend([line, job]);
-    Schema::new(record_types).expect("the schema with jobs is accepted")
-}
-
-/// Adds the job tables to the test database, as a migration would, and lets the application
-/// role use them.
-async fn add_job_tables(db: &TestDb, schema: &Schema) {
-    let ddl = alter_tables(&platform(), schema, &AlterOptions::new()).expect("the migration");
-    let grant = "GRANT SELECT, INSERT, UPDATE, DELETE ON job, job__lines TO erpcraft_app";
-    sqlx::raw_sql(AssertSqlSafe(format!("{ddl}\n{grant};")))
-        .execute(&db.pool)
-        .await
-        .expect("create the job tables");
-}
+use common::{COMPANY, OTHER_COMPANY, TENANT, TestDb, usd_row};
+use support::{
+    add_job_tables, add_user, audit_operations, body, grant_system_manager, records,
+    schema_with_jobs, scope,
+};
 
 /// The id of the first job: the table is made fresh by each test.
 const FIRST_JOB: i64 = 1;
@@ -78,15 +46,28 @@ async fn rows_and_their_links_are_written_read_and_replaced() {
     // The job table is new in this database: its identity hands out 1 first.
     assert_eq!(created.id, Some(FIRST_JOB));
     let id = FIRST_JOB;
+    let usd = usd_row(&db.pool, TENANT).await;
     let expected = body(json!({
         "id": FIRST_JOB, "name": "Brackets", "job_name": "Brackets", "company": "Test Co",
         "currency": "USD", "amount": "12050", "due": "2026-12-31",
-        "lines": [{"company": "Other Co", "qty": 4}, {"company": null, "qty": 1}]
+        "_links": {
+            "company": {"id": COMPANY, "name": "Test Co"},
+            "currency": {"id": usd, "name": "USD"}
+        },
+        "lines": [
+            {"company": "Other Co", "qty": 4,
+             "_links": {"company": {"id": OTHER_COMPANY, "name": "Other Co"}}},
+            {"company": null, "qty": 1, "_links": {"company": null}}
+        ]
     }));
     assert_eq!(created.record, expected);
     let patch = body(json!({"lines": [{"company": "Test Co", "qty": 2}]}));
     let updated = records.update(&mut conn, job, (Key::Name("Brackets"), patch)).await.unwrap();
-    assert_eq!(updated.record.get("lines"), Some(&json!([{"company": "Test Co", "qty": 2}])));
+    let lines = json!([{
+        "company": "Test Co", "qty": 2,
+        "_links": {"company": {"id": COMPANY, "name": "Test Co"}}
+    }]);
+    assert_eq!(updated.record.get("lines"), Some(&lines));
     assert_eq!(updated.record.get("amount"), Some(&json!("12050")));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM job__lines WHERE parent = $1")
         .bind(id)

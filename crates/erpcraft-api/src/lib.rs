@@ -11,6 +11,7 @@ mod changes;
 mod envelope;
 mod error;
 mod history;
+mod links;
 mod list;
 mod meta;
 mod session;
@@ -29,6 +30,7 @@ pub use changes::{
 pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
+pub use links::LINKS_KEY;
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
 pub use meta::{
     FieldAccess, RECORD_TYPES_PATH, RecordTypeDescription, RecordTypeKind, RecordTypeSummary,
@@ -43,7 +45,8 @@ pub use version::{
 pub use views::{FieldKind, FormField, FormSection, FormView, ListColumn, ListView};
 
 /// A record as it travels: a JSON object keyed by field name. Link fields carry the target's
-/// name, money is a decimal string, and table fields are arrays of row objects.
+/// name (and [`LINKS_KEY`] their ids), money is a decimal string, and table fields are arrays of
+/// row objects.
 pub type Record = serde_json::Map<String, serde_json::Value>;
 
 /// The header every write (`POST`, `PUT`, `PATCH`, `DELETE`) must carry: a key the client makes

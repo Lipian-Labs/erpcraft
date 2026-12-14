@@ -31,7 +31,7 @@ impl SqlValue {
             Checked::Text(text) | Checked::Date(text) => Self::Text(text.clone()),
             Checked::Int(number) | Checked::Money(number) => Self::Int(*number),
             Checked::Bool(flag) => Self::Bool(*flag),
-            Checked::Link(_) => Self::Int(link_id),
+            Checked::Link(_) | Checked::LinkById { .. } => Self::Int(link_id),
         }
     }
 }

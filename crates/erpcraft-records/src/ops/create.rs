@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Create: the right to create on the record type asked first, the body defaulted and checked,
-//! its links turned into ids, the permission asked again with the new record's facts (which
+//! its links turned into ids (by name, or by the id its `_links` gives), the permission asked again with the new record's facts (which
 //! applies the user permissions; a link naming no record and one the user permissions refuse are
 //! both refused as `Invalid` naming the field, `store::link_guard`), a numbering series' values
 //! filled in and its number taken, the record and its rows inserted, read back as stored, and
@@ -52,12 +52,12 @@ pub(crate) async fn create(
     allow_type(conn, schema, (scope, PermissionType::Create)).await?;
     let tenant = scope.principal.tenant_id.0;
     defaults::apply(shape.record_type, &mut body);
-    let checked = check_body(&shape, &body).map_err(RecordError::Invalid)?;
+    let mut checked = check_body(&shape, &body).map_err(RecordError::Invalid)?;
     let name = field_name(&shape, &checked);
     // A series name is not known before the insert, so a body that names the record is refused.
     invalid_if_any(check_identity(&body, Identity::New { name: name.as_deref() }))?;
     let source = name_source(naming(&shape)?, name)?;
-    let resolved = resolve(conn, &shape, (tenant, &checked)).await?;
+    let resolved = resolve(conn, &shape, (tenant, &mut checked, None)).await?;
     let operation = PermissionType::Create;
     let base = RecordFacts::new_record();
     let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };

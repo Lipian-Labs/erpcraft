@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Shared by this crate's Postgres tests (`records`, `child_rows`, `series_names`): users with
-//! roles, scopes, bodies as JSON, and the audit rows a record has. The databases themselves come
+//! Shared by this crate's Postgres tests (`records`, `child_rows`, `link_ids`, `series_names`,
+//! `versions`): users with roles, scopes, bodies as JSON, the audit rows a record has, and a
+//! made-up `job` record type with its tables. The databases themselves come
 //! from `erpcraft-db`'s test helpers (`common`), included by path, so every test migrates a
 //! database of its own: one tenant (`TENANT`) with its ISO currencies and countries, and two
 //! companies, `Test Co` (`TC`) and `Other Co` (`OC`), in the United States with the US dollar.
@@ -10,10 +11,12 @@
 use std::sync::Arc;
 
 use erpcraft_auth::{Principal, TenantId, UserId};
-use erpcraft_meta::Schema;
+use erpcraft_meta::{AlterOptions, Field, NamingRule, RecordType, Schema, alter_tables};
 use erpcraft_records::{Record, Records, Scope};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
+
+use super::common::TestDb;
 
 /// The United States as the tenant's country record is named (ISO 3166-1's English short name).
 pub const UNITED_STATES: &str = "United States of America (the)";
@@ -103,4 +106,39 @@ pub async fn audit_operations(
     .fetch_all(&mut *conn)
     .await
     .expect("read the audit rows")
+}
+
+/// The platform's record types and the made-up `job` with its `job_line` rows.
+pub fn schema_with_jobs() -> Schema {
+    let line = RecordType::child("job_line", "Job Line").section(
+        None,
+        vec![Field::link("company", "Company", "company"), Field::int("qty", "Qty").required()],
+    );
+    let job =
+        RecordType::standalone("job", "Job", NamingRule::Field { field: "job_name".to_owned() })
+            .section(
+                None,
+                vec![
+                    Field::data("job_name", "Job Name").required().unique(),
+                    Field::link("company", "Company", "company").required(),
+                    Field::link("currency", "Currency", "currency"),
+                    Field::currency("amount", "Amount", "currency"),
+                    Field::date("due", "Due"),
+                    Field::table("lines", "Lines", "job_line"),
+                ],
+            );
+    let mut record_types = platform().record_types().to_vec();
+    record_types.extend([line, job]);
+    Schema::new(record_types).expect("the schema with jobs is accepted")
+}
+
+/// Adds the job tables to the test database, as a migration would, and lets the application
+/// role use them.
+pub async fn add_job_tables(db: &TestDb, schema: &Schema) {
+    let ddl = alter_tables(&platform(), schema, &AlterOptions::new()).expect("the migration");
+    let grant = "GRANT SELECT, INSERT, UPDATE, DELETE ON job, job__lines TO erpcraft_app";
+    sqlx::raw_sql(AssertSqlSafe(format!("{ddl}\n{grant};")))
+        .execute(&db.pool)
+        .await
+        .expect("create the job tables");
 }

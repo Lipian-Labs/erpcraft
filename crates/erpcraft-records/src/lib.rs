@@ -8,9 +8,14 @@
 //! - **Guarded.** Every operation asks `erpcraft_permissions` before data is reached (`authorize`
 //!   for one record, `list_filter` for a list), and every query names the tenant.
 //! - **Names at the edge, ids inside.** A name in a key is turned into the id once; a link in a
-//!   body carries the target's name and is stored as its id, and goes out as the name again. A
-//!   link naming no record and one the caller's user permissions refuse are refused alike, as
-//!   [`RecordError::Invalid`] naming the field, so neither tells whether the record exists.
+//!   body carries the target's name and is stored as its id, and goes out as the name again,
+//!   with the id next to it in `_links` (`erpcraft_api::LINKS_KEY`, #77). A write that sends
+//!   `_links` back links by the ids the stored record holds, so a body saved before a rename
+//!   still names the records it was read with; an id the record does not hold is used only if
+//!   its record is called what the field says, so ids cannot be tried to learn names. A link naming no record (by name or by id) and one of the record's own
+//!   links the caller's user permissions refuse are refused alike, as [`RecordError::Invalid`]
+//!   naming the field, so neither tells whether the record exists. A link in a row is checked
+//!   only for a record in the caller's tenant.
 //! - **Checked before the database.** Unknown, read-only and mistyped fields, required fields,
 //!   select options and data lengths are refused with [`RecordError::Invalid`] naming each field;
 //!   the database's own refusals are mapped too (a unique key to [`RecordError::Conflict`]).
@@ -19,7 +24,8 @@
 //! - **Versioned.** Every record read or written comes with its version ([`Stored::version`]),
 //!   which changes on every stored change of it and never repeats; a replace, update or delete
 //!   may state the version it expects ([`WriteTarget`]) and is refused with
-//!   [`RecordError::PreconditionFailed`] when the record has another.
+//!   [`RecordError::PreconditionFailed`] when the record has another. The version is the
+//!   record's own stored state: renaming a linked record does not move it.
 //! - **Safe SQL.** Identifiers come only from the checked schema (`erpcraft_meta::SqlIdent`);
 //!   every value is a bound parameter.
 //!

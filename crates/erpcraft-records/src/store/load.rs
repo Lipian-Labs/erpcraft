@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Reading stored records on the caller's connection: a name turned into its id, one record or
-//! a single record type's record with its child rows and its version, the rows of a page's records, a lock on a
-//! record about to change, and a single record's link ids for the permission check.
+//! a single record type's record with its child rows and its version, the rows of a page's
+//! records, a lock on a record about to change, and a single record's link ids for the
+//! permission check. Every record and row read carries its links' ids in `_links` (`sql`'s
+//! `decode`).
 
 use erpcraft_api::Record;
 use erpcraft_core::permissions::RecordFacts;
@@ -13,8 +15,8 @@ use crate::error::RecordError;
 use crate::scope::Key;
 use crate::shape::{ChildTable, ColumnKind, Shape};
 use crate::sql::{
-    lock_record, read_columns, read_micros, read_record, select_by_id, select_id_by_name,
-    select_rows, select_single, select_single_links,
+    columns_width, lock_record, read_columns, read_micros, read_record, select_by_id,
+    select_id_by_name, select_rows, select_single, select_single_links,
 };
 use crate::version::Stamp;
 
@@ -74,7 +76,7 @@ pub(crate) async fn load_record(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(RecordError::NotFound)?;
-    let micros = read_micros(&row, ID_AND_NAME.saturating_add(shape.columns.len()))?;
+    let micros = read_micros(&row, ID_AND_NAME.saturating_add(columns_width(&shape.columns)))?;
     let stamp = Stamp::of_record(id, micros);
     let mut records = vec![read_record(&row, &shape.columns)?];
     attach_rows(conn, shape, (tenant, &mut records)).await?;
@@ -99,7 +101,7 @@ pub(crate) async fn load_single(
         .ok_or(RecordError::NotFound)?;
     let mut record = Record::new();
     read_columns(&row, (&shape.columns, 0), &mut record)?;
-    let stamp = Stamp::of_single(read_micros(&row, shape.columns.len())?);
+    let stamp = Stamp::of_single(read_micros(&row, columns_width(&shape.columns))?);
     Ok(Loaded { record, stamp })
 }
 

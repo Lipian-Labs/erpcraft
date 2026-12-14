@@ -3,6 +3,13 @@
 //! the caller's, through JSON. The struct names its fields as the record type does (serde's
 //! renames apply), carries links as the target's name and money as a decimal string; the
 //! record type's path comes from [`ApiRecord::PATH`].
+//!
+//! Links' ids (`_links`, #77) need no field in the struct: the client remembers those of every
+//! record read with its version or given back by a write, and a replace or update that states
+//! that version puts them back for each link still holding the name it was read under
+//! (`crate::links`), so a read-modify-write links to the records read even if one was renamed
+//! since. A write that states no version, or one older than the client remembers, sends names
+//! only, as before.
 
 use std::marker::PhantomData;
 
@@ -13,6 +20,7 @@ use serde::de::DeserializeOwned;
 use crate::client::Client;
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
+use crate::links::ReadAt;
 use crate::path::RecordRef;
 use crate::records::{Page, Written};
 use crate::target::{Versioned, WriteTarget};
@@ -54,7 +62,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// As [`Client::create`]; [`ClientError::Convert`] when `record` is not a JSON object or the
     /// answer does not read as `T`.
     pub async fn create(&self, record: &T) -> Result<Written<T>, ClientError> {
-        typed(self.client.create(T::PATH, &to_record(record)?).await?)
+        self.written(self.client.create(T::PATH, &to_record(record)?).await?)
     }
 
     /// Reads one record, as [`Client::read`].
@@ -70,7 +78,9 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// # Errors
     /// As [`TypedRecords::read`].
     pub async fn read_versioned(&self, record: RecordRef<'_>) -> Result<Versioned<T>, ClientError> {
-        versioned(self.client.read_versioned(T::PATH, record).await?)
+        let read = self.client.read_versioned(T::PATH, record).await?;
+        self.remember(read.version.as_ref(), &read.data);
+        versioned(read)
     }
 
     /// Replaces one record with `body`, as [`Client::replace`].
@@ -82,7 +92,10 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
         target: impl Into<WriteTarget<'_>>,
         body: &T,
     ) -> Result<Written<T>, ClientError> {
-        typed(self.client.replace(T::PATH, target, &to_record(body)?).await?)
+        let target: WriteTarget<'_> = target.into();
+        let mut record = to_record(body)?;
+        self.attach_links(target.expected, &mut record);
+        self.written(self.client.replace(T::PATH, target, &record).await?)
     }
 
     /// Changes the fields `changes` holds, as [`Client::update`]: untyped, since a change names
@@ -95,7 +108,10 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
         target: impl Into<WriteTarget<'_>>,
         changes: &Record,
     ) -> Result<Written<T>, ClientError> {
-        typed(self.client.update(T::PATH, target, changes).await?)
+        let target: WriteTarget<'_> = target.into();
+        let mut changes = changes.clone();
+        self.attach_links(target.expected, &mut changes);
+        self.written(self.client.update(T::PATH, target, &changes).await?)
     }
 
     /// Deletes one record, as [`Client::delete`].
@@ -123,7 +139,9 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// # Errors
     /// As [`TypedRecords::read_single`].
     pub async fn read_single_versioned(&self) -> Result<Versioned<T>, ClientError> {
-        versioned(self.client.read_single_versioned(T::PATH).await?)
+        let read = self.client.read_single_versioned(T::PATH).await?;
+        self.remember(read.version.as_ref(), &read.data);
+        versioned(read)
     }
 
     /// Replaces the record of a single record type, as [`Client::replace_single`].
@@ -132,7 +150,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// As [`Client::replace_single`]; [`ClientError::Convert`] as for
     /// [`TypedRecords::create`].
     pub async fn replace_single(&self, body: &T) -> Result<Written<T>, ClientError> {
-        typed(self.client.replace_single(T::PATH, &to_record(body)?).await?)
+        self.written(self.client.replace_single(T::PATH, &to_record(body)?).await?)
     }
 
     /// Replaces the record of a single record type if it still has version `expected`, as
@@ -145,8 +163,30 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
         expected: Option<&RecordVersion>,
         body: &T,
     ) -> Result<Written<T>, ClientError> {
-        let record = to_record(body)?;
-        typed(self.client.replace_single_expecting(T::PATH, expected, &record).await?)
+        let mut record = to_record(body)?;
+        self.attach_links(expected, &mut record);
+        self.written(self.client.replace_single_expecting(T::PATH, expected, &record).await?)
+    }
+
+    /// Keeps the link ids of `record`, read or written at `version`, for a later write.
+    fn remember(&self, version: Option<&RecordVersion>, record: &Record) {
+        if let Some(version) = version {
+            self.client.link_memory().remember(ReadAt { path: T::PATH, version }, record);
+        }
+    }
+
+    /// Puts back into `record` the link ids of the record read at `expected`, when the write
+    /// states a version the client remembers.
+    fn attach_links(&self, expected: Option<&RecordVersion>, record: &mut Record) {
+        if let Some(version) = expected {
+            self.client.link_memory().attach(ReadAt { path: T::PATH, version }, record);
+        }
+    }
+
+    /// A write's answer, its link ids kept, read as `T`.
+    fn written(&self, written: Written<Record>) -> Result<Written<T>, ClientError> {
+        self.remember(written.version.as_ref(), &written.data);
+        typed(written)
     }
 }
 

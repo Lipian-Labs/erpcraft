@@ -64,7 +64,8 @@ impl Client {
         Ok(Page { records: reply.data, cursor })
     }
 
-    /// Creates a record (`POST /api/v1/<path>`); links are given by the target's name.
+    /// Creates a record (`POST /api/v1/<path>`); links are given by the target's name, or by
+    /// its id in `_links` (`erpcraft_api::LINKS_KEY`).
     ///
     /// # Errors
     /// As [`Client::list`], and the server's refusals of the body ([`ClientError::Api`] with
@@ -104,7 +105,9 @@ impl Client {
     }
 
     /// Replaces a record with `body`, the whole record (`PUT`). `target` is the record, or the
-    /// record and the version it must still have ([`RecordRef::expecting`]).
+    /// record and the version it must still have ([`RecordRef::expecting`]). A `body` read
+    /// earlier and sent back with its `_links` links to the records it was read with, even if
+    /// one has been renamed since (a rename does not move the version).
     ///
     /// # Errors
     /// As [`Client::create`]; `NOT_FOUND` for a record the tenant lacks;

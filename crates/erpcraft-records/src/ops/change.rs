@@ -4,7 +4,8 @@
 //! be the one the caller expects if they state one (`PreconditionFailed` otherwise, before the
 //! body is checked and with nothing written). An update's body is the stored
 //! record with the request's keys laid over it; from there both run alike: the body defaulted and
-//! checked, its links turned into ids, the permission asked again with the values it will have
+//! checked, its links turned into ids (by name, or by the id its `_links` gives; a link found by
+//! id shows its target's current name, so it counts as changed only when the id is another), the permission asked again with the values it will have
 //! (so a record cannot be moved where the user may not write; a link naming no record and one the
 //! user permissions refuse are both refused as `Invalid` naming the field, `store::link_guard`),
 //! then only the columns and table fields that changed are written, the record read back as
@@ -24,16 +25,17 @@ use erpcraft_permissions::{RecordKey, Subject};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+use super::link_ids::{link_moved, rows_changed};
 use super::support::{invalid_if_any, record_name, stored};
 use crate::body::{
     CheckedBody, Identity, check_body, check_identity, detail, field_name, merge, rows_json, same,
-    writable_rows,
 };
 use crate::defaults;
 use crate::error::RecordError;
 use crate::policy::{Operation, check_allowed, check_key, fixed_fields};
 use crate::scope::{Scope, Stored, WriteTarget};
 use crate::shape::Shape;
+use crate::sql::SqlValue;
 use crate::store::{
     LinkCheck, Resolved, Update, allow, allow_links, audit, load_record, load_single, lock,
     record_id, reload, resolve, single_facts, update, write_rows,
@@ -77,8 +79,8 @@ pub(crate) async fn change(
         ChangeKind::Replace => body,
         ChangeKind::Update => merge(&shape, &target.before, body),
     };
-    let (checked, name) = plan(&shape, &target, body)?;
-    let resolved = resolve(conn, &shape, (tenant, &checked)).await?;
+    let (mut checked, name) = plan(&shape, &target, body)?;
+    let resolved = resolve(conn, &shape, (tenant, &mut checked, Some(&target.before))).await?;
     let base = target.id.map_or_else(RecordFacts::new_record, RecordFacts::stored);
     let operation = PermissionType::Write;
     let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };
@@ -170,9 +172,9 @@ struct Pending<'a> {
     resolved: Resolved,
 }
 
-/// Writes what changed: the columns whose values differ from the stored ones, the name, and
-/// each table field whose rows differ (all its rows rewritten). Writes nothing when nothing
-/// changed.
+/// Writes what changed: the columns whose values differ from the stored ones (a link's by the
+/// id it resolved to, not its name), the name, and each table field whose rows differ (all its
+/// rows rewritten). Writes nothing when nothing changed.
 async fn write_changes(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
@@ -183,15 +185,15 @@ async fn write_changes(
     let mut values = Vec::new();
     let paired = shape.columns.iter().zip(&checked.columns).zip(resolved.columns);
     for ((column, value), bound) in paired {
-        let unchanged =
-            column.field.read_only || same(&value.to_json(), target.before.get(&column.field.name));
-        if !unchanged {
+        let moved = link_moved(column, &bound, &target.before)
+            .unwrap_or_else(|| !same(&value.to_json(), target.before.get(&column.field.name)));
+        if moved && !column.field.read_only {
             columns.push(column);
             values.push(bound);
         }
     }
     let rename = name.filter(|name| *name != target.name);
-    let tables = changed_tables(shape, checked, &target.before);
+    let tables = changed_tables(shape, (checked, &resolved.children), &target.before);
     if columns.is_empty() && rename.is_none() && tables.is_empty() {
         return Ok(());
     }
@@ -208,19 +210,25 @@ async fn write_changes(
 }
 
 /// The positions of the writable table fields whose rows' writable fields differ from the
-/// stored ones. A read-only table field is never rewritten, and a row's read-only fields are
-/// not compared: a body never sets them.
-fn changed_tables(shape: &Shape<'_>, checked: &CheckedBody, before: &Record) -> Vec<usize> {
+/// stored ones, or whose rows link to other records than the stored ones under the same names
+/// (`resolved`, the rows' values ready to bind). A read-only table field is never rewritten,
+/// and a row's read-only fields are not compared: a body never sets them.
+fn changed_tables(
+    shape: &Shape<'_>,
+    (checked, resolved): (&CheckedBody, &[Vec<Vec<SqlValue>>]),
+    before: &Record,
+) -> Vec<usize> {
     let empty = Value::Array(Vec::new());
+    let no_rows = Vec::new();
     shape
         .children
         .iter()
         .zip(&checked.children)
         .enumerate()
-        .filter(|(_, (child, rows))| {
+        .filter(|(index, (child, rows))| {
             let stored = before.get(&child.field.name).unwrap_or(&empty);
-            !child.field.read_only
-                && writable_rows(child, &rows_json(child, rows)) != writable_rows(child, stored)
+            let bound = resolved.get(*index).unwrap_or(&no_rows);
+            !child.field.read_only && rows_changed(child, (&rows_json(child, rows), bound), stored)
         })
         .map(|(index, _)| index)
         .collect()
@@ -250,7 +258,7 @@ mod tests {
         }));
         let merged = merge(&shape, &before, record(json!({"code": "B"})));
         let checked = check_body(&shape, &merged).unwrap();
-        assert!(changed_tables(&shape, &checked, &before).is_empty());
+        assert!(changed_tables(&shape, (&checked, &[]), &before).is_empty());
     }
 
     #[test]
@@ -260,6 +268,6 @@ mod tests {
         let before = record(json!({"code": "A", "lines": [{"qty": 1, "checked_by": 9}]}));
         let merged = merge(&shape, &before, record(json!({"lines": [{"qty": 2}]})));
         let checked = check_body(&shape, &merged).unwrap();
-        assert_eq!(changed_tables(&shape, &checked, &before), [0]);
+        assert_eq!(changed_tables(&shape, (&checked, &[]), &before), [0]);
     }
 }
