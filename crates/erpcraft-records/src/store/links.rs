@@ -5,6 +5,12 @@
 //! field (`table[index].field` in a row), and refused by `link_guard` together with the links
 //! the caller's user permissions refuse, in the same words ([`missing_link`]), so a caller can't
 //! tell a record they may not see from one that does not exist.
+//!
+//! A link the body names by id (`_links`, `body::links`) is looked up by that id instead, once
+//! per request and within the tenant the same way: an id the tenant has no record of is noted
+//! exactly as an unknown name is, and one it has goes on to the same permission check. Its
+//! value in the checked body then takes the target's current name, so what the write compares
+//! with the stored record, and the record it gives back, show the record linked to.
 
 use std::collections::HashMap;
 
@@ -16,7 +22,7 @@ use sqlx::{AssertSqlSafe, PgConnection, Row};
 use crate::body::{Checked, CheckedBody, detail};
 use crate::error::RecordError;
 use crate::shape::{ChildTable, Column, ColumnKind, Shape};
-use crate::sql::{SqlValue, select_id_by_name};
+use crate::sql::{SqlValue, select_id_by_name, select_name_by_id};
 
 /// A checked body ready to bind: links turned into ids.
 #[derive(Debug, Clone)]
@@ -57,31 +63,41 @@ pub(crate) fn missing_link(path: &str, target: &SqlIdent) -> ErrorDetail {
     detail(path, &format!("names no `{}` record", target.as_str()))
 }
 
-/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name the tenant
-/// has no record of is left empty and noted in [`Resolved::missing`], for the caller to refuse
-/// through `link_guard` before anything is written.
+/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name or id the
+/// tenant has no record of is left empty and noted in [`Resolved::missing`], for the caller to
+/// refuse through `link_guard` before anything is written. A link named by an id the tenant
+/// has takes its target's current name in `checked`.
 ///
 /// # Errors
 /// [`RecordError::Database`].
 pub(crate) async fn resolve(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
-    (tenant, checked): (i64, &CheckedBody),
+    (tenant, checked): (i64, &mut CheckedBody),
 ) -> Result<Resolved, RecordError> {
-    let mut resolver = Resolver { conn, tenant, cache: HashMap::new(), details: Vec::new() };
-    let (columns, links) = resolver.columns(&shape.columns, &checked.columns).await?;
+    let mut resolver = Resolver {
+        conn,
+        tenant,
+        ids: HashMap::new(),
+        names: HashMap::new(),
+        details: Vec::new(),
+    };
+    let (columns, links) = resolver.columns(&shape.columns, &mut checked.columns).await?;
     let mut children = Vec::new();
-    for (child, rows) in shape.children.iter().zip(&checked.children) {
+    for (child, rows) in shape.children.iter().zip(&mut checked.children) {
         children.push(resolver.rows(child, rows).await?);
     }
     Ok(Resolved { columns, children, links, missing: resolver.details })
 }
 
-/// Looks names up on one connection, each target and name once.
+/// Looks names and ids up on one connection, each target and name or id once.
 struct Resolver<'c> {
     conn: &'c mut PgConnection,
     tenant: i64,
-    cache: HashMap<(String, String), Option<i64>>,
+    /// The id found for each target and name.
+    ids: HashMap<(String, String), Option<i64>>,
+    /// The name found for each target and id.
+    names: HashMap<(String, i64), Option<String>>,
     details: Vec<ErrorDetail>,
 }
 
@@ -93,7 +109,7 @@ impl Resolver<'_> {
     async fn columns(
         &mut self,
         columns: &[Column<'_>],
-        values: &[Checked],
+        values: &mut [Checked],
     ) -> Result<ResolvedColumns, RecordError> {
         let mut resolved = Vec::new();
         let mut links = Vec::new();
@@ -111,12 +127,12 @@ impl Resolver<'_> {
     async fn rows(
         &mut self,
         child: &ChildTable<'_>,
-        rows: &[Vec<Checked>],
+        rows: &mut [Vec<Checked>],
     ) -> Result<Vec<Vec<SqlValue>>, RecordError> {
         let mut resolved = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows.iter_mut().enumerate() {
             let mut values = Vec::new();
-            for (column, value) in child.columns.iter().zip(row) {
+            for (column, value) in child.columns.iter().zip(row.iter_mut()) {
                 let path = format!("{}[{index}].{}", child.field.name, column.field.name);
                 values.push(self.value(column, value, &path).await?);
             }
@@ -125,31 +141,55 @@ impl Resolver<'_> {
         Ok(resolved)
     }
 
-    /// The value to bind for `value` of `column`; a link's name is looked up, and a name not
-    /// found is noted against `path`.
+    /// The value to bind for `value` of `column`; a link's name or id is looked up, and one not
+    /// found is noted against `path`. A link found by id takes its target's name.
     async fn value(
         &mut self,
         column: &Column<'_>,
-        value: &Checked,
+        value: &mut Checked,
         path: &str,
     ) -> Result<SqlValue, RecordError> {
         let ColumnKind::Link(target) = &column.kind else {
             return Ok(SqlValue::of(value, None));
         };
-        let Some(name) = value.link_name() else {
-            return Ok(SqlValue::Int(None));
+        let id = match value {
+            Checked::Link(None) => return Ok(SqlValue::Int(None)),
+            Checked::Link(Some(name)) => self.lookup(target, name).await?,
+            Checked::LinkById { id, name } => match self.name_of(target, *id).await? {
+                Some(current) => {
+                    *name = current;
+                    Some(*id)
+                }
+                None => None,
+            },
+            _ => return Ok(SqlValue::of(value, None)),
         };
-        let id = self.lookup(target, name).await?;
         if id.is_none() {
             self.details.push(missing_link(path, target));
         }
         Ok(SqlValue::Int(id))
     }
 
+    /// The name of the record of `target` with id `id` in the tenant, if there is one.
+    async fn name_of(&mut self, target: &SqlIdent, id: i64) -> Result<Option<String>, RecordError> {
+        let key = (target.as_str().to_owned(), id);
+        if let Some(found) = self.names.get(&key) {
+            return Ok(found.clone());
+        }
+        let row = sqlx::query(AssertSqlSafe(select_name_by_id(target)))
+            .bind(self.tenant)
+            .bind(id)
+            .fetch_optional(&mut *self.conn)
+            .await?;
+        let found = row.map(|row| row.try_get::<String, _>(0_usize)).transpose()?;
+        self.names.insert(key, found.clone());
+        Ok(found)
+    }
+
     /// The id of the record of `target` named `name` in the tenant, if there is one.
     async fn lookup(&mut self, target: &SqlIdent, name: &str) -> Result<Option<i64>, RecordError> {
         let key = (target.as_str().to_owned(), name.to_owned());
-        if let Some(found) = self.cache.get(&key) {
+        if let Some(found) = self.ids.get(&key) {
             return Ok(*found);
         }
         let row = sqlx::query(AssertSqlSafe(select_id_by_name(target)))
@@ -158,7 +198,7 @@ impl Resolver<'_> {
             .fetch_optional(&mut *self.conn)
             .await?;
         let found = row.map(|row| row.try_get::<i64, _>(0_usize)).transpose()?;
-        self.cache.insert(key, found);
+        self.ids.insert(key, found);
         Ok(found)
     }
 }

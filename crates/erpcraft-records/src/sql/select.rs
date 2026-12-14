@@ -4,8 +4,9 @@
 //!
 //! A record is read in the shape it travels: a link column becomes the target's name through a
 //! subquery within the same tenant, money its decimal text (`::text` of the `bigint`), and a
-//! date `YYYY-MM-DD` (`to_char`, whatever the session's `DateStyle`). Every statement names the
-//! tenant.
+//! date `YYYY-MM-DD` (`to_char`, whatever the session's `DateStyle`). After the columns come the
+//! link columns' ids as stored, in column order, for the record's `_links` (`decode`). Every
+//! statement names the tenant.
 
 use erpcraft_meta::SqlIdent;
 
@@ -33,15 +34,28 @@ fn column_expr(column: &Column<'_>, alias: &str) -> String {
     }
 }
 
+/// Every column of `columns` as it travels, then the stored id of each link column, all of the
+/// row aliased `alias`.
+fn column_items(columns: &[Column<'_>], alias: &str) -> Vec<String> {
+    let mut items: Vec<String> = columns.iter().map(|column| column_expr(column, alias)).collect();
+    items.extend(
+        columns
+            .iter()
+            .filter(|column| matches!(column.kind, ColumnKind::Link(_)))
+            .map(|column| format!("{alias}.{}", column.ident.quoted())),
+    );
+    items
+}
+
 /// What a record's query selects: `id` and `name` for a standalone record type, then every
-/// column in the shape's order.
+/// column in the shape's order and its link columns' ids ([`column_items`]).
 fn record_items(shape: &Shape<'_>) -> Vec<String> {
     let mut items = Vec::new();
     if !shape.is_single() {
         items.push(format!("{RECORD}.\"id\""));
         items.push(format!("{RECORD}.\"name\""));
     }
-    items.extend(shape.columns.iter().map(|column| column_expr(column, RECORD)));
+    items.extend(column_items(&shape.columns, RECORD));
     items
 }
 
@@ -99,10 +113,10 @@ pub(crate) fn select_page(shape: &Shape<'_>, filter: &str, params: PageParams) -
 }
 
 /// The rows of table field `child` of the parents in `$2` (a `bigint[]`) of tenant `$1`: the
-/// parent's id first, then every column, in parent and `idx` order.
+/// parent's id first, then every column and the link columns' ids, in parent and `idx` order.
 pub(crate) fn select_rows(child: &ChildTable<'_>) -> String {
     let mut items = vec![format!("{ROW}.\"parent\"")];
-    items.extend(child.columns.iter().map(|column| column_expr(column, ROW)));
+    items.extend(column_items(&child.columns, ROW));
     format!(
         "SELECT {} FROM {} AS {ROW} WHERE {ROW}.\"tenant_id\" = $1 AND {ROW}.\"parent\" = ANY($2) \
          ORDER BY {ROW}.\"parent\", {ROW}.\"idx\"",
@@ -114,6 +128,11 @@ pub(crate) fn select_rows(child: &ChildTable<'_>) -> String {
 /// The id of the record of `table` named `$2` in tenant `$1`.
 pub(crate) fn select_id_by_name(table: &SqlIdent) -> String {
     format!("SELECT \"id\" FROM {} WHERE \"tenant_id\" = $1 AND \"name\" = $2", table.quoted())
+}
+
+/// The name of the record of `table` with id `$2` in tenant `$1`.
+pub(crate) fn select_name_by_id(table: &SqlIdent) -> String {
+    format!("SELECT \"name\" FROM {} WHERE \"tenant_id\" = $1 AND \"id\" = $2", table.quoted())
 }
 
 /// Locks the record about to change (`$1` the tenant, `$2` the id; the tenant alone for a single
@@ -158,6 +177,9 @@ mod tests {
         ));
         assert!(sql.contains("r.\"total\"::text"));
         assert!(sql.contains("to_char(r.\"due\", 'YYYY-MM-DD')"));
+        // The link columns' ids follow the columns, before the version.
+        let link_ids = "r.\"notes\", r.\"seen\", r.\"party\", r.\"currency\", (extract";
+        assert!(sql.contains(link_ids), "{sql}");
         assert!(sql.ends_with(
             ", (extract(epoch FROM r.\"modified_at\") * 1000000)::bigint \
              FROM \"order\" AS r WHERE r.\"tenant_id\" = $1 AND r.\"id\" = $2"
@@ -171,7 +193,7 @@ mod tests {
         assert_eq!(
             select_single(&shape),
             "SELECT (SELECT l.\"name\" FROM \"party\" AS l WHERE l.\"tenant_id\" = \
-             r.\"tenant_id\" AND l.\"id\" = r.\"home\"), \
+             r.\"tenant_id\" AND l.\"id\" = r.\"home\"), r.\"home\", \
              (extract(epoch FROM r.\"modified_at\") * 1000000)::bigint FROM \"settings\" AS r \
              WHERE r.\"tenant_id\" = $1"
         );
@@ -182,6 +204,16 @@ mod tests {
         assert_eq!(
             lock_record(&shape),
             "SELECT 1 FROM \"settings\" WHERE \"tenant_id\" = $1 FOR NO KEY UPDATE"
+        );
+    }
+
+    #[test]
+    fn a_linked_records_name_is_found_by_its_id_within_the_tenant() {
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "party").unwrap();
+        assert_eq!(
+            select_name_by_id(&shape.table),
+            "SELECT \"name\" FROM \"party\" WHERE \"tenant_id\" = $1 AND \"id\" = $2"
         );
     }
 
@@ -207,6 +239,7 @@ mod tests {
         let shape = Shape::of(&schema, "order").unwrap();
         let sql = select_rows(shape.children.first().unwrap());
         assert!(sql.starts_with("SELECT c.\"parent\", (SELECT l.\"name\" FROM \"party\""), "{sql}");
+        assert!(sql.contains("c.\"qty\", c.\"party\" FROM"), "{sql}");
         assert!(sql.ends_with(
             "FROM \"order__lines\" AS c WHERE c.\"tenant_id\" = $1 AND c.\"parent\" = ANY($2) \
              ORDER BY c.\"parent\", c.\"idx\""

@@ -59,11 +59,15 @@ pub struct Stored {
     /// The record's id; `None` for a single record type's record, which has none.
     pub id: Option<i64>,
     /// The record: `id`, `name` (left out for a single record type) and every field of the
-    /// definition, absent values as `null`.
+    /// definition, absent values as `null`, and, when the record type has link fields, their
+    /// ids in `_links` (`erpcraft_api::LINKS_KEY`; each row has its own).
     pub record: Record,
     /// Its version, read with the record in the caller's transaction: it changes on every
     /// stored change of the record, child rows included, and never repeats. Send it back in
-    /// [`WriteTarget::expected`] (on the wire, `If-Match`).
+    /// [`WriteTarget::expected`] (on the wire, `If-Match`). It covers the record's own stored
+    /// state only: a linked record's rename changes the names `record` shows, not the version;
+    /// a write that sends `record`'s `_links` back links to the records read, whatever they are
+    /// called by then.
     pub version: RecordVersion,
 }
 

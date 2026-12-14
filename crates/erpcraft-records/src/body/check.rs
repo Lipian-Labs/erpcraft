@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A whole body checked against its record type: every key must be a writable field (`id` and
-//! `name` are left to [`super::identity`]), every value fit its field, and table fields hold
-//! arrays of row objects, each checked against the child record type. Every problem is reported
-//! at once, each naming its field; nothing is dropped silently.
+//! `name` are left to [`super::identity`], `_links` to [`super::links`]), every value fit its
+//! field, and table fields hold arrays of row objects, each checked against the child record
+//! type. Every problem is reported at once, each naming its field; nothing is dropped silently.
 
-use erpcraft_api::{ErrorDetail, Record};
+use erpcraft_api::{ErrorDetail, LINKS_KEY, Record};
 use serde_json::Value;
 
+use super::links::{prefer_id, sent_links};
 use super::value::{Checked, check_value, empty};
 use crate::shape::{ChildTable, Column, Shape};
 
@@ -19,7 +20,8 @@ pub(crate) const IDENTITY_KEYS: [&str; 2] = ["id", "name"];
 /// A body whose values all fit their fields, in the order of the shape's columns and children.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckedBody {
-    /// One value per column of the shape (read-only columns empty: a body never sets them).
+    /// One value per column of the shape (read-only columns empty: a body never sets them); a
+    /// link the body's `_links` names by id is [`Checked::LinkById`].
     pub(crate) columns: Vec<Checked>,
     /// Per table field of the shape, its rows, each with one value per child column.
     pub(crate) children: Vec<Vec<Vec<Checked>>>,
@@ -36,7 +38,7 @@ pub(crate) fn check_body(
     let mut details = Vec::new();
     for key in body.keys() {
         let is_identity = !shape.is_single() && IDENTITY_KEYS.contains(&key.as_str());
-        if !is_identity {
+        if !is_identity && key != LINKS_KEY {
             let read_only = shape.record_type.field(key).map(|field| field.read_only);
             key_problem(read_only, key, &mut details);
         }
@@ -79,23 +81,28 @@ fn key_problem(read_only: Option<bool>, key: &str, details: &mut Vec<ErrorDetail
     }
 }
 
-/// The values of `columns` in `values`; a field at fault is reported as `prefix` + its name.
+/// The values of `columns` in `values`, each link named by id where `values`' `_links` says so;
+/// a field at fault is reported as `prefix` + its name.
 fn check_columns(
     columns: &[Column<'_>],
     values: &Record,
     prefix: &str,
     details: &mut Vec<ErrorDetail>,
 ) -> Vec<Checked> {
+    let sent = sent_links(columns, (values, prefix), details);
     columns
         .iter()
         .map(|column| {
             if column.field.read_only {
                 return empty(column);
             }
-            check_value(column, values.get(&column.field.name)).unwrap_or_else(|issue| {
-                details.push(detail(&format!("{prefix}{}", column.field.name), &issue));
-                empty(column)
-            })
+            match check_value(column, values.get(&column.field.name)) {
+                Ok(checked) => prefer_id(checked, sent.get(&column.field.name)),
+                Err(issue) => {
+                    details.push(detail(&format!("{prefix}{}", column.field.name), &issue));
+                    empty(column)
+                }
+            }
         })
         .collect()
 }
@@ -133,7 +140,7 @@ fn check_row(
         details.push(detail(&prefix, "must be an object"));
         return child.columns.iter().map(empty).collect();
     };
-    for key in values.keys() {
+    for key in values.keys().filter(|key| *key != LINKS_KEY) {
         let column = child.columns.iter().find(|column| &column.field.name == key);
         let read_only = column.map(|column| column.field.read_only);
         key_problem(read_only, &format!("{prefix}.{key}"), details);
@@ -227,6 +234,32 @@ mod tests {
         assert!(check_body(&shape, &company("ABCDEFGHIJ")).is_ok());
         let details = check_body(&shape, &company("ABCDEFGHIJK")).unwrap_err();
         assert_eq!(details, [detail("abbr", "is longer than 10 characters")]);
+    }
+
+    #[test]
+    fn links_sent_with_their_ids_are_named_by_id_in_the_record_and_its_rows() {
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "order").unwrap();
+        let body = record(json!({
+            "code": "A1", "party": "Acme", "_links": {"party": {"id": 4, "name": "Acme"}},
+            "lines": [{"party": "Acme", "qty": 2, "_links": {"party": {"id": 4, "name": "Acme"}}}]
+        }));
+        let checked = check_body(&shape, &body).unwrap();
+        let by_id = Checked::LinkById { id: 4, name: "Acme".to_owned() };
+        assert_eq!(checked.columns.get(1), Some(&by_id));
+        let row = checked.children.first().and_then(|rows| rows.first()).unwrap();
+        assert_eq!(row.first(), Some(&by_id));
+    }
+
+    #[test]
+    fn a_bad_links_entry_in_a_row_is_named_with_the_row() {
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "order").unwrap();
+        let body = record(json!({
+            "code": "A1", "party": "Acme",
+            "lines": [{"qty": 2, "_links": {"qty": {"id": 1}}}]
+        }));
+        assert_eq!(fields(&check_body(&shape, &body).unwrap_err()), ["lines[0]._links.qty"]);
     }
 
     #[test]

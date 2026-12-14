@@ -2,7 +2,8 @@
 //! One field's value from a body, checked against its definition before the database sees it:
 //! the JSON type, required, the data length, the select options, control characters, money as
 //! a decimal string of minor units, dates as `YYYY-MM-DD`. A link is checked for shape only here;
-//! its name becomes an id later (`store::links`).
+//! its name becomes an id later (`store::links`), unless the body's `_links` names its id
+//! (`super::links`).
 //!
 //! "No value" has one spelling once checked: an absent key, `null` and `""` all become empty
 //! (a check field, which is never empty, takes its default when absent and refuses `null`).
@@ -29,8 +30,16 @@ pub(crate) enum Checked {
     Bool(bool),
     /// Date fields, as `YYYY-MM-DD`.
     Date(Option<String>),
-    /// Link fields, as the target's name.
+    /// Link fields, as the target's name, looked up by that name (empty when `None`).
     Link(Option<String>),
+    /// A link field the body names by the target's id (`_links`, `super::links`), with the
+    /// name it shows: the name sent until the link is resolved, the target's own after.
+    LinkById {
+        /// The target's id.
+        id: i64,
+        /// The target's name, as display text.
+        name: String,
+    },
 }
 
 impl Checked {
@@ -40,6 +49,7 @@ impl Checked {
             Self::Text(text) | Self::Date(text) | Self::Link(text) => {
                 text.clone().map_or(Value::Null, Value::String)
             }
+            Self::LinkById { name, .. } => Value::String(name.clone()),
             Self::Int(number) => number.map_or(Value::Null, Value::from),
             Self::Money(amount) => amount.map_or(Value::Null, |amount| amount.to_string().into()),
             Self::Bool(flag) => Value::Bool(*flag),
@@ -51,15 +61,7 @@ impl Checked {
         match self {
             Self::Text(text) | Self::Date(text) | Self::Link(text) => text.is_none(),
             Self::Int(number) | Self::Money(number) => number.is_none(),
-            Self::Bool(_) => false,
-        }
-    }
-
-    /// The name a link holds, if this is a link with a value.
-    pub(crate) fn link_name(&self) -> Option<&str> {
-        match self {
-            Self::Link(name) => name.as_deref(),
-            _ => None,
+            Self::Bool(_) | Self::LinkById { .. } => false,
         }
     }
 }

@@ -22,8 +22,8 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use common::{
-    COMPANY, FOREIGN_KEY_VIOLATION, OTHER_COMPANY, TENANT, TestDb, UNIQUE_VIOLATION, sqlstate,
-    usd_row,
+    COMPANY, FOREIGN_KEY_VIOLATION, OTHER_COMPANY, TENANT, TestDb, UNIQUE_VIOLATION,
+    country_row, sqlstate, usd_row,
 };
 use support::{UNITED_STATES, add_user, audit_operations, body, platform, records, scope};
 
@@ -61,10 +61,17 @@ async fn creates_a_company_with_links_by_name_and_reads_it_back_by_name_and_id()
     let created = records.create(&mut conn, company, lipian_labs()).await.unwrap();
     assert_eq!(created.id, Some(NEW_COMPANY));
     let id = NEW_COMPANY;
+    let us = country_row(&db.pool, TENANT, "US").await;
+    let usd = usd_row(&db.pool, TENANT).await;
     let expected = body(json!({
         "id": NEW_COMPANY, "name": "Lipian Labs", "company_name": "Lipian Labs", "abbr": "LL",
         "country": UNITED_STATES, "default_currency": "USD", "is_group": false,
-        "parent_company": null, "tax_id": null, "date_of_establishment": null
+        "parent_company": null, "tax_id": null, "date_of_establishment": null,
+        "_links": {
+            "country": {"id": us, "name": UNITED_STATES},
+            "default_currency": {"id": usd, "name": "USD"},
+            "parent_company": null
+        }
     }));
     assert_eq!(created.record, expected);
     let by_name = records.read(&mut conn, company, Key::Name("Lipian Labs")).await.unwrap();

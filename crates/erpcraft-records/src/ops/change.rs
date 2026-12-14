@@ -4,7 +4,8 @@
 //! be the one the caller expects if they state one (`PreconditionFailed` otherwise, before the
 //! body is checked and with nothing written). An update's body is the stored
 //! record with the request's keys laid over it; from there both run alike: the body defaulted and
-//! checked, its links turned into ids, the permission asked again with the values it will have
+//! checked, its links turned into ids (by name, or by the id its `_links` gives; a link found by
+//! id shows its target's current name, so it counts as changed only when the id is another), the permission asked again with the values it will have
 //! (so a record cannot be moved where the user may not write; a link naming no record and one the
 //! user permissions refuse are both refused as `Invalid` naming the field, `store::link_guard`),
 //! then only the columns and table fields that changed are written, the record read back as
@@ -77,8 +78,8 @@ pub(crate) async fn change(
         ChangeKind::Replace => body,
         ChangeKind::Update => merge(&shape, &target.before, body),
     };
-    let (checked, name) = plan(&shape, &target, body)?;
-    let resolved = resolve(conn, &shape, (tenant, &checked)).await?;
+    let (mut checked, name) = plan(&shape, &target, body)?;
+    let resolved = resolve(conn, &shape, (tenant, &mut checked)).await?;
     let base = target.id.map_or_else(RecordFacts::new_record, RecordFacts::stored);
     let operation = PermissionType::Write;
     let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };
