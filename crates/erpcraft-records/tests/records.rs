@@ -22,8 +22,8 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use common::{
-    COMPANY, FOREIGN_KEY_VIOLATION, OTHER_COMPANY, TENANT, TestDb, UNIQUE_VIOLATION,
-    country_row, sqlstate, usd_row,
+    COMPANY, FOREIGN_KEY_VIOLATION, OTHER_COMPANY, TENANT, TestDb, UNIQUE_VIOLATION, country_row,
+    sqlstate, usd_row,
 };
 use support::{UNITED_STATES, add_user, audit_operations, body, platform, records, scope};
 

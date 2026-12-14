@@ -75,13 +75,8 @@ pub(crate) async fn resolve(
     shape: &Shape<'_>,
     (tenant, checked): (i64, &mut CheckedBody),
 ) -> Result<Resolved, RecordError> {
-    let mut resolver = Resolver {
-        conn,
-        tenant,
-        ids: HashMap::new(),
-        names: HashMap::new(),
-        details: Vec::new(),
-    };
+    let mut resolver =
+        Resolver { conn, tenant, ids: HashMap::new(), names: HashMap::new(), details: Vec::new() };
     let (columns, links) = resolver.columns(&shape.columns, &mut checked.columns).await?;
     let mut children = Vec::new();
     for (child, rows) in shape.children.iter().zip(&mut checked.children) {

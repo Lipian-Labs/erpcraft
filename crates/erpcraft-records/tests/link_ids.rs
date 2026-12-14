@@ -183,8 +183,7 @@ async fn a_saved_row_sent_back_after_a_rename_links_to_the_record_it_was_read_wi
 #[tokio::test]
 async fn a_linked_records_rename_leaves_the_version_of_the_records_linking_to_it() {
     let mut jobs = Jobs::new().await;
-    let created =
-        jobs.create(json!({"job_name": "Brackets", "company": "Test Co"})).await.unwrap();
+    let created = jobs.create(json!({"job_name": "Brackets", "company": "Test Co"})).await.unwrap();
     jobs.rename_company(COMPANY, "Old Test Co").await;
     let read = jobs.read("Brackets").await;
     assert_eq!(read.version, created.version);
@@ -240,8 +239,10 @@ async fn an_id_in_another_tenant_is_refused_as_an_unknown_name_is() {
         "_links": {"currency": entry(foreign_usd, "USD")}
     });
     let details = invalid_details(jobs.create(new).await);
-    let names_no_currency =
-        ErrorDetail { field: "currency".to_owned(), issue: "names no `currency` record".to_owned() };
+    let names_no_currency = ErrorDetail {
+        field: "currency".to_owned(),
+        issue: "names no `currency` record".to_owned(),
+    };
     assert_eq!(details, [names_no_currency]);
     jobs.finish().await;
 }
