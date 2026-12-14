@@ -23,8 +23,9 @@ pub(crate) fn shown_label(label: &str, required: bool) -> String {
 }
 
 /// The name assistive technology announces for a field's input: its label, saying when it must
-/// be filled. GPUI Kit 0.13.0 has no "required" property for an input, a select or a checkbox
-/// (nor an accessible description on them), so the name says it, as the visible mark does.
+/// be filled. GPUI Kit 0.13.0 has no "required" property for any element, and its input and
+/// select take no accessible description, so the name says it, as the visible mark does; a
+/// checkbox's name says it the same way, so every kind reads alike.
 pub(crate) fn accessible_name(label: &str, required: bool) -> String {
     if required { format!("{label}{REQUIRED_NAME}") } else { label.to_owned() }
 }
