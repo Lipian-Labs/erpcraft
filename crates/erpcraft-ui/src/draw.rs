@@ -132,7 +132,11 @@ impl<'frame> Painter<'frame> {
                 .accessibility_label(name)
                 .disabled(disabled)
                 .into_any_element(),
-            // Not reached: every field but a checkbox gets its widget before the frame is drawn.
+            // Not reached. `Screens::render` syncs the widgets with this very snapshot before it
+            // makes the painter, and the sync keeps or makes a widget, by name, for every field
+            // that is not a checkbox (`Held::new` gives one for every other editor). The arm
+            // stays because the widgets are found by name in a map, which the type cannot rule
+            // out; tying each field to its widget by type would cost more than this one arm.
             None => div().into_any_element(),
         }
     }
