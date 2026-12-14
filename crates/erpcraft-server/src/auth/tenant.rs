@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Which tenant a request is for. erpcraft-auth looks every token up within one tenant, so a
-//! request with a token names its tenant too: by name, in [`TENANT_HEADER`] (sign-in names it in
-//! its body instead). An unknown tenant is refused as a refused credential, saying no more.
+//! request with a token names its tenant too: by name, percent-encoded, in [`TENANT_HEADER`]
+//! (sign-in names it in its body instead). A value that does not decode
+//! ([`erpcraft_api::decode_tenant_name`]) and an unknown tenant are refused alike, as a refused
+//! credential, saying no more. The name is compared with the stored one as it is, byte for byte.
 
 use axum::http::HeaderMap;
-use erpcraft_api::TENANT_HEADER;
+use erpcraft_api::{TENANT_HEADER, decode_tenant_name};
 use erpcraft_auth::TenantId;
 use sqlx::postgres::PgPool;
 
@@ -18,19 +20,21 @@ const FIND_TENANT: &str = "SELECT id FROM tenants WHERE name = $1";
 /// The tenant `headers` name.
 ///
 /// # Errors
-/// [`ServerError::Unauthenticated`] if none is named or no tenant has the name, or
-/// [`ServerError::Database`].
+/// [`ServerError::Unauthenticated`] if none is named, the header does not decode or no tenant
+/// has the name, or [`ServerError::Database`].
 pub(crate) async fn tenant_from_headers(
     pool: &PgPool,
     headers: &HeaderMap,
 ) -> Result<TenantId, ServerError> {
     let name = tenant_name(headers).ok_or(ServerError::Unauthenticated)?;
-    find_tenant(pool, name).await?.ok_or(ServerError::Unauthenticated)
+    find_tenant(pool, &name).await?.ok_or(ServerError::Unauthenticated)
 }
 
-/// The tenant's name `headers` carry in [`TENANT_HEADER`], if any.
-pub(crate) fn tenant_name(headers: &HeaderMap) -> Option<&str> {
-    headers.get(TENANT_HEADER).and_then(|value| value.to_str().ok())
+/// The tenant's name `headers` carry in [`TENANT_HEADER`], decoded; `None` without the header
+/// or for a value that is not a percent-encoded UTF-8 name.
+pub(crate) fn tenant_name(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(TENANT_HEADER)?.to_str().ok()?;
+    decode_tenant_name(value).ok()
 }
 
 /// The tenant named `name`, if there is one.
@@ -51,4 +55,32 @@ pub(crate) async fn find_tenant(
         .await
         .map_err(ServerError::Database)?;
     Ok(id.map(TenantId))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    fn with_tenant(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(TENANT_HEADER, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn the_header_is_read_percent_decoded() {
+        let name = tenant_name(&with_tenant("Soci%C3%A9t%C3%A9%20G%C3%A9n%C3%A9rale"));
+        assert_eq!(name.as_deref(), Some("Société Générale"));
+        assert_eq!(tenant_name(&with_tenant("acme")).as_deref(), Some("acme"));
+    }
+
+    #[test]
+    fn a_value_that_does_not_decode_names_no_tenant() {
+        for value in ["Test tenant", "%", "%zz", "%FF"] {
+            assert_eq!(tenant_name(&with_tenant(value)), None, "{value}");
+        }
+        assert_eq!(tenant_name(&HeaderMap::new()), None);
+    }
 }
