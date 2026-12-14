@@ -47,7 +47,7 @@ A typed client for ERPCraft's HTTP API (#13), for native programs and the browse
 | `src/uncertainty.rs` | `Mark`: what one try of a keyed write tells about whether the call's write was applied (uncertain, settled, or nothing), the statuses the server gives only after the key lookup and where each comes from, and the flag the call keeps across its tries |
 | `src/meta.rs` | `record_types` and `record_type`: the descriptions of record types, with their tests against a server on this machine |
 | `src/typed.rs` | `ApiRecord`, `TypedRecords`: the record routes for a struct, with the link ids of what they read put back on the writes that state its version |
-| `src/links.rs` | The typed layer's link ids: `LinkIds` (a record's `_links` and its rows' as read, put back on a body where the names still match) and `LinkMemory` (the last 64 records' by record type and version, a record read again at the same version keeping what the earlier read gave) |
+| `src/links.rs` | The typed layer's link ids: `LinkIds` (a record's `_links` and its rows' as read, put back on a body where the names still match) and `LinkMemory` (the last 64 records' by record type and version, a record read again at the same version keeping what the earlier read gave, and a place and name two such reads gave different ids for getting none) |
 | `src/path.rs` | `RecordRef`, the API's paths (a record type's description among them), percent-encoding, list query strings |
 | `src/wire.rs` | A call's headers, and an answer decoded into data or a `ClientError` (no network) |
 | `src/transport.rs` | Sending over reqwest with retries, timeouts, the body limit and the wait between tries, per target; an answer to be retried is held with its body unread, and read later for at most `HELD_BODY_WAIT` |

@@ -71,7 +71,7 @@ Some platform record types are written by their own crates, or the database does
 | `src/ops/read.rs` | Read |
 | `src/ops/change.rs` | Replace and update |
 | `src/ops/delete.rs` | Delete |
-| `src/ops/link_ids.rs` | Whether a change moves a link, by the id it resolved to against the stored id, in the record and its rows, so a link whose name stayed and whose id changed is written |
+| `src/ops/link_ids.rs` | Whether a change moves a link, by the id it resolved to against the stored id, in the record and its rows, so a link whose name stayed and whose id changed is written and one that only shows a new name is not; a row's other writable fields are compared by value |
 | `src/ops/list.rs` | List |
 | `src/ops/support.rs` | What the operations share |
 | `tests/records.rs` | Postgres tests on the platform's Company, Currency and Tenant Settings |

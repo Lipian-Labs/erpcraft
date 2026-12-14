@@ -25,11 +25,10 @@ use erpcraft_permissions::{RecordKey, Subject};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::link_ids::{link_moved, row_links_moved};
+use super::link_ids::{link_moved, rows_changed};
 use super::support::{invalid_if_any, record_name, stored};
 use crate::body::{
     CheckedBody, Identity, check_body, check_identity, detail, field_name, merge, rows_json, same,
-    writable_rows,
 };
 use crate::defaults;
 use crate::error::RecordError;
@@ -229,9 +228,7 @@ fn changed_tables(
         .filter(|(index, (child, rows))| {
             let stored = before.get(&child.field.name).unwrap_or(&empty);
             let bound = resolved.get(*index).unwrap_or(&no_rows);
-            !child.field.read_only
-                && (writable_rows(child, &rows_json(child, rows)) != writable_rows(child, stored)
-                    || row_links_moved(child, bound, stored))
+            !child.field.read_only && rows_changed(child, (&rows_json(child, rows), bound), stored)
         })
         .map(|(index, _)| index)
         .collect()

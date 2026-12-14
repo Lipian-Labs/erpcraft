@@ -27,8 +27,10 @@
 //!   be tried in turn to learn which records exist or what they are called.
 //! - Without an entry the field's name is looked up, as before.
 //!
-//! A link the caller may not have (a name with no record in their tenant, or one their user
-//! permissions refuse) is refused the same way with or without an id. A record's version
+//! A link the caller may not have (a name with no record in their tenant, or, for the record's
+//! own link fields, one their user permissions refuse) is refused the same way with or without
+//! an id. A link in a row is checked only for a record in the tenant, not against the user
+//! permissions. A record's version
 //! covers its own stored state only: a linked record's rename changes the name a read shows
 //! but not the version of the records linking to it.
 

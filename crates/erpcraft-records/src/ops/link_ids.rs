@@ -8,6 +8,7 @@
 use erpcraft_api::{LINKS_KEY, Record};
 use serde_json::Value;
 
+use crate::body::same;
 use crate::shape::{ChildTable, Column, ColumnKind};
 use crate::sql::SqlValue;
 
@@ -26,21 +27,48 @@ pub(crate) fn link_moved(column: &Column<'_>, bound: &SqlValue, stored: &Record)
     Some(*id != before)
 }
 
-/// Whether any writable link of the resolved `rows` of table field `child` differs from the
-/// link the stored row at the same place holds. Rows that differ in number are left to the
-/// comparison of their values.
-pub(crate) fn row_links_moved(
+/// Whether the rows a body gives for table field `child` (`sent`, as JSON, and `bound`, the
+/// same rows ready to bind) differ from the `stored` ones in their writable fields: a link by
+/// the id it resolved to, so a linked record's new name alone rewrites nothing and another
+/// record under the same name does, and every other field by its value. A row's read-only
+/// fields are not compared: a body never sets them.
+pub(crate) fn rows_changed(
     child: &ChildTable<'_>,
-    rows: &[Vec<SqlValue>],
+    (sent, bound): (&Value, &[Vec<SqlValue>]),
     stored: &Value,
 ) -> bool {
-    let Value::Array(stored) = stored else { return false };
-    rows.iter().zip(stored).any(|(row, before)| {
-        let Value::Object(before) = before else { return false };
-        child.columns.iter().zip(row).any(|(column, bound)| {
-            !column.field.read_only && link_moved(column, bound, before) == Some(true)
-        })
+    let (Value::Array(sent), Value::Array(stored)) = (sent, stored) else {
+        return sent != stored;
+    };
+    if sent.len() != stored.len() {
+        return true;
+    }
+    sent.iter().zip(stored).enumerate().any(|(index, (row, before))| {
+        let (Value::Object(row), Value::Object(before)) = (row, before) else {
+            return row != before;
+        };
+        row_changed(child, (row, bound.get(index)), before)
     })
+}
+
+/// Whether one row differs from the stored row `before` in a writable field.
+fn row_changed(
+    child: &ChildTable<'_>,
+    (row, bound): (&Record, Option<&Vec<SqlValue>>),
+    before: &Record,
+) -> bool {
+    let writable = child.columns.iter().enumerate().filter(|(_, column)| !column.field.read_only);
+    for (position, column) in writable {
+        let name = column.field.name.as_str();
+        let moved = bound
+            .and_then(|values| values.get(position))
+            .and_then(|value| link_moved(column, value, before));
+        let sent = row.get(name).unwrap_or(&Value::Null);
+        if moved.unwrap_or_else(|| !same(sent, before.get(name))) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -66,6 +94,26 @@ mod tests {
         assert_eq!(link_moved(link, &SqlValue::Int(Some(2)), &stored), Some(true));
         assert_eq!(link_moved(link, &SqlValue::Int(Some(1)), &stored), Some(false));
         assert_eq!(link_moved(link, &SqlValue::Int(None), &stored), Some(true));
+    }
+
+    #[test]
+    fn a_row_whose_link_only_shows_a_new_name_has_not_changed() {
+        let schema = sample_schema();
+        let shape = Shape::of(&schema, "order").unwrap();
+        let child = shape.children.first().expect("the sample order has rows");
+        let stored =
+            json!([{"party": "Acme", "qty": 1, "_links": {"party": {"id": 1, "name": "Acme"}}}]);
+        let bound = |id: i64| vec![vec![SqlValue::Int(Some(id)), SqlValue::Int(Some(1))]];
+        // Party 1 was renamed: the body shows its new name, the id is the stored one.
+        let renamed = json!([{"party": "Acme Ltd", "qty": 1}]);
+        assert!(!rows_changed(child, (&renamed, &bound(1)), &stored));
+        // Another party took the name: the name is the stored one, the id is not.
+        let same_name = json!([{"party": "Acme", "qty": 1}]);
+        assert!(rows_changed(child, (&same_name, &bound(2)), &stored));
+        let other_qty = json!([{"party": "Acme", "qty": 2}]);
+        assert!(rows_changed(child, (&other_qty, &bound(1)), &stored));
+        let one_more = json!([{"party": "Acme", "qty": 1}, {"party": "Acme", "qty": 1}]);
+        assert!(rows_changed(child, (&one_more, &bound(1)), &stored));
     }
 
     #[test]

@@ -10,7 +10,10 @@
 //! part of the key because a version does not name it: two record types can each hold a record
 //! with the same id changed in the same transaction. A record read again at the same version
 //! keeps what the earlier read gave as well: a linked record renamed in between shows a new
-//! name, and a body from the earlier read still holds the old one.
+//! name, and a body from the earlier read still holds the old one. Where two reads at one
+//! version gave different ids for the same place and name (linked records that exchanged
+//! names), the client cannot tell which read a body came from, so that link gets no id from
+//! either and is looked up by its name, as before.
 //!
 //! A link gets an id only where the body still holds the name it was read under, the record's
 //! own link by field and a row's by table field, field and name (rows may be added, removed or
@@ -34,13 +37,14 @@ const ID: &str = "id";
 const NAME: &str = "name";
 
 /// One link as read: the table field of its row (`None` for the record's own), its field, the
-/// name it showed and the linked record's id.
+/// name it showed and the linked record's id; no id once two reads at one version gave
+/// different ones for this place and name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReadLink {
     table: Option<String>,
     field: String,
     name: String,
-    id: i64,
+    id: Option<i64>,
 }
 
 /// The links of one record as read, the record's own and its rows', each with its id.
@@ -67,14 +71,17 @@ impl LinkIds {
     }
 
     /// Adds the links of `later`, a read of the same record at the same version, keeping the
-    /// ones already here: a place and name read before keeps the id it was read with.
+    /// ones already here. A place and name both reads gave different ids for loses its id: a
+    /// body could be from either read.
     fn merge(&mut self, later: Self) {
         for link in later.0 {
-            let is_known = self.0.iter().any(|known| {
+            let known = self.0.iter_mut().find(|known| {
                 known.table == link.table && known.field == link.field && known.name == link.name
             });
-            if !is_known {
-                self.0.push(link);
+            match known {
+                Some(known) if known.id != link.id => known.id = None,
+                Some(_) => {}
+                None => self.0.push(link),
             }
         }
     }
@@ -105,14 +112,15 @@ impl LinkIds {
                 let link = self.0.iter().find(|link| {
                     link.table.as_deref() == table && link.field == *field && link.name == name
                 })?;
-                Some((field.clone(), json!({ID: link.id, NAME: link.name})))
+                Some((field.clone(), json!({ID: link.id?, NAME: link.name})))
             })
             .collect();
         if found.is_empty() {
             return;
         }
+        // A `_links` the caller sent that is no object is left as it is, for the server to refuse.
         let slot = values.entry(LINKS_KEY).or_insert(Value::Null);
-        if !slot.is_object() {
+        if slot.is_null() {
             *slot = Value::Object(Record::new());
         }
         if let Value::Object(links) = slot {
@@ -129,6 +137,7 @@ fn collect(values: &Record, table: Option<&str>, links: &mut Vec<ReadLink>) {
         let name = entry.get(NAME).and_then(Value::as_str);
         if let (Some(id), Some(name)) = (id, name) {
             let table = table.map(str::to_owned);
+            let id = Some(id);
             links.push(ReadLink { table, field: field.clone(), name: name.to_owned(), id });
         }
     }
@@ -312,6 +321,34 @@ mod tests {
         let mut later = record(json!({"company": "Renamed Co"}));
         memory.attach(job_at(&unchanged), &mut later);
         assert_eq!(later["_links"], json!({"company": {"id": 1, "name": "Renamed Co"}}));
+    }
+
+    #[test]
+    fn a_name_two_reads_at_one_version_gave_different_ids_for_gets_none() {
+        let memory = LinkMemory::default();
+        let unchanged = version("7.1");
+        let first = record(json!({"lines": [
+            {"company": "A", "_links": {"company": {"id": 1, "name": "A"}}},
+            {"company": "B", "_links": {"company": {"id": 2, "name": "B"}}}
+        ]}));
+        // Companies 1 and 2 exchanged names; the job's own version did not move.
+        let second = record(json!({"lines": [
+            {"company": "B", "_links": {"company": {"id": 1, "name": "B"}}},
+            {"company": "A", "_links": {"company": {"id": 2, "name": "A"}}}
+        ]}));
+        memory.remember(job_at(&unchanged), &first);
+        memory.remember(job_at(&unchanged), &second);
+        let mut sent = record(json!({"lines": [{"company": "B"}, {"company": "A"}]}));
+        memory.attach(job_at(&unchanged), &mut sent);
+        assert_eq!(sent["lines"][0].get(LINKS_KEY), None);
+        assert_eq!(sent["lines"][1].get(LINKS_KEY), None);
+    }
+
+    #[test]
+    fn a_links_value_that_is_no_object_is_sent_as_it_is() {
+        let mut sent = record(json!({"company": "Test Co", "_links": "nonsense"}));
+        LinkIds::of(&read_job()).attach(&mut sent);
+        assert_eq!(sent["_links"], json!("nonsense"));
     }
 
     #[test]
