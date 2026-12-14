@@ -238,6 +238,25 @@ async fn disabling_a_user_revokes_their_sessions_and_stops_their_api_keys() {
 }
 
 #[tokio::test]
+async fn an_enabled_user_signs_in_again_but_their_old_sessions_stay_revoked() {
+    let f = Fixture::new().await;
+    let user = f.add_user(SEEDED_TENANT, EMAIL).await;
+    let tokens = f.sign_in(SEEDED_TENANT, (EMAIL, PASSWORD)).await.unwrap();
+    let key = f.auth.create_api_key(SEEDED_TENANT, user, "Brake press 2").await.unwrap();
+    f.auth.disable_user(SEEDED_TENANT, user).await.unwrap();
+    f.auth.enable_user(SEEDED_TENANT, user).await.unwrap();
+    let access = f.auth.authenticate(SEEDED_TENANT, tokens.access_token.expose()).await;
+    assert_eq!(token_refusal(access), TokenRefusal::Revoked);
+    let api = f.auth.authenticate_api_key(SEEDED_TENANT, key.key.expose()).await;
+    assert!(api.is_ok(), "the key works again: {api:?}");
+    let again = f.sign_in(SEEDED_TENANT, (EMAIL, PASSWORD)).await;
+    assert!(again.is_ok(), "the password they had signs in: {again:?}");
+    let nobody = f.auth.enable_user(SEEDED_TENANT, UserId(i64::MAX)).await;
+    assert!(matches!(nobody, Err(AuthError::NotFound)), "{nobody:?}");
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn an_access_token_is_refused_once_it_expires() {
     let f = Fixture::new().await;
     f.add_user(SEEDED_TENANT, EMAIL).await;

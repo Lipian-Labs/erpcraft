@@ -2,11 +2,12 @@
 // Ported from the Frappe framework (frappe/core/doctype/user/user.py),
 // Copyright (c) 2015, Frappe Technologies Pvt. Ltd. and Contributors, MIT.
 // Modified by the ERPCraft contributors: translated to Rust, 2026-12-10.
-//! Creating users, setting their passwords and disabling them.
+//! Creating users, setting their passwords, disabling them and enabling them again.
 //!
 //! - Disabling a user revokes every session they have, as Frappe's `check_enable_disable`
 //!   clears a disabled user's sessions. Their API keys are refused while they are disabled and
 //!   work again if they are enabled again; their sessions do not come back.
+//! - Enabling a user changes only the flag: they sign in again with the password they had.
 //! - Setting a password signs the user out everywhere, as Frappe does with
 //!   `logout_all_sessions` (on by default for a password change).
 //! - Setting a password and disabling a user lock the user's row (`FOR NO KEY UPDATE`, or the
@@ -29,6 +30,7 @@
 
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::{TenantId, UserId};
 use crate::password::{Password, StoredHash, hash_password};
@@ -53,6 +55,14 @@ impl PreparedPassword {
 /// Locks user `$2` of tenant `$1`'s row against a sign-in's re-check (whose `UPDATE` takes the
 /// same mode); a row means the user exists.
 const LOCK_USER: &str = "SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE";
+
+/// Sets `enabled` of user `$2` of tenant `$1` to `$4` at time `$3`.
+const SET_ENABLED: &str = "UPDATE \"user\" \
+        SET enabled = $4, \
+            modified_at = greatest( \
+                'epoch'::timestamptz + $3::bigint * interval '1 microsecond', \
+                modified_at + interval '1 microsecond') \
+      WHERE tenant_id = $1 AND id = $2";
 
 impl AuthService {
     /// Creates a user of `tenant`, enabled and with no password (so nobody can sign in as them
@@ -210,22 +220,58 @@ impl AuthService {
     ) -> Result<(), AuthError> {
         let conn: &mut PgConnection = tx;
         let now = self.now();
-        let updated = sqlx::query(
-            "UPDATE \"user\" \
-                SET enabled = false, \
-                    modified_at = greatest( \
-                        'epoch'::timestamptz + $3::bigint * interval '1 microsecond', \
-                        modified_at + interval '1 microsecond') \
-              WHERE tenant_id = $1 AND id = $2",
-        )
+        set_enabled(conn, (tenant, user), (false, now)).await?;
+        revoke_user_sessions(conn, (tenant, user), now).await
+    }
+
+    /// Enables `user` again: they can sign in with the password they had, and their API keys
+    /// work again. The sessions revoked when they were disabled do not come back.
+    ///
+    /// # Errors
+    /// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
+    pub async fn enable_user(&self, tenant: TenantId, user: UserId) -> Result<(), AuthError> {
+        let mut tx = self.pool().begin().await?;
+        self.enable_user_on(&mut tx, (tenant, user)).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// As [`AuthService::enable_user`], inside the caller's transaction: the caller commits or
+    /// rolls back. Enabling an enabled user enables them again (their `modified_at` moves, as
+    /// [`AuthService::disable_user_on`] moves it). The `UPDATE` locks the user's row as a
+    /// disable's does, so an enable and a disable of one user run one after the other.
+    ///
+    /// # Errors
+    /// As [`AuthService::enable_user`].
+    pub async fn enable_user_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        (tenant, user): (TenantId, UserId),
+    ) -> Result<(), AuthError> {
+        let conn: &mut PgConnection = tx;
+        set_enabled(conn, (tenant, user), (true, self.now())).await
+    }
+}
+
+/// Sets whether `user` of `tenant` is enabled, at `now`: their row's `modified_at` becomes `now`,
+/// or one microsecond past its old value if that is later.
+///
+/// # Errors
+/// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
+async fn set_enabled(
+    conn: &mut PgConnection,
+    (tenant, user): (TenantId, UserId),
+    (enabled, now): (bool, Timestamp),
+) -> Result<(), AuthError> {
+    let updated = sqlx::query(SET_ENABLED)
         .bind(tenant.0)
         .bind(user.0)
         .bind(now.unix_micros())
-        .execute(&mut *conn)
+        .bind(enabled)
+        .execute(conn)
         .await?;
-        if updated.rows_affected() == 0 {
-            return Err(AuthError::NotFound);
-        }
-        revoke_user_sessions(conn, (tenant, user), now).await
+    if updated.rows_affected() == 0 {
+        return Err(AuthError::NotFound);
     }
+    Ok(())
 }
