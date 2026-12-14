@@ -6,6 +6,7 @@
 
 use erpcraft_api::{
     Envelope, IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, Meta, RecordVersion, TENANT_HEADER,
+    encode_tenant_name,
 };
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -64,15 +65,16 @@ pub(crate) struct Call {
     pub(crate) precondition: Option<RecordVersion>,
 }
 
-/// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key.
+/// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key. The
+/// tenant's name goes into [`TENANT_HEADER`] percent-encoded, so any name can be sent.
 pub(crate) fn prepare(call: Call, key: Option<IdempotencyKey>) -> Prepared {
     let mut headers = vec![("accept", JSON.to_owned())];
     match call.signature {
         Signature::Anonymous => {}
-        Signature::Tenant(tenant) => headers.push((TENANT_HEADER, tenant)),
+        Signature::Tenant(tenant) => headers.push((TENANT_HEADER, encode_tenant_name(&tenant))),
         Signature::Bearer(bearer) => {
             headers.push(("authorization", format!("Bearer {}", bearer.token)));
-            headers.push((TENANT_HEADER, bearer.tenant));
+            headers.push((TENANT_HEADER, encode_tenant_name(&bearer.tenant)));
         }
     }
     if call.body.is_some() {
@@ -230,6 +232,19 @@ mod tests {
         assert_eq!(header(&prepared, "content-type"), Some(JSON));
         assert_eq!(header(&prepared, IF_MATCH_HEADER), None);
         assert!(is_write(&Method::DELETE) && !is_write(&Method::GET));
+    }
+
+    #[test]
+    fn a_tenant_name_beyond_ascii_is_sent_percent_encoded() {
+        let tenant = "Société Générale".to_owned();
+        let bearer = Bearer { tenant: tenant.clone(), token: "t0k".to_owned() };
+        let url = "https://erp.example/api/v1/companies".to_owned();
+        let signature = Signature::Bearer(bearer);
+        let call = Call { method: Method::GET, url, signature, body: None, precondition: None };
+        let expected = Some("Soci%C3%A9t%C3%A9%20G%C3%A9n%C3%A9rale");
+        assert_eq!(header(&prepare(call.clone(), None), TENANT_HEADER), expected);
+        let refresh = Call { signature: Signature::Tenant(tenant), ..call };
+        assert_eq!(header(&prepare(refresh, None), TENANT_HEADER), expected);
     }
 
     #[test]

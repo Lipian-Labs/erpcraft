@@ -22,7 +22,7 @@ use erpcraft_server::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use common::{CLIENT, Fixture, PASSWORD, TENANT_NAME, US, request, send_to};
+use common::{CLIENT, Fixture, PASSWORD, TENANT_NAME, US, request, send_to, tenant_header};
 
 const COMPANIES: &str = "/api/v1/companies";
 
@@ -132,7 +132,7 @@ async fn refused_credentials_answer_an_envelope() {
     let bad = Request::builder()
         .uri(COMPANIES)
         .header(header::AUTHORIZATION, "Bearer kak_not_a_key")
-        .header(erpcraft_server::TENANT_HEADER, TENANT_NAME)
+        .header(erpcraft_server::TENANT_HEADER, tenant_header())
         .body(Body::empty())
         .unwrap();
     let reply = fixture.send(bad).await;

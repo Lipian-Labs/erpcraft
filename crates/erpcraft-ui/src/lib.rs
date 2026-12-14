@@ -29,7 +29,8 @@ mod widgets;
 
 pub use backend::{Backend, Outcome, PendingOutcome};
 pub use ids::{
-    BUSY_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id, field_id,
+    BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id,
+    field_id,
 };
 pub use model::ScreenModel;
 pub use screens::Screens;

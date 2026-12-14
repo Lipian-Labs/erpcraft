@@ -22,7 +22,7 @@ use erpcraft_server::{Config, FilesConfig, REPLAYED_HEADER, TENANT_HEADER};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use common::{COMPANY, Fixture, TENANT, TENANT_NAME, US, User};
+use common::{COMPANY, Fixture, TENANT, US, User, tenant_header};
 
 /// The seeded company, by name.
 const TEST_CO: &str = "/api/v1/companies/Test%20Co";
@@ -81,7 +81,7 @@ fn upload_request(
         .method(Method::POST)
         .uri(format!("{record}/attachments?file_name={query}"))
         .header(header::AUTHORIZATION, format!("Bearer {}", user.api_key))
-        .header(TENANT_HEADER, TENANT_NAME)
+        .header(TENANT_HEADER, tenant_header())
         .header(IDEMPOTENCY_KEY_HEADER, key)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from(content.to_vec()))

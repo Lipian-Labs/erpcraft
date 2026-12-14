@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The sign-in routes against a real Postgres: sign in, use the access token, refresh, sign
-//! out, and the refusals (wrong password, unknown tenant, a spent refresh token, a revoked
-//! access token, a missing tenant header, a refresh token sent as a bearer token). Built only
-//! with `--features postgres-tests`.
+//! out, a tenant named beyond ASCII from sign-in to a bearer request, and the refusals (wrong
+//! password, unknown tenant, a spent refresh token, a revoked access token, a missing tenant
+//! header or one that does not decode, a refresh token sent as a bearer token). Built only with
+//! `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -14,11 +15,12 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use erpcraft_api::encode_tenant_name;
 use erpcraft_auth::limits::{ACCOUNT_FAILURE_WINDOW, ACCOUNT_MAX_FAILURES};
 use erpcraft_server::{Config, TENANT_HEADER};
 use serde_json::{Value, json};
 
-use common::{AheadClock, Fixture, PASSWORD, TENANT_NAME, User, request};
+use common::{AheadClock, Fixture, PASSWORD, TENANT, TENANT_NAME, User, request, tenant_header};
 
 const SIGN_IN: &str = "/api/v1/auth/sign-in";
 const REFRESH: &str = "/api/v1/auth/refresh";
@@ -71,6 +73,9 @@ async fn a_wrong_password_and_an_unknown_tenant_read_the_same() {
     for body in [
         sign_in_body(TENANT_NAME, &user.email, "not the password at all"),
         sign_in_body("No such tenant", &user.email, PASSWORD),
+        // The name is not trimmed: a session for a padded name could not be used afterwards.
+        sign_in_body(" Test tenant ", &user.email, PASSWORD),
+        sign_in_body("Test\0tenant", &user.email, PASSWORD),
         sign_in_body(TENANT_NAME, "nobody@example.com", PASSWORD),
     ] {
         let reply = fixture.send(request(None, (Method::POST, SIGN_IN), (Some(&body), None))).await;
@@ -127,7 +132,7 @@ fn refresh_request(refresh_token: &str) -> Request<Body> {
     Request::builder()
         .method(Method::POST)
         .uri(REFRESH)
-        .header(TENANT_HEADER, TENANT_NAME)
+        .header(TENANT_HEADER, tenant_header())
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap()
@@ -183,5 +188,72 @@ async fn a_request_without_its_tenant_or_with_a_refresh_token_is_refused() {
     let nothing = fixture.send(request(None, (Method::GET, USD), (None, None))).await;
     let refused = (StatusCode::UNAUTHORIZED, Some("UNAUTHENTICATED"));
     assert_eq!((nothing.status, nothing.code()), refused);
+    fixture.finish().await;
+}
+
+/// A tenant's name with letters beyond ASCII and a space.
+const NON_ASCII_TENANT: &str = "Société Générale";
+
+/// Renames the seeded tenant to `name`, as the database's administrator (the application role
+/// only reads tenants).
+async fn rename_tenant(fixture: &Fixture, name: &str) {
+    sqlx::query("UPDATE tenants SET name = $1 WHERE id = $2")
+        .bind(name)
+        .bind(TENANT)
+        .execute(&fixture.db.pool)
+        .await
+        .unwrap();
+}
+
+/// A read of USD with bearer `token` and `tenant` as the tenant header's value, sent as given.
+fn read_usd(token: &str, tenant: &str) -> Request<Body> {
+    Request::builder()
+        .uri(USD)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(TENANT_HEADER, tenant)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_tenant_named_beyond_ascii_signs_in_and_names_itself_percent_encoded() {
+    let fixture = Fixture::new().await;
+    rename_tenant(&fixture, NON_ASCII_TENANT).await;
+    let user = fixture.user("ana@example.com", &[]).await;
+    let body = sign_in_body(NON_ASCII_TENANT, &user.email, PASSWORD);
+    let reply = fixture.send(request(None, (Method::POST, SIGN_IN), (Some(&body), None))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
+    let access = reply.body["data"]["access_token"].as_str().unwrap();
+    let encoded = encode_tenant_name(NON_ASCII_TENANT);
+    assert_eq!(encoded, "Soci%C3%A9t%C3%A9%20G%C3%A9n%C3%A9rale");
+    let usd = fixture.send(read_usd(access, &encoded)).await;
+    assert_eq!(usd.status, StatusCode::OK, "{usd:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_tenant_header_that_does_not_decode_reads_as_an_unknown_tenant() {
+    let fixture = Fixture::new().await;
+    let user = fixture.user("ana@example.com", &[]).await;
+    let unknown = encode_tenant_name("No such tenant");
+    // The raw name is no longer read: its space should have been sent as `%20`.
+    let mut errors = Vec::new();
+    for tenant in [unknown.as_str(), "Test%2", "Test%zztenant", "%FF", TENANT_NAME] {
+        let reply = fixture.send(read_usd(&user.api_key, tenant)).await;
+        let refused = (StatusCode::UNAUTHORIZED, Some("UNAUTHENTICATED"));
+        assert_eq!((reply.status, reply.code()), refused, "{tenant}: {reply:?}");
+        errors.push(reply.body["error"].clone());
+    }
+    // Values that decode, to a name no tenant can have: white space at either end of the real
+    // name, and a NUL, which Postgres would refuse as a parameter.
+    for tenant in ["%20Test%20tenant", "Test%20tenant%20", "Test%00tenant"] {
+        let reply = fixture.send(read_usd(&user.api_key, tenant)).await;
+        let refused = (StatusCode::UNAUTHORIZED, Some("UNAUTHENTICATED"));
+        assert_eq!((reply.status, reply.code()), refused, "{tenant}: {reply:?}");
+        errors.push(reply.body["error"].clone());
+    }
+    assert!(errors.windows(2).all(|pair| pair[0] == pair[1]), "{errors:?}");
+    let known = fixture.send(read_usd(&user.api_key, &tenant_header())).await;
+    assert_eq!(known.status, StatusCode::OK, "{known:?}");
     fixture.finish().await;
 }

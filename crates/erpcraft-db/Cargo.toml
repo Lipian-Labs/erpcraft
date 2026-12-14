@@ -36,7 +36,8 @@ erpcraft-meta = { path = "../erpcraft-meta" }
 erpcraft-auth = { path = "../erpcraft-auth" }
 # The permission checks, tested against these migrations in tests/roles_permissions.rs.
 erpcraft-permissions = { path = "../erpcraft-permissions" }
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+# `time` for the change feed's test, which reads again while rows are held back.
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 # The audit log's writer and reader, tested against these migrations in tests/audit_log.rs, and
 # the JSON its records' values are given in.
 erpcraft-audit = { path = "../erpcraft-audit" }
@@ -113,6 +114,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "security_events"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "change_feed"
 required-features = ["postgres-tests"]
 
 [lints]

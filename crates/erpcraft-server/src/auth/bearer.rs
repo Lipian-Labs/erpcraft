@@ -35,11 +35,11 @@ pub(crate) async fn authenticate(
 ) -> Result<Principal, ServerError> {
     let token = bearer_token(headers).ok_or(ServerError::Unauthenticated)?;
     let tenant = tenant_name(headers).ok_or(ServerError::Unauthenticated)?;
-    authenticate_token(state, Credentials { tenant, token }).await
+    authenticate_token(state, Credentials { tenant: &tenant, token }).await
 }
 
-/// A tenant's name and a token, as a request's headers or the change feed's first message
-/// carry them.
+/// A tenant's name (decoded from a request's header, or as the change feed's first message
+/// carries it) and a token.
 #[derive(Clone, Copy)]
 pub(crate) struct Credentials<'a> {
     /// The tenant's name.

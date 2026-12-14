@@ -24,7 +24,7 @@
 //! - **Credentials.** [`Client::sign_in`] keeps the session's tokens and the tenant it names;
 //!   [`Client::refresh`] exchanges them, [`Client::sign_out`] ends them. [`Client::with_api_key`]
 //!   signs with an API key instead. Every signed call carries `Authorization: Bearer …` and the
-//!   tenant's name in the tenant header.
+//!   tenant's name in the tenant header, percent-encoded so any name can be sent.
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.

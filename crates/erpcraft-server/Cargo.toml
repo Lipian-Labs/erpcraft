@@ -150,5 +150,9 @@ required-features = ["postgres-tests"]
 name = "meta_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "changes_delay"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

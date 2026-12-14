@@ -13,7 +13,7 @@ use super::form::FormScreen;
 use super::list::ListScreen;
 use super::offer::{effective, offer};
 use super::screen::{Next, Screen};
-use super::status::{Ask, Purpose, Status};
+use super::status::{Ask, Purpose, RowsLoad, Status};
 use super::text;
 
 /// The home screen's state.
@@ -21,6 +21,8 @@ use super::text;
 pub(super) struct HomeScreen {
     /// The record types shown: readable, of a kind this client opens, in the server's order.
     record_types: Vec<RecordTypeSummary>,
+    /// How far the record types have loaded: they are asked for as the screen opens.
+    load: RowsLoad,
     pub(super) status: Status,
 }
 
@@ -29,7 +31,7 @@ impl HomeScreen {
     pub(super) fn snapshot(&self) -> Snapshot {
         let columns =
             vec![column("label", text::RECORD_TYPE_COLUMN), column("name", text::NAME_COLUMN)];
-        let rows = self
+        let rows: Vec<RowState> = self
             .record_types
             .iter()
             .map(|summary| RowState {
@@ -40,13 +42,14 @@ impl HomeScreen {
                 ],
             })
             .collect();
+        let content = self.load.content(&rows);
         Snapshot {
             route: Route::Home,
             title: text::HOME_TITLE.to_owned(),
             busy: self.status.busy(),
             notice: self.status.notice.clone(),
             sections: Vec::new(),
-            table: Some(TableState { columns, rows, has_more: false }),
+            table: Some(TableState { columns, rows, has_more: false, content }),
             actions: self.actions(),
         }
     }
@@ -63,6 +66,7 @@ impl HomeScreen {
             return Err(CommandError::NotAvailable(action));
         }
         self.status.notice = None;
+        self.load = RowsLoad::Pending;
         Ok(Next::Stay(Some(Ask::new(Purpose::RecordTypes, Request::RecordTypes))))
     }
 
@@ -89,8 +93,12 @@ impl HomeScreen {
         match (purpose, outcome) {
             (Purpose::RecordTypes, Ok(Answer::RecordTypes(record_types))) => {
                 self.record_types = record_types.into_iter().filter(is_shown).collect();
+                self.load = RowsLoad::Done;
             }
-            (_, outcome) => self.status.unexpected(&outcome),
+            (_, outcome) => {
+                self.load = RowsLoad::Failed;
+                self.status.unexpected(&outcome);
+            }
         }
         Next::Stay(None)
     }

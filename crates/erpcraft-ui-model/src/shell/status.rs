@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! What every screen keeps besides its own data: the one request it waits for and its notice.
+//! What every screen keeps besides its own data: the one request it waits for and its notice,
+//! and, on a screen with a table, how far its rows have loaded.
 
-use crate::{Answer, Failure, Notice, NoticeLevel, Request, RequestId};
+use crate::{Answer, Failure, Notice, NoticeLevel, Request, RequestId, RowState, TableContent};
 
 use super::text;
 
@@ -58,6 +59,33 @@ pub(super) struct Waiting {
     pub(super) id: RequestId,
     /// Why it was made.
     pub(super) purpose: Purpose,
+}
+
+/// How far the rows of a screen with a table have loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum RowsLoad {
+    /// Asked for (or about to be), and no answer has come since.
+    #[default]
+    Pending,
+    /// The last load gave its rows, possibly none.
+    Done,
+    /// The last load failed.
+    Failed,
+}
+
+impl RowsLoad {
+    /// What a table holding `rows` shows: its rows while it has any, else where the load stands.
+    /// The one place that tells a list still loading from an empty or a failed one.
+    pub(super) fn content(self, rows: &[RowState]) -> TableContent {
+        if !rows.is_empty() {
+            return TableContent::Rows;
+        }
+        match self {
+            Self::Pending => TableContent::Loading,
+            Self::Done => TableContent::Empty,
+            Self::Failed => TableContent::Failed,
+        }
+    }
 }
 
 /// The request a screen waits for, if any, and what it has to tell the user.

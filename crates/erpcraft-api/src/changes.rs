@@ -50,9 +50,9 @@ pub enum Target {
 pub enum ClientMessage {
     /// Who the connection is: the first message, and again whenever the access token was
     /// refreshed. The same tenant and token a request would carry in `x-tenant` and
-    /// `Authorization`.
+    /// `Authorization`, except that the tenant's name is written as it is, not percent-encoded.
     Auth {
-        /// The tenant's name.
+        /// The tenant's name, as typed.
         tenant: String,
         /// The access token or API key.
         token: String,

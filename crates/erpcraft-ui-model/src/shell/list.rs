@@ -15,7 +15,7 @@ use crate::{
 use super::form::FormScreen;
 use super::offer::{effective, offer};
 use super::screen::{Change, Next, Screen};
-use super::status::{Ask, Purpose, Status};
+use super::status::{Ask, Purpose, RowsLoad, Status};
 
 /// The key of a record's name in its body.
 pub(super) const NAME_KEY: &str = "name";
@@ -32,6 +32,8 @@ pub(super) struct ListScreen {
     cursor: Option<String>,
     /// Records changed since the rows were asked for: the first page must be loaded again.
     stale: bool,
+    /// How far the rows have loaded, so the list is not called empty before its first page.
+    load: RowsLoad,
     pub(super) status: Status,
 }
 
@@ -45,6 +47,7 @@ impl ListScreen {
             rows: Vec::new(),
             cursor: None,
             stale: false,
+            load: RowsLoad::Pending,
             status: Status::default(),
         }
     }
@@ -74,6 +77,7 @@ impl ListScreen {
                 .unwrap_or_default(),
             rows: self.rows.clone(),
             has_more: self.cursor.is_some(),
+            content: self.load.content(&self.rows),
         });
         Snapshot {
             route: Route::List { record_type: self.record_type.clone() },
@@ -149,15 +153,19 @@ impl ListScreen {
             (Purpose::FirstPage, Ok(Answer::Page { records, cursor })) => {
                 self.rows = rows(self.description.as_deref(), &records);
                 self.cursor = cursor;
+                self.load = RowsLoad::Done;
             }
             (Purpose::NextPage, Ok(Answer::Page { records, cursor })) => {
                 self.rows.extend(rows(self.description.as_deref(), &records));
                 self.cursor = cursor;
             }
             (purpose, outcome) => {
-                // A first page that did not come leaves the rows as out of date as before.
+                // A first page that did not come leaves the rows as out of date as before, and
+                // the list is not empty but failed. A next page that did not come leaves the
+                // rows loaded so far as they were.
                 if purpose == Purpose::FirstPage {
                     self.stale = true;
+                    self.load = RowsLoad::Failed;
                 }
                 self.status.unexpected(&outcome);
                 return Next::Stay(None);
@@ -196,10 +204,12 @@ impl ListScreen {
         Ask::new(Purpose::Describe, Request::Describe { record_type: self.record_type.clone() })
     }
 
-    /// Asks for the first page; the rows are then up to date as of the answer.
+    /// Asks for the first page; the rows are then up to date as of the answer, and until it
+    /// comes the list is loading, not empty.
     fn first_page(&mut self) -> Option<Ask> {
         let path = self.description.as_ref()?.path.clone();
         self.stale = false;
+        self.load = RowsLoad::Pending;
         Some(Ask::new(Purpose::FirstPage, Request::List { path, cursor: None }))
     }
 }
