@@ -4,9 +4,13 @@
 //! them back links by id, so a body read before a linked record was renamed still names the
 //! record it was read with. An untyped [`erpcraft_api::Record`] keeps `_links` as read; a typed
 //! struct drops it, unless it has a field for it. So the client remembers the link ids of the
-//! last records the typed layer read or wrote, by the version they were read at
-//! ([`LinkMemory`]), and a typed write that states that version (`If-Match`) gets them back:
-//! a read-modify-write links by id with nothing asked of the caller.
+//! last records the typed layer read or wrote, by their record type and the version they were
+//! read at ([`LinkMemory`]), and a typed write that states that version (`If-Match`) gets them
+//! back: a read-modify-write links by id with nothing asked of the caller. The record type is
+//! part of the key because a version does not name it: two record types can each hold a record
+//! with the same id changed in the same transaction. A record read again at the same version
+//! keeps what the earlier read gave as well: a linked record renamed in between shows a new
+//! name, and a body from the earlier read still holds the old one.
 //!
 //! A link gets an id only where the body still holds the name it was read under, the record's
 //! own link by field and a row's by table field, field and name (rows may be added, removed or
@@ -60,6 +64,19 @@ impl LinkIds {
     /// Whether no link with an id was read.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Adds the links of `later`, a read of the same record at the same version, keeping the
+    /// ones already here: a place and name read before keeps the id it was read with.
+    fn merge(&mut self, later: Self) {
+        for link in later.0 {
+            let is_known = self.0.iter().any(|known| {
+                known.table == link.table && known.field == link.field && known.name == link.name
+            });
+            if !is_known {
+                self.0.push(link);
+            }
+        }
     }
 
     /// Adds to `body`, and to each row in it, the entry of every link that still holds the
@@ -117,31 +134,64 @@ fn collect(values: &Record, table: Option<&str>, links: &mut Vec<ReadLink>) {
     }
 }
 
-/// The link ids of the last records read or written through the typed layer, by version.
-/// Shared by a client's clones.
+/// Which read a record's link ids belong to: its record type's path and the version it was
+/// read at. A version alone does not name the record type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadAt<'a> {
+    /// The record type's path, as the typed layer names it.
+    pub(crate) path: &'a str,
+    /// The version the record was read or written at.
+    pub(crate) version: &'a RecordVersion,
+}
+
+/// One remembered record: its record type's path, its version and its links.
+#[derive(Debug)]
+struct Remembered {
+    path: String,
+    version: RecordVersion,
+    ids: LinkIds,
+}
+
+impl Remembered {
+    fn is_at(&self, read: ReadAt<'_>) -> bool {
+        self.path == read.path && self.version == *read.version
+    }
+}
+
+/// The link ids of the last records read or written through the typed layer, by record type
+/// and version. Shared by a client's clones.
 #[derive(Debug, Default)]
-pub(crate) struct LinkMemory(Mutex<VecDeque<(RecordVersion, LinkIds)>>);
+pub(crate) struct LinkMemory(Mutex<VecDeque<Remembered>>);
 
 impl LinkMemory {
-    /// Keeps the link ids of `record`, read or written at `version`.
-    pub(crate) fn remember(&self, version: &RecordVersion, record: &Record) {
-        let ids = LinkIds::of(record);
+    /// Keeps the link ids of `record`, read or written at `read`, next to those an earlier
+    /// read at the same version gave.
+    pub(crate) fn remember(&self, read: ReadAt<'_>, record: &Record) {
+        let mut ids = LinkIds::of(record);
         if ids.is_empty() {
             return;
         }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|(known, _)| known != version);
+        let earlier = kept.iter().position(|known| known.is_at(read));
+        if let Some(mut earlier) = earlier.and_then(|index| kept.remove(index)) {
+            earlier.ids.merge(ids);
+            ids = earlier.ids;
+        }
         if kept.len() >= REMEMBERED {
             kept.pop_front();
         }
-        kept.push_back((version.clone(), ids));
+        kept.push_back(Remembered {
+            path: read.path.to_owned(),
+            version: read.version.clone(),
+            ids,
+        });
     }
 
-    /// Adds to `body` the link ids of the record read at `version`, if they are kept.
-    pub(crate) fn attach(&self, version: &RecordVersion, body: &mut Record) {
+    /// Adds to `body` the link ids of the record read at `read`, if they are kept.
+    pub(crate) fn attach(&self, read: ReadAt<'_>, body: &mut Record) {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, ids)) = kept.iter().find(|(known, _)| known == version) {
-            ids.attach(body);
+        if let Some(known) = kept.iter().find(|known| known.is_at(read)) {
+            known.ids.attach(body);
         }
     }
 }
@@ -166,6 +216,11 @@ mod tests {
 
     fn version(token: &str) -> RecordVersion {
         RecordVersion::new(token).unwrap()
+    }
+
+    /// A read of a `jobs` record at `version`.
+    fn job_at(version: &RecordVersion) -> ReadAt<'_> {
+        ReadAt { path: "jobs", version }
     }
 
     #[test]
@@ -207,26 +262,69 @@ mod tests {
     #[test]
     fn the_memory_gives_ids_back_only_for_the_version_read() {
         let memory = LinkMemory::default();
-        memory.remember(&version("7.1"), &read_job());
+        memory.remember(job_at(&version("7.1")), &read_job());
         let mut other = record(json!({"company": "Test Co"}));
-        memory.attach(&version("7.2"), &mut other);
+        memory.attach(job_at(&version("7.2")), &mut other);
         assert_eq!(other.get(LINKS_KEY), None);
         let mut same = record(json!({"company": "Test Co"}));
-        memory.attach(&version("7.1"), &mut same);
+        memory.attach(job_at(&version("7.1")), &mut same);
         assert_eq!(same["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
+    }
+
+    #[test]
+    fn another_record_types_record_at_the_same_version_gets_no_ids() {
+        let memory = LinkMemory::default();
+        let shared = version("7.1");
+        memory.remember(job_at(&shared), &read_job());
+        let mut other = record(json!({"company": "Test Co"}));
+        memory.attach(ReadAt { path: "orders", version: &shared }, &mut other);
+        assert_eq!(other.get(LINKS_KEY), None);
+    }
+
+    #[test]
+    fn a_second_record_type_at_the_same_version_does_not_replace_the_first() {
+        let memory = LinkMemory::default();
+        let shared = version("7.1");
+        memory.remember(job_at(&shared), &read_job());
+        let order = record(json!({
+            "company": "Test Co", "_links": {"company": {"id": 40, "name": "Test Co"}}
+        }));
+        memory.remember(ReadAt { path: "orders", version: &shared }, &order);
+        let mut job = record(json!({"company": "Test Co"}));
+        memory.attach(job_at(&shared), &mut job);
+        assert_eq!(job["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
+    }
+
+    #[test]
+    fn a_body_from_an_earlier_read_keeps_its_id_after_a_read_under_a_new_name() {
+        let memory = LinkMemory::default();
+        let unchanged = version("7.1");
+        memory.remember(job_at(&unchanged), &read_job());
+        // Company 1 was renamed; the job's own version did not move.
+        let renamed = record(json!({
+            "name": "Brackets", "company": "Renamed Co",
+            "_links": {"company": {"id": 1, "name": "Renamed Co"}}
+        }));
+        memory.remember(job_at(&unchanged), &renamed);
+        let mut earlier = record(json!({"company": "Test Co"}));
+        memory.attach(job_at(&unchanged), &mut earlier);
+        assert_eq!(earlier["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
+        let mut later = record(json!({"company": "Renamed Co"}));
+        memory.attach(job_at(&unchanged), &mut later);
+        assert_eq!(later["_links"], json!({"company": {"id": 1, "name": "Renamed Co"}}));
     }
 
     #[test]
     fn the_memory_forgets_the_oldest_past_its_size() {
         let memory = LinkMemory::default();
         for token in 0..=REMEMBERED {
-            memory.remember(&version(&format!("7.{token}")), &read_job());
+            memory.remember(job_at(&version(&format!("7.{token}"))), &read_job());
         }
         let mut oldest = record(json!({"company": "Test Co"}));
-        memory.attach(&version("7.0"), &mut oldest);
+        memory.attach(job_at(&version("7.0")), &mut oldest);
         assert_eq!(oldest.get(LINKS_KEY), None);
         let mut newest = record(json!({"company": "Test Co"}));
-        memory.attach(&version(&format!("7.{REMEMBERED}")), &mut newest);
+        memory.attach(job_at(&version(&format!("7.{REMEMBERED}"))), &mut newest);
         assert!(newest.contains_key(LINKS_KEY));
     }
 }

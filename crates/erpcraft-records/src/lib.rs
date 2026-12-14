@@ -11,9 +11,10 @@
 //!   body carries the target's name and is stored as its id, and goes out as the name again,
 //!   with the id next to it in `_links` (`erpcraft_api::LINKS_KEY`, #77). A write that sends
 //!   `_links` back links by those ids, so a body saved before a rename still names the records
-//!   it was read with. A link naming no record (by name or by id) and one the caller's user
-//!   permissions refuse are refused alike, as [`RecordError::Invalid`] naming the field, so
-//!   neither tells whether the record exists.
+//!   it was read with. A link naming no record (by name or by id) and one of the record's own
+//!   links the caller's user permissions refuse are refused alike, as [`RecordError::Invalid`]
+//!   naming the field, so neither tells whether the record exists. A link in a row is checked
+//!   only for a record in the caller's tenant.
 //! - **Checked before the database.** Unknown, read-only and mistyped fields, required fields,
 //!   select options and data lengths are refused with [`RecordError::Invalid`] naming each field;
 //!   the database's own refusals are mapped too (a unique key to [`RecordError::Conflict`]).

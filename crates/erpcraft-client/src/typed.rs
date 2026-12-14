@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use crate::client::Client;
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
+use crate::links::ReadAt;
 use crate::path::RecordRef;
 use crate::records::{Page, Written};
 use crate::target::{Versioned, WriteTarget};
@@ -170,7 +171,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// Keeps the link ids of `record`, read or written at `version`, for a later write.
     fn remember(&self, version: Option<&RecordVersion>, record: &Record) {
         if let Some(version) = version {
-            self.client.link_memory().remember(version, record);
+            self.client.link_memory().remember(ReadAt { path: T::PATH, version }, record);
         }
     }
 
@@ -178,7 +179,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// states a version the client remembers.
     fn attach_links(&self, expected: Option<&RecordVersion>, record: &mut Record) {
         if let Some(version) = expected {
-            self.client.link_memory().attach(version, record);
+            self.client.link_memory().attach(ReadAt { path: T::PATH, version }, record);
         }
     }
 
