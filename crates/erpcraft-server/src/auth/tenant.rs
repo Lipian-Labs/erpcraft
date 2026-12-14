@@ -30,11 +30,15 @@ pub(crate) async fn tenant_from_headers(
     find_tenant(pool, &name).await?.ok_or(ServerError::Unauthenticated)
 }
 
-/// The tenant's name `headers` carry in [`TENANT_HEADER`], decoded; `None` without the header
-/// or for a value that is not a percent-encoded UTF-8 name.
+/// The tenant's name `headers` carry in [`TENANT_HEADER`], decoded; `None` without the header,
+/// for a value that is not a percent-encoded UTF-8 name, or for a name with white space at
+/// either end.
 pub(crate) fn tenant_name(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(TENANT_HEADER)?.to_str().ok()?;
-    decode_tenant_name(value).ok()
+    let name = decode_tenant_name(value).ok()?;
+    // No stored name starts or ends with white space, and `find_tenant` trims what a person
+    // typed at sign-in: a header is not typed, so `%20acme%20` must not pass for `acme`.
+    (name.trim() == name).then_some(name)
 }
 
 /// The tenant named `name`, if there is one.
@@ -46,7 +50,12 @@ pub(crate) async fn find_tenant(
     name: &str,
 ) -> Result<Option<TenantId>, ServerError> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_TENANT_NAME_CHARS {
+    // A control character is in no stored name, and Postgres refuses a NUL in a text parameter:
+    // such a name is an unknown tenant, never a database error.
+    let unusable = name.is_empty()
+        || name.chars().count() > MAX_TENANT_NAME_CHARS
+        || name.chars().any(char::is_control);
+    if unusable {
         return Ok(None);
     }
     let id: Option<i64> = sqlx::query_scalar(FIND_TENANT)
@@ -79,6 +88,9 @@ mod tests {
     #[test]
     fn a_value_that_does_not_decode_names_no_tenant() {
         for value in ["Test tenant", "%", "%zz", "%FF"] {
+            assert_eq!(tenant_name(&with_tenant(value)), None, "{value}");
+        }
+        for value in ["%20acme", "acme%20", "%20acme%20", "acme%0A", "%C2%A0acme"] {
             assert_eq!(tenant_name(&with_tenant(value)), None, "{value}");
         }
         assert_eq!(tenant_name(&HeaderMap::new()), None);

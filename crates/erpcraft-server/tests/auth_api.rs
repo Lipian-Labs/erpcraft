@@ -241,6 +241,14 @@ async fn a_tenant_header_that_does_not_decode_reads_as_an_unknown_tenant() {
         assert_eq!((reply.status, reply.code()), refused, "{tenant}: {reply:?}");
         errors.push(reply.body["error"].clone());
     }
+    // Values that decode, to a name no tenant can have: white space at either end of the real
+    // name, and a NUL, which Postgres would refuse as a parameter.
+    for tenant in ["%20Test%20tenant", "Test%20tenant%20", "Test%00tenant"] {
+        let reply = fixture.send(read_usd(&user.api_key, tenant)).await;
+        let refused = (StatusCode::UNAUTHORIZED, Some("UNAUTHENTICATED"));
+        assert_eq!((reply.status, reply.code()), refused, "{tenant}: {reply:?}");
+        errors.push(reply.body["error"].clone());
+    }
     assert!(errors.windows(2).all(|pair| pair[0] == pair[1]), "{errors:?}");
     let known = fixture.send(read_usd(&user.api_key, &tenant_header())).await;
     assert_eq!(known.status, StatusCode::OK, "{known:?}");
