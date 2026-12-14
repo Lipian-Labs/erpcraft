@@ -20,7 +20,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, REQUEST_ID_HEADER};
+use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, REQUEST_ID_HEADER, encode_tenant_name};
 use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, UserType};
@@ -33,8 +33,13 @@ use tower::ServiceExt;
 
 pub use db::{APP_ROLE, COMPANY, OTHER_COMPANY, TENANT, TestDb};
 
-/// The seeded tenant's name (erpcraft-db's `common::seed`).
+/// The seeded tenant's name (erpcraft-db's `common::seed`), as sign-in's body carries it.
 pub const TENANT_NAME: &str = "Test tenant";
+
+/// The seeded tenant's name as the tenant header carries it: percent-encoded (`Test%20tenant`).
+pub fn tenant_header() -> String {
+    encode_tenant_name(TENANT_NAME)
+}
 
 /// The address every test request comes from.
 pub const CLIENT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 40_000);
@@ -281,7 +286,7 @@ pub fn request(
     if let Some(user) = user {
         builder = builder
             .header(header::AUTHORIZATION, format!("Bearer {}", user.api_key))
-            .header(TENANT_HEADER, TENANT_NAME);
+            .header(TENANT_HEADER, tenant_header());
     }
     if let Some(key) = key {
         builder = builder.header(IDEMPOTENCY_KEY_HEADER, key);

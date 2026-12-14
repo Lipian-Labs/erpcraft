@@ -42,7 +42,7 @@ pub(crate) enum Credentials {
 /// The bearer token and the tenant of one request.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Bearer {
-    /// The tenant's name, for the tenant header.
+    /// The tenant's name as typed; the tenant header carries it percent-encoded.
     pub(crate) tenant: String,
     /// The access token or API key.
     pub(crate) token: String,
