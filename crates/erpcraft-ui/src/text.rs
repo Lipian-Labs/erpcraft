@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Which input a field gets, how its value is shown as text, and how the text typed into it
-//! becomes the JSON value [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no
-//! window, no state.
+//! The words the screens draw beyond the snapshot's own, which input a field gets, how its
+//! value is shown as text, and how the text typed into it becomes the JSON value
+//! [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no window, no state.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
+
+/// What the busy indicator says.
+pub(crate) const BUSY_TEXT: &str = "Working…";
+/// What a table says when a load of it finished with no rows.
+pub(crate) const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
+/// What a table says when the model has more rows than it shows.
+pub(crate) const MORE_ROWS_TEXT: &str = "There are more rows to load.";
+/// What follows the visible label of a field that must be filled.
+const REQUIRED_MARK: &str = " *";
+/// What follows the accessible name of a field that must be filled.
+const REQUIRED_NAME: &str = ", required";
+
+/// The label drawn for a field: its label, marked when it must be filled.
+pub(crate) fn shown_label(label: &str, required: bool) -> String {
+    if required { format!("{label}{REQUIRED_MARK}") } else { label.to_owned() }
+}
+
+/// The name assistive technology announces for a field's input: its label, saying when it must
+/// be filled. GPUI Kit 0.13.0 has no "required" property for any element, and its input and
+/// select take no accessible description, so the name says it, as the visible mark does; a
+/// checkbox's name says it the same way, so every kind reads alike.
+pub(crate) fn accessible_name(label: &str, required: bool) -> String {
+    if required { format!("{label}{REQUIRED_NAME}") } else { label.to_owned() }
+}
 
 /// The input a field is drawn with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +156,18 @@ mod tests {
         assert_eq!(placeholder(&currency), Some("0 (minor units)"));
         assert_eq!(placeholder(&FieldKind::Date), Some("YYYY-MM-DD"));
         assert_eq!(placeholder(&FieldKind::Text), None);
+    }
+
+    #[test]
+    fn a_required_fields_label_is_marked() {
+        assert_eq!(shown_label("Company name", true), "Company name *");
+        assert_eq!(shown_label("Company name", false), "Company name");
+    }
+
+    #[test]
+    fn a_required_fields_accessible_name_says_it_is_required() {
+        assert_eq!(accessible_name("Company name", true), "Company name, required");
+        assert_eq!(accessible_name("Company name", false), "Company name");
     }
 
     #[test]
