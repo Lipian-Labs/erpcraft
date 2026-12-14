@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Reading the command line by hand: five commands and a handful of options do not need a
+//! Reading the command line by hand: eight commands and a handful of options do not need a
 //! parser crate. Options are `--name value` or `--name=value`. An error repeats only the names
 //! of known commands and options, never a word that was typed (a word in the wrong place could
 //! be a password). Help is `-h` or `--help` where a command, subcommand or option is expected;
@@ -9,15 +9,21 @@ use std::ffi::OsString;
 
 use thiserror::Error;
 
-use super::command::{Command, DEFAULT_ROLE, NewAdminUser};
+use super::command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
+use crate::migrate::LockWait;
 
-/// `migrate`'s one switch.
+/// `migrate`'s switch.
 const STATUS: &str = "--status";
+/// `migrate`'s option: how many seconds to wait for another run's lock.
+const LOCK_TIMEOUT: &str = "--lock-timeout";
+/// What `migrate --status` is called in an error: it takes no option of its own.
+const MIGRATE_STATUS: &str = "migrate --status";
 /// `tenant create`'s one option.
 const NAME: &str = "--name";
-/// `user create`'s options.
+/// The options every `user` command names its user by.
 const TENANT: &str = "--tenant";
 const EMAIL: &str = "--email";
+/// `user create`'s option.
 const FULL_NAME: &str = "--full-name";
 /// `user create`'s repeatable option.
 const ROLE: &str = "--role";
@@ -28,7 +34,9 @@ const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
 const COMMANDS: &str = "migrate, tenant, user, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
-const USER_SUBCOMMANDS: &str = "create";
+/// What an error says a command with no options takes.
+const NO_OPTIONS: &str = "no options";
+const USER_SUBCOMMANDS: &str = "create, disable, enable, reset-password";
 
 /// Why the command line could not be read. No variant holds a word that was typed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -78,6 +86,9 @@ pub enum UsageError {
     /// An option given twice that may be given once.
     #[error("{0} is given more than once")]
     Repeated(&'static str),
+    /// An option that takes seconds, given something else.
+    #[error("{0} takes a whole number of seconds, from 0 to 2147483")]
+    NotSeconds(&'static str),
     /// An attempt to pass a password as an argument.
     #[error(
         "the password is never taken as an argument: it is asked for at the terminal, or read \
@@ -122,11 +133,13 @@ impl Flags {
         command: &'static str,
         option: &'static str,
     ) -> Result<String, UsageError> {
-        let found = self.values.iter().position(|(name, _)| *name == option);
-        match found {
-            Some(at) => Ok(self.values.swap_remove(at).1),
-            None => Err(UsageError::MissingOption { command, option }),
-        }
+        self.optional(option).ok_or(UsageError::MissingOption { command, option })
+    }
+
+    /// The value of a single option, if it was given.
+    fn optional(&mut self, option: &'static str) -> Option<String> {
+        let at = self.values.iter().position(|(name, _)| *name == option)?;
+        Some(self.values.swap_remove(at).1)
     }
 
     /// Every value of a repeatable option, in the order given.
@@ -179,12 +192,33 @@ fn no_options(command: &'static str, rest: &[String]) -> Result<Option<Command>,
 }
 
 fn parse_migrate(rest: &[String]) -> Result<Command, UsageError> {
-    let flags = read_flags("migrate", rest, &[Spec { name: STATUS, kind: Kind::Switch }])?;
-    Ok(match (flags.help, flags.switch(STATUS)) {
-        (true, _) => Command::Help,
-        (false, true) => Command::MigrateStatus,
-        (false, false) => Command::Migrate,
-    })
+    let specs = [
+        Spec { name: STATUS, kind: Kind::Switch },
+        Spec { name: LOCK_TIMEOUT, kind: Kind::Single },
+    ];
+    let mut flags = read_flags("migrate", rest, &specs)?;
+    if flags.help {
+        return Ok(Command::Help);
+    }
+    let typed = flags.optional(LOCK_TIMEOUT);
+    if flags.switch(STATUS) {
+        // The status takes no lock, so a wait for one means nothing there.
+        return match typed {
+            None => Ok(Command::MigrateStatus),
+            Some(_) => Err(UsageError::UnknownOption {
+                command: MIGRATE_STATUS,
+                takes: NO_OPTIONS.to_owned(),
+            }),
+        };
+    }
+    let lock_wait = match typed {
+        Some(seconds) => {
+            let seconds: Option<u32> = seconds.parse().ok();
+            seconds.and_then(LockWait::within_limit).ok_or(UsageError::NotSeconds(LOCK_TIMEOUT))?
+        }
+        None => LockWait::default(),
+    };
+    Ok(Command::Migrate { lock_wait })
 }
 
 fn parse_tenant(rest: &[String]) -> Result<Command, UsageError> {
@@ -207,12 +241,37 @@ fn parse_tenant(rest: &[String]) -> Result<Command, UsageError> {
 
 fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
     let (sub, options) = rest.split_first().ok_or(UsageError::MissingSubcommand("user"))?;
-    if is_help(sub) {
+    match sub.as_str() {
+        word if is_help(word) => Ok(Command::Help),
+        "create" => parse_user_create(options),
+        "disable" => parse_user_ref("user disable", options, Command::UserDisable),
+        "enable" => parse_user_ref("user enable", options, Command::UserEnable),
+        "reset-password" => {
+            parse_user_ref("user reset-password", options, Command::UserResetPassword)
+        }
+        _ => Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS }),
+    }
+}
+
+/// A command on an existing user: `--tenant` and `--email`, both required, made by `make`.
+fn parse_user_ref(
+    command: &'static str,
+    options: &[String],
+    make: fn(UserRef) -> Command,
+) -> Result<Command, UsageError> {
+    let specs =
+        [Spec { name: TENANT, kind: Kind::Single }, Spec { name: EMAIL, kind: Kind::Single }];
+    let mut flags = read_flags(command, options, &specs)?;
+    if flags.help {
         return Ok(Command::Help);
     }
-    if sub != "create" {
-        return Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS });
-    }
+    Ok(make(UserRef {
+        tenant: flags.required(command, TENANT)?,
+        email: flags.required(command, EMAIL)?,
+    }))
+}
+
+fn parse_user_create(options: &[String]) -> Result<Command, UsageError> {
     let command = "user create";
     let specs = [
         Spec { name: TENANT, kind: Kind::Single },
@@ -287,7 +346,7 @@ fn find_spec(command: &'static str, name: &str, specs: &[Spec]) -> Result<Spec, 
     }
     specs.iter().find(|spec| spec.name == name).copied().ok_or_else(|| {
         let names: Vec<&str> = specs.iter().map(|spec| spec.name).collect();
-        let takes = if names.is_empty() { "no options".to_owned() } else { names.join(", ") };
+        let takes = if names.is_empty() { NO_OPTIONS.to_owned() } else { names.join(", ") };
         UsageError::UnknownOption { command, takes }
     })
 }

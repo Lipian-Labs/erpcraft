@@ -24,8 +24,48 @@ fn user(roles: &[&str]) -> Command {
 
 #[test]
 fn migrate_and_its_status_are_read() {
-    assert_eq!(read(&["migrate"]), Ok(Command::Migrate));
+    // Without the option, the wait is the default: 60 seconds.
+    assert_eq!(read(&["migrate"]), Ok(Command::Migrate { lock_wait: LockWait::seconds(60) }));
     assert_eq!(read(&["migrate", "--status"]), Ok(Command::MigrateStatus));
+}
+
+#[test]
+fn the_wait_for_the_migration_lock_is_read_in_seconds() {
+    fn waiting(seconds: u32) -> Result<Command, UsageError> {
+        Ok(Command::Migrate { lock_wait: LockWait::seconds(seconds) })
+    }
+    assert_eq!(read(&["migrate", "--lock-timeout", "5"]), waiting(5));
+    assert_eq!(read(&["migrate", "--lock-timeout=300"]), waiting(300));
+    assert_eq!(read(&["migrate", "--lock-timeout", "0"]), waiting(0));
+    assert_eq!(read(&["migrate", "--lock-timeout=2147483"]), waiting(2_147_483));
+}
+
+#[test]
+fn a_wait_that_is_not_whole_seconds_is_refused_without_repeating_it() {
+    let refused: Result<Command, UsageError> = Err(UsageError::NotSeconds("--lock-timeout"));
+    for typed in ["soon", "-1", "1.5", "", "4294967296", "2147484", "hunter2-secret"] {
+        let option = format!("--lock-timeout={typed}");
+        assert_eq!(read(&["migrate", &option]), refused, "{typed:?}");
+    }
+    let error = read(&["migrate", "--lock-timeout", "hunter2-secret"]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "--lock-timeout takes a whole number of seconds, from 0 to 2147483"
+    );
+    assert_eq!(
+        read(&["migrate", "--lock-timeout"]),
+        Err(UsageError::MissingValue("--lock-timeout"))
+    );
+    let twice = ["migrate", "--lock-timeout", "1", "--lock-timeout", "2"];
+    assert_eq!(read(&twice), Err(UsageError::Repeated("--lock-timeout")));
+}
+
+#[test]
+fn the_status_takes_no_wait_because_it_takes_no_lock() {
+    let refused =
+        UsageError::UnknownOption { command: "migrate --status", takes: "no options".to_owned() };
+    assert_eq!(read(&["migrate", "--status", "--lock-timeout", "5"]), Err(refused.clone()));
+    assert_eq!(read(&["migrate", "--lock-timeout=5", "--status"]), Err(refused));
 }
 
 #[test]
@@ -193,6 +233,73 @@ fn a_password_option_is_refused_without_repeating_it() {
             assert!(!format!("{error} {error:?}").contains("hunter2"));
         }
     }
+}
+
+/// The user every command on an existing user is given in these tests.
+fn ana() -> UserRef {
+    UserRef { tenant: "Acme".to_owned(), email: "ana@example.com".to_owned() }
+}
+
+#[test]
+fn the_commands_on_an_existing_user_are_read_in_both_option_forms() {
+    let spaced = ["--tenant", "Acme", "--email", "ana@example.com"];
+    let equals = ["--email=ana@example.com", "--tenant=Acme"];
+    for options in [&spaced[..], &equals[..]] {
+        let read_as = |sub: &'static str| read(&[&["user", sub][..], options].concat());
+        assert_eq!(read_as("disable"), Ok(Command::UserDisable(ana())));
+        assert_eq!(read_as("enable"), Ok(Command::UserEnable(ana())));
+        assert_eq!(read_as("reset-password"), Ok(Command::UserResetPassword(ana())));
+    }
+}
+
+#[test]
+fn a_command_on_an_existing_user_needs_the_tenant_and_the_email() {
+    for (sub, command) in [
+        ("disable", "user disable"),
+        ("enable", "user enable"),
+        ("reset-password", "user reset-password"),
+    ] {
+        let no_email = UsageError::MissingOption { command, option: "--email" };
+        assert_eq!(read(&["user", sub, "--tenant", "Acme"]), Err(no_email));
+        let no_tenant = UsageError::MissingOption { command, option: "--tenant" };
+        assert_eq!(read(&["user", sub, "--email", "ana@example.com"]), Err(no_tenant));
+        assert_eq!(read(&["user", sub, "--help"]), Ok(Command::Help));
+    }
+}
+
+#[test]
+fn a_command_on_an_existing_user_takes_nothing_else() {
+    let takes = "--tenant, --email".to_owned();
+    let unknown = UsageError::UnknownOption { command: "user disable", takes: takes.clone() };
+    assert_eq!(read(&["user", "disable", "--full-name", "Ana Example"]), Err(unknown));
+    let unknown = UsageError::UnknownOption { command: "user reset-password", takes };
+    assert_eq!(read(&["user", "reset-password", "--role", "All"]), Err(unknown));
+    let twice = ["user", "enable", "--tenant", "Acme", "--tenant", "Other"];
+    assert_eq!(read(&twice), Err(UsageError::Repeated("--tenant")));
+    let stray = ["user", "reset-password", "--tenant", "Acme", "--email", "a@b.example", "word"];
+    assert_eq!(read(&stray), Err(UsageError::UnexpectedArgument("user reset-password")));
+}
+
+#[test]
+fn a_new_password_is_never_an_argument_of_reset_password() {
+    let base = ["user", "reset-password", "--tenant", "Acme", "--email", "ana@example.com"];
+    for word in ["--password", "--password=hunter2-secret", "--password-file=secret.txt"] {
+        let words = [&base[..], &[word][..]].concat();
+        assert_eq!(read(&words), Err(UsageError::PasswordArgument));
+    }
+}
+
+#[test]
+fn an_unknown_user_subcommand_lists_the_four() {
+    let unknown = UsageError::UnknownSubcommand {
+        command: "user",
+        takes: "create, disable, enable, reset-password",
+    };
+    assert_eq!(read(&["user", "delete"]), Err(unknown.clone()));
+    assert_eq!(
+        unknown.to_string(),
+        "unknown subcommand of `user`; it takes create, disable, enable, reset-password"
+    );
 }
 
 #[cfg(unix)]

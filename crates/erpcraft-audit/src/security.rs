@@ -36,7 +36,7 @@ impl SecurityEvent {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PasswordChanged { .. } => "password_changed",
-            Self::PasswordReset { .. } => "password_reset",
+            Self::PasswordReset { .. } => PASSWORD_RESET,
         }
     }
 
@@ -49,6 +49,10 @@ impl SecurityEvent {
         }
     }
 }
+
+/// The `event` of a password set by someone or something other than its user: an administrator,
+/// or an operator at the set-up program (`operator.rs`).
+pub(crate) const PASSWORD_RESET: &str = "password_reset";
 
 const INSERT: &str = "INSERT INTO security_events (tenant_id, event, user_id, actor_user_id) \
      VALUES ($1, $2, $3, $4)";

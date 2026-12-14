@@ -60,7 +60,7 @@ A URL whose host is another machine must say its TLS mode, for example `postgres
 erpcraft-admin migrate
 ```
 
-It applies every migration the program holds that the database does not, each in a transaction of its own, and prints one line for each (`applied <version> <description>`). Run again, it applies nothing and says so. Two runs at once are safe: sqlx's migrator takes an advisory lock on the database first, so the second waits and then finds nothing to do. A migration that was applied with other contents than the program holds stops it with the migration's version, and so does a migration in the database that the program does not know (the program is older than the database).
+It applies every migration the program holds that the database does not, each in a transaction of its own, and prints one line for each (`applied <version> <description>`). Run again, it applies nothing and says so. Two runs at once are safe: sqlx's migrator takes an advisory lock on the database first, so the second waits and then finds nothing to do. It waits 60 seconds; if the lock is still held then, it stops with exit code 1, saying another migration is running, and applies nothing. `--lock-timeout <seconds>` changes the wait (`erpcraft-admin migrate --lock-timeout 600`; `0` does not wait at all). A run that died and left its connection open holds the lock until Postgres closes that session: end it there (`pg_terminate_backend`) and run `migrate` again. A migration that was applied with other contents than the program holds stops it with the migration's version, and so does a migration in the database that the program does not know (the program is older than the database).
 
 ```sh
 erpcraft-admin migrate --status
@@ -105,6 +105,20 @@ erpcraft-admin user create --tenant "Acme Ltd" --email ana@example.com --full-na
 It asks for the password twice at the terminal, without showing it. When standard input is not a terminal (a script piping it in from a secrets store), it reads the first line instead. It never takes the password from an argument or an environment variable. The password goes through the same policy and hashing as the server's (12 to 128 characters, argon2id). The user gets System Manager; `--role` gives other roles instead, and can be given more than once (`--role "System Manager" --role "Accounts User"`). Every role must exist in the tenant and be enabled.
 
 Everything that can be refused without the password (the email, the tenant, the roles) is checked before it asks. The user, the password and the roles are written in one transaction, so a refusal or a failure leaves no half-made user. A user with the email already exists: exit code 4, nothing changed. Run it again for each further user.
+
+### Later: shutting a user out, and letting one back in
+
+The same program, with the runner's URL in `ERPCRAFT_ADMIN_DATABASE_URL` again, changes a user that exists. Each command names the user as `user create` does, by the tenant's name and the email, and fails with exit code 1 and a message naming both when there is no such user.
+
+```sh
+erpcraft-admin user disable --tenant "Acme Ltd" --email ana@example.com
+erpcraft-admin user enable --tenant "Acme Ltd" --email ana@example.com
+erpcraft-admin user reset-password --tenant "Acme Ltd" --email ana@example.com
+```
+
+`user disable` stops the user signing in and ends every session they have open, in one transaction; the server answers their sign-in exactly as it answers a wrong password. `user enable` lets them sign in again with the password they had. `user reset-password` asks for a new password the way `user create` does (twice at the terminal without showing it, or the first line of standard input; never an argument or an environment variable), applies the same policy, and ends every session the user has open: it is the way back in for an administrator who has forgotten theirs.
+
+Every tenant and user this program creates or changes leaves an audit row in the same transaction. No ERPCraft user is signed in when it runs, so the row names the program (`erpcraft_admin`) and the operating-system account that ran it, read from `USER`, `LOGNAME` or `USERNAME` (`unknown` when none is set). No row holds a password or its hash.
 
 ## 7. Start the server
 

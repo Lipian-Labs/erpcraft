@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The set-up program against Postgres: `migrate` and its status on an empty database, twice
-//! and twice at once, a changed migration; `tenant create` and `tenant list`; `user create`
+//! and twice at once, a changed migration, a second run giving up on the first's lock; `tenant
+//! create` and `tenant list`; `user create`
 //! signed in with afterwards; and the refusals (a duplicate, a weak password, an unknown tenant or
-//! role, a role short of privileges), each leaving nothing behind.
+//! role, a role short of privileges), each leaving nothing behind. The audit rows, and the
+//! commands on an existing user, are in `accounts_postgres.rs`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -12,9 +14,11 @@ mod common;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use common::{MIGRATIONS, NotAsked, PASSWORD, Piped, TestDb, migrated_by_admin, own_connection};
+use common::{
+    MIGRATIONS, NotAsked, PASSWORD, Piped, TestDb, as_operator, migrated_by_admin, own_connection,
+};
 use erpcraft_admin::cli::{DEFAULT_ROLE, NewAdminUser};
-use erpcraft_admin::migrate::{apply, read_status};
+use erpcraft_admin::migrate::{LockWait, apply, apply_within, read_status};
 use erpcraft_admin::privileges::MissingPrivilege;
 use erpcraft_admin::tenant::{Tenant, create_tenant, list_tenants};
 use erpcraft_admin::user::create_user;
@@ -22,6 +26,7 @@ use erpcraft_admin::{AdminError, Exit};
 use erpcraft_auth::clock::SystemClock;
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{AuthError, AuthService, SignIn, TenantId};
+use sqlx::migrate::Migrate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 
@@ -134,10 +139,48 @@ async fn a_changed_migration_stops_migrate_and_shows_in_the_status() {
 }
 
 #[tokio::test]
+async fn a_second_migrate_gives_up_while_the_first_holds_the_lock() {
+    let db = migrated_by_admin().await;
+    let shared = MIGRATIONS.read().await;
+    let mut first = own_connection(&db).await;
+    // What a run in progress holds: sqlx's own migration lock, on its session.
+    first.lock().await.expect("the first run takes the lock");
+    let mut second = own_connection(&db).await;
+    let without_waiting = apply_within(&mut second, LockWait::seconds(0)).await;
+    // After an error the connection is dropped, not reused.
+    drop(second);
+    let mut third = own_connection(&db).await;
+    let after_a_second = apply_within(&mut third, LockWait::seconds(1)).await;
+    drop(third);
+    first.unlock().await.expect("the first run ends");
+    let mut fourth = own_connection(&db).await;
+    let once_free = apply_within(&mut fourth, LockWait::seconds(1)).await;
+    drop(shared);
+    first.close().await.expect("close");
+    fourth.close().await.expect("close");
+    db.drop_db().await;
+
+    let refused = without_waiting.unwrap_err();
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 0, .. }), "{refused:?}");
+    let refused = after_a_second.unwrap_err();
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 1, .. }), "{refused:?}");
+    assert_eq!(refused.exit(), Exit::Failure);
+    assert_eq!(
+        refused.to_string(),
+        "another migration is running: its lock was not released within 1 second(s), so nothing \
+         was applied; run `erpcraft-admin migrate` again when it has finished, or wait longer \
+         with --lock-timeout <seconds>"
+    );
+    let applied = once_free.expect("migrate once the lock is free");
+    assert!(applied.is_empty(), "everything was applied before: {applied:?}");
+}
+
+#[tokio::test]
 async fn a_tenant_is_created_with_what_its_triggers_add_and_listed() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&db.pool, TENANT_NAME).await.expect("create the tenant");
-    let duplicate = create_tenant(&db.pool, TENANT_NAME).await;
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
+    let duplicate = create_tenant(&as_operator(&db.pool), TENANT_NAME).await;
     let (roles, settings): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM \"role\" WHERE tenant_id = $1 \
                    AND role_name IN ('System Manager', 'All')), \
@@ -161,9 +204,10 @@ async fn a_tenant_is_created_with_what_its_triggers_add_and_listed() {
 #[tokio::test]
 async fn a_new_user_signs_in_with_the_password_given() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&db.pool, TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
-    let created = create_user(&db.pool, &new, &mut Piped::line(PASSWORD)).await;
+    let created = create_user(&as_operator(&db.pool), &new, &mut Piped::line(PASSWORD)).await;
     let auth = AuthService::new(db.pool.clone(), Arc::new(SystemClock)).expect("auth");
     let signed_in = auth
         .sign_in(
@@ -195,10 +239,12 @@ async fn a_new_user_signs_in_with_the_password_given() {
 #[tokio::test]
 async fn a_second_user_with_the_same_email_is_refused() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&db.pool, TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
-    create_user(&db.pool, &new, &mut Piped::line(PASSWORD)).await.expect("the first user");
-    let again = create_user(&db.pool, &new, &mut Piped::line(PASSWORD)).await;
+    let admin = as_operator(&db.pool);
+    create_user(&admin, &new, &mut Piped::line(PASSWORD)).await.expect("the first user");
+    let again = create_user(&admin, &new, &mut Piped::line(PASSWORD)).await;
     let count = users_with_email(&db.pool, tenant.id).await;
     db.drop_db().await;
 
@@ -211,9 +257,10 @@ async fn a_second_user_with_the_same_email_is_refused() {
 #[tokio::test]
 async fn a_weak_password_is_refused_with_nothing_left_behind() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&db.pool, TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let new = new_user(TENANT_NAME, &[DEFAULT_ROLE]);
-    let refused = create_user(&db.pool, &new, &mut Piped::line("too short")).await;
+    let refused = create_user(&as_operator(&db.pool), &new, &mut Piped::line("too short")).await;
     let count = users_with_email(&db.pool, tenant.id).await;
     db.drop_db().await;
 
@@ -225,11 +272,13 @@ async fn a_weak_password_is_refused_with_nothing_left_behind() {
 #[tokio::test]
 async fn an_unknown_tenant_or_role_is_refused_before_the_password() {
     let db = migrated_by_admin().await;
-    let tenant = create_tenant(&db.pool, TENANT_NAME).await.expect("create the tenant");
+    let tenant =
+        create_tenant(&as_operator(&db.pool), TENANT_NAME).await.expect("create the tenant");
     let nobody = new_user("Nobody Ltd", &[DEFAULT_ROLE]);
-    let no_tenant = create_user(&db.pool, &nobody, &mut NotAsked).await;
+    let admin = as_operator(&db.pool);
+    let no_tenant = create_user(&admin, &nobody, &mut NotAsked).await;
     let roles = [DEFAULT_ROLE, "No Such Role"];
-    let no_role = create_user(&db.pool, &new_user(TENANT_NAME, &roles), &mut NotAsked).await;
+    let no_role = create_user(&admin, &new_user(TENANT_NAME, &roles), &mut NotAsked).await;
     let count = users_with_email(&db.pool, tenant.id).await;
     db.drop_db().await;
 
@@ -241,7 +290,7 @@ async fn an_unknown_tenant_or_role_is_refused_before_the_password() {
 #[tokio::test]
 async fn tenants_wait_for_the_migrations() {
     let db = TestDb::empty().await;
-    let refused = create_tenant(&db.pool, TENANT_NAME).await;
+    let refused = create_tenant(&as_operator(&db.pool), TENANT_NAME).await;
     db.drop_db().await;
 
     // The cluster-wide owner role exists once any test has migrated; on a cluster where none has
@@ -266,7 +315,7 @@ async fn a_role_that_cannot_act_as_the_owner_is_told_so() {
     let as_plain = db.admin.clone().database(&db.name).username(&role).password(&password);
     let pool = PgPoolOptions::new().max_connections(1).connect_with(as_plain).await;
     let pool = pool.expect("connect as the plain role");
-    let tenant = create_tenant(&pool, TENANT_NAME).await;
+    let tenant = create_tenant(&as_operator(&pool), TENANT_NAME).await;
     let mut conn = pool.acquire().await.expect("a connection").detach();
     let migrated = apply(&mut conn).await;
     drop(conn);

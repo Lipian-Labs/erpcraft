@@ -120,5 +120,9 @@ required-features = ["postgres-tests"]
 name = "change_feed"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "operator_rows"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

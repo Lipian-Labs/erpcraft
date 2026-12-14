@@ -2,8 +2,10 @@
 //! [`AdminError`]: everything a command can fail with, and the exit code each one gives. No
 //! message repeats the database URL or a password.
 
+use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_db::{RemoteEndpoint, TlsCheckError};
+use erpcraft_meta::MetaError;
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 
@@ -75,6 +77,19 @@ pub enum AdminError {
         #[source]
         source: sqlx::Error,
     },
+    /// Another session held the migration lock for longer than `migrate` waits.
+    #[error(
+        "another migration is running: its lock was not released within {waited_secs} second(s), \
+         so nothing was applied; run `erpcraft-admin migrate` again when it has finished, or wait \
+         longer with --lock-timeout <seconds>"
+    )]
+    MigrationRunning {
+        /// How long this run waited, in seconds.
+        waited_secs: u32,
+        /// What the database ended the wait with.
+        #[source]
+        source: MigrateError,
+    },
     /// The migrator failed otherwise.
     #[error("the migrations could not be run")]
     Migrate(#[source] MigrateError),
@@ -105,6 +120,31 @@ pub enum AdminError {
     /// The tenant has a user with the email.
     #[error("the tenant has a user with the email {0:?} already; nothing changed")]
     UserExists(String),
+    /// The tenant has no user with the email.
+    #[error("the tenant {tenant:?} has no user with the email {email:?}; nothing changed")]
+    UnknownUser {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The email looked for (trimmed and lower-cased, as users are stored).
+        email: String,
+    },
+    /// The account a password was asked for is no longer the one the tenant and email name.
+    #[error(
+        "the user with the email {email:?} in the tenant {tenant:?} was replaced by another \
+         account while the password was typed; nothing changed, run the command again"
+    )]
+    UserReplaced {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The email looked for.
+        email: String,
+    },
+    /// The audit row of a change could not be written; the change was rolled back with it.
+    #[error("the audit row could not be written, so nothing was changed")]
+    Audit(#[source] AuditLogError),
+    /// The record types the audit rows are worked out by were refused (a bad build).
+    #[error("the record types could not be read")]
+    RecordTypes(#[source] MetaError),
     /// The password could not be read.
     #[error(transparent)]
     Password(#[from] PasswordError),

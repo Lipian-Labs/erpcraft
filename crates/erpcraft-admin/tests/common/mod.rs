@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Shared by the set-up program's Postgres tests: erpcraft-db's test helper (included
 //! unchanged) for a fresh empty database per test, the database migrated by the program's own
-//! `migrate`, and terminals that hand over a password or must not be asked for one.
+//! `migrate`, the operator the tests run the program as, and terminals that hand over a password
+//! or must not be asked for one.
 //!
 //! Needs `ERPCRAFT_TEST_DATABASE_URL`, as erpcraft-db's tests do: a superuser, which is one of the
 //! roles the program accepts as the migration runner.
@@ -16,13 +17,24 @@ use std::io;
 use sqlx::Connection as _;
 
 use erpcraft_admin::migrate::apply;
+use erpcraft_admin::operator::{Admin, operator_named};
 use erpcraft_admin::password::Terminal;
 use sqlx::PgConnection;
+use sqlx::postgres::PgPool;
 
 pub use db::{MIGRATIONS, TestDb, unique_name};
 
 /// The password every test user is given.
 pub const PASSWORD: &str = "correct horse battery staple";
+
+/// The operating-system account the tests run the program as: what every audit row must name.
+pub const OS_USER: &str = "ana.operator";
+
+/// The program over `pool`, run by [`OS_USER`].
+pub fn as_operator(pool: &PgPool) -> Admin {
+    let operator = operator_named(OS_USER).expect("an operator");
+    Admin { pool: pool.clone(), operator }
+}
 
 /// A connection of its own, out of the test database's pool (so the migrator's lock goes with it
 /// when it is dropped).

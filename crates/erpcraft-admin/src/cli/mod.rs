@@ -5,6 +5,6 @@ mod command;
 mod parse;
 mod usage;
 
-pub use command::{Command, DEFAULT_ROLE, NewAdminUser};
+pub use command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
 pub use parse::{UsageError, parse};
 pub use usage::USAGE;

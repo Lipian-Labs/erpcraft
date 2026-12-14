@@ -2,13 +2,18 @@
 //! Creating and listing tenants, as `erpcraft_owner`. A tenant is one row of `tenants`; the
 //! triggers on that table give it everything else it needs in the same transaction: its ISO
 //! currencies and countries, its settings row, the standard roles (System Manager, All) and the
-//! default permission rules. Companies are made later, by its users.
+//! default permission rules. Companies are made later, by its users. The same transaction writes
+//! the audit row of the new tenant (erpcraft-audit's `record_tenant_created`), naming the program
+//! and the operating-system account that ran it.
 
+use erpcraft_audit::record_tenant_created;
+use erpcraft_auth::TenantId;
 use sqlx::postgres::PgPool;
 use sqlx::{FromRow, PgConnection};
 
 use super::name::check_tenant_name;
 use crate::error::AdminError;
+use crate::operator::Admin;
 use crate::owner::{begin_as_owner, check_set_up};
 
 /// Inserts a tenant unless one has the name (`tenants.name` is unique). `ON CONFLICT` waits for
@@ -31,15 +36,17 @@ pub struct Tenant {
     pub name: String,
 }
 
-/// Creates the tenant `name`.
+/// Creates the tenant `name`, and writes the audit row of it for `admin`'s operator in the same
+/// transaction: a tenant is never made without its row.
 ///
 /// # Errors
-/// [`AdminError::InvalidTenantName`], [`AdminError::TenantExists`] (nothing changed), what
-/// [`check_set_up`] refuses, or [`AdminError::Database`].
-pub async fn create_tenant(pool: &PgPool, name: &str) -> Result<Tenant, AdminError> {
+/// [`AdminError::InvalidTenantName`], [`AdminError::TenantExists`] (nothing changed),
+/// [`AdminError::Audit`] (nothing changed), what [`check_set_up`] refuses, or
+/// [`AdminError::Database`].
+pub async fn create_tenant(admin: &Admin, name: &str) -> Result<Tenant, AdminError> {
     check_tenant_name(name)?;
-    check_set_up(pool).await?;
-    let mut tx = begin_as_owner(pool).await?;
+    check_set_up(&admin.pool).await?;
+    let mut tx = begin_as_owner(&admin.pool).await?;
     let inserted: Option<i64> = sqlx::query_scalar(INSERT_TENANT)
         .bind(name)
         .fetch_optional(&mut *tx)
@@ -49,6 +56,9 @@ pub async fn create_tenant(pool: &PgPool, name: &str) -> Result<Tenant, AdminErr
         tx.rollback().await.map_err(AdminError::database("rolling back"))?;
         return Err(AdminError::TenantExists(name.to_owned()));
     };
+    record_tenant_created(&mut tx, (TenantId(id), name), &admin.operator)
+        .await
+        .map_err(AdminError::Audit)?;
     tx.commit().await.map_err(AdminError::database("committing the tenant"))?;
     Ok(Tenant { id, name: name.to_owned() })
 }
