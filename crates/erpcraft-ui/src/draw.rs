@@ -90,7 +90,7 @@ impl<'frame> Painter<'frame> {
             .children(section.fields.iter().map(|field| self.field(field, cx)))
     }
 
-    /// A field: its label, its input, and what is wrong with it.
+    /// A field: its label (a checkbox carries its own), its input, and what is wrong with it.
     fn field(&self, field: &FieldState, cx: &Context<Screens>) -> Div {
         let danger = cx.theme().danger;
         let is_check = text::editor_for(&field.kind) == Editor::Check;
@@ -190,11 +190,13 @@ fn refusal_line(refusal: &CommandError, cx: &Context<Screens>) -> impl IntoEleme
         .child(text)
 }
 
-/// A checkbox for `field`: a click asks for the other value, sent as a `SetField`.
+/// A checkbox for `field`, carrying its own label (marked, and named as required, when it must
+/// be filled): a click asks for the other value, sent as a `SetField`.
 fn checkbox(field: &FieldState, disabled: bool, cx: &Context<Screens>) -> AnyElement {
     let name = field.name.clone();
     Checkbox::new(field_id(&field.name))
-        .label(field.label.clone())
+        .label(text::shown_label(&field.label, field.required))
+        .accessibility_label(text::accessible_name(&field.label, field.required))
         .checked(field.value.as_bool().unwrap_or(false))
         .disabled(disabled)
         .on_change(cx.listener(move |screens, checked: &bool, _, cx| {

@@ -32,3 +32,13 @@ fn a_required_text_input_and_select_are_named_as_required(cx: &mut TestAppContex
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_required_checkbox_is_named_as_required(cx: &mut TestAppContext) {
+    let (window, _log) = open(cx, Script::showing(required_form()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(field_id("is_group")).label(), Some("Is group, required"));
+    })
+    .unwrap();
+}
