@@ -10,7 +10,7 @@ use erpcraft_ui_model::{
     RecordTarget, RecordVersion, Request, RequestId, SectionState, Snapshot,
 };
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Role, TestAppContext};
+use gpui_kit::{AppContext as _, Role, TestAppContext};
 use serde_json::json;
 
 use crate::support::{Script, action, company_form, field, open, sign_in_form};

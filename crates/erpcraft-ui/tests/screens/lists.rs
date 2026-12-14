@@ -5,7 +5,7 @@
 use erpcraft_ui::{BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, ROW_ID};
 use erpcraft_ui_model::{Command, Notice, NoticeLevel, Snapshot, TableContent};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Role, TestAppContext};
+use gpui_kit::{AppContext as _, Role, TestAppContext};
 
 use crate::support::{Script, company_list, open};
 
