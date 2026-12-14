@@ -171,8 +171,8 @@ mod tests {
 
     use super::*;
 
-    // The URLs name no user or password: the guard never reads them, and sqlx takes a URL
-    // without them.
+    // The URLs name a user before the host, so the host is read past it, and no password: the
+    // guard never reads either, and sqlx takes a URL without one.
 
     /// The guard's verdict on `url` with `environment` as `PGHOSTADDR`.
     fn verdict(url: &str, environment: Option<&str>) -> Result<(), Option<RemoteEndpoint>> {
@@ -189,19 +189,19 @@ mod tests {
 
     #[test]
     fn a_remote_host_needs_a_mode() {
-        assert_eq!(verdict("postgres://db.example.com/erp", None), REMOTE_HOST);
-        assert_eq!(verdict("postgres://10.0.0.5:5432/erp?application_name=x", None), REMOTE_HOST);
-        assert_eq!(verdict("postgres://localhost/erp?host=db.example.com", None), REMOTE_HOST);
+        assert_eq!(verdict("postgres://r@db.example.com/erp", None), REMOTE_HOST);
+        assert_eq!(verdict("postgres://r@10.0.0.5:5432/erp?application_name=x", None), REMOTE_HOST);
+        assert_eq!(verdict("postgres://r@localhost/erp?host=db.example.com", None), REMOTE_HOST);
     }
 
     #[test]
     fn any_mode_named_in_the_query_is_the_operators_choice() {
         for url in [
-            "postgres://db.example.com/erp?sslmode=verify-full",
-            "postgres://db.example.com/erp?ssl-mode=require",
-            "postgres://db.example.com/erp?application_name=x&sslmode=disable",
+            "postgres://r@db.example.com/erp?sslmode=verify-full",
+            "postgres://r@db.example.com/erp?ssl-mode=require",
+            "postgres://r@db.example.com/erp?application_name=x&sslmode=disable",
             // Decoded as sqlx decodes it: `ssl%6Dode` is `sslmode`.
-            "postgres://db.example.com/erp?ssl%6Dode=verify-full",
+            "postgres://r@db.example.com/erp?ssl%6Dode=verify-full",
         ] {
             assert_eq!(verdict(url, None), Ok(()), "{url}");
         }
@@ -210,9 +210,9 @@ mod tests {
     #[test]
     fn a_mode_only_in_the_fragment_is_not_named() {
         for url in [
-            "postgres://db.example.com/erp#sslmode=verify-full",
-            "postgres://db.example.com/erp#x?sslmode=require",
-            "postgres://db.example.com/erp?application_name=x#&sslmode=require",
+            "postgres://r@db.example.com/erp#sslmode=verify-full",
+            "postgres://r@db.example.com/erp#x?sslmode=require",
+            "postgres://r@db.example.com/erp?application_name=x#&sslmode=require",
         ] {
             assert_eq!(verdict(url, None), REMOTE_HOST, "{url}");
         }
@@ -221,10 +221,10 @@ mod tests {
     #[test]
     fn a_remote_hostaddr_behind_a_loopback_host_needs_a_mode() {
         for url in [
-            "postgres://localhost/erp?hostaddr=10.0.0.5",
-            "postgres://127.0.0.1/erp?host%61ddr=10.0.0.5",
-            "postgres://localhost/erp?hostaddr=%31%30.0.0.5",
-            "postgres://localhost/erp?hostaddr=127.0.0.1&hostaddr=10.0.0.5",
+            "postgres://r@localhost/erp?hostaddr=10.0.0.5",
+            "postgres://r@127.0.0.1/erp?host%61ddr=10.0.0.5",
+            "postgres://r@localhost/erp?hostaddr=%31%30.0.0.5",
+            "postgres://r@localhost/erp?hostaddr=127.0.0.1&hostaddr=10.0.0.5",
         ] {
             assert_eq!(verdict(url, None), REMOTE_ADDRESS, "{url}");
         }
@@ -232,31 +232,31 @@ mod tests {
 
     #[test]
     fn an_inherited_remote_hostaddr_needs_a_mode() {
-        let url = "postgres://localhost/erp";
+        let url = "postgres://r@localhost/erp";
         let expected = Err(Some(RemoteEndpoint::EnvironmentHostAddress));
         assert_eq!(verdict(url, Some("10.0.0.5")), expected);
         assert_eq!(verdict(url, Some("127.0.0.1")), Ok(()));
         // sqlx drops a value that is not an address, so the host decides.
         assert_eq!(verdict(url, Some("db.example.com")), Ok(()));
         // The URL's own address wins over the variable, as in sqlx.
-        assert_eq!(verdict("postgres://localhost/erp?hostaddr=::1", Some("10.0.0.5")), Ok(()));
+        assert_eq!(verdict("postgres://r@localhost/erp?hostaddr=::1", Some("10.0.0.5")), Ok(()));
         // A socket ignores any address.
-        let socket = "postgres://localhost/erp?host=%2Fvar%2Frun%2Fpostgresql";
+        let socket = "postgres://r@localhost/erp?host=%2Fvar%2Frun%2Fpostgresql";
         assert_eq!(verdict(socket, Some("10.0.0.5")), Ok(()));
-        let named = "postgres://localhost/erp?sslmode=verify-full";
+        let named = "postgres://r@localhost/erp?sslmode=verify-full";
         assert_eq!(verdict(named, Some("10.0.0.5")), Ok(()));
     }
 
     #[test]
     fn this_machine_needs_no_mode() {
         for url in [
-            "postgres://localhost/erp",
-            "postgres://LOCALHOST:5433/erp",
-            "postgres://127.0.0.1/erp",
-            "postgres://[::1]:5432/erp",
-            "postgres://localhost/erp?hostaddr=127.0.0.1",
-            "postgres://%2Fvar%2Frun%2Fpostgresql/erp",
-            "postgres://localhost/erp?host=/var/run/postgresql",
+            "postgres://r@localhost/erp",
+            "postgres://r@LOCALHOST:5433/erp",
+            "postgres://r@127.0.0.1/erp",
+            "postgres://r@[::1]:5432/erp",
+            "postgres://r@localhost/erp?hostaddr=127.0.0.1",
+            "postgres://r@%2Fvar%2Frun%2Fpostgresql/erp",
+            "postgres://r@localhost/erp?host=/var/run/postgresql",
         ] {
             assert_eq!(verdict(url, None), Ok(()), "{url}");
         }
