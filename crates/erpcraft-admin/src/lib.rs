@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `erpcraft-admin`, ERPCraft's set-up program: runs the migrations once, as their own step
-//! (the server never runs them), creates tenants and their users. The operations are this
-//! library, so they are tested against Postgres directly; `main.rs` only connects them to the
-//! process. See the crate's README and `docs/setup.md`.
+//! (the server never runs them), creates tenants and their users, disables and enables a user
+//! and sets a new password, each with its audit row. The operations are this library, so they
+//! are tested against Postgres directly; `main.rs` only connects them to the process. See the
+//! crate's README and `docs/setup.md`.
 
 pub mod cli;
 pub mod connect;
 pub mod error;
 pub mod exit;
 pub mod migrate;
+pub mod operator;
 pub mod output;
 pub mod password;
 pub mod privileges;

@@ -2,8 +2,10 @@
 //! [`AdminError`]: everything a command can fail with, and the exit code each one gives. No
 //! message repeats the database URL or a password.
 
+use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_db::{RemoteEndpoint, TlsCheckError};
+use erpcraft_meta::MetaError;
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 
@@ -115,6 +117,20 @@ pub enum AdminError {
     /// The tenant has a user with the email.
     #[error("the tenant has a user with the email {0:?} already; nothing changed")]
     UserExists(String),
+    /// The tenant has no user with the email.
+    #[error("the tenant {tenant:?} has no user with the email {email:?}; nothing changed")]
+    UnknownUser {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The email looked for (trimmed and lower-cased, as users are stored).
+        email: String,
+    },
+    /// The audit row of a change could not be written; the change was rolled back with it.
+    #[error("the audit row could not be written, so nothing was changed")]
+    Audit(#[source] AuditLogError),
+    /// The record types the audit rows are worked out by were refused (a bad build).
+    #[error("the record types could not be read")]
+    RecordTypes(#[source] MetaError),
     /// The password could not be read.
     #[error(transparent)]
     Password(#[from] PasswordError),

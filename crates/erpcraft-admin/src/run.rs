@@ -8,15 +8,18 @@ use std::ffi::OsString;
 use sqlx::Connection as _;
 use sqlx::postgres::PgPool;
 
-use crate::cli::{Command, NewAdminUser, USAGE, parse};
+use crate::cli::{Command, NewAdminUser, USAGE, UserRef, parse};
 use crate::connect::{connect, options_from};
 use crate::error::AdminError;
 use crate::exit::Exit;
 use crate::migrate::{Entry, LockWait, State, apply_within, embedded, read_status};
+use crate::operator::{Admin, operator_named};
 use crate::output::Output;
 use crate::password::Terminal;
 use crate::tenant::{create_tenant, list_tenants};
-use crate::user::create_user;
+use crate::user::{
+    Switched, UserAccount, create_user, disable_user, enable_user, reset_password,
+};
 
 /// What the program was started with.
 #[derive(Debug, Clone, Default)]
@@ -25,6 +28,9 @@ pub struct Invocation {
     pub args: Vec<OsString>,
     /// The value of `ERPCRAFT_ADMIN_DATABASE_URL`, if set.
     pub database_url: Option<OsString>,
+    /// The operating-system account's name, from the environment (`operator::os_user_from`);
+    /// empty when the environment names none.
+    pub os_user: String,
 }
 
 /// Where the run writes, and where a password is typed.
@@ -65,25 +71,28 @@ async fn execute(invocation: Invocation, console: &mut Console<'_>) -> Result<Ex
             Ok(Exit::Success)
         }
         command => {
+            let operator = operator_named(&invocation.os_user)?;
             let pool = connect(options_from(invocation.database_url)?).await?;
-            let result = dispatch(&pool, command, console).await;
-            pool.close().await;
+            let admin = Admin { pool, operator };
+            let result = dispatch(&admin, command, console).await;
+            admin.pool.close().await;
             result
         }
     }
 }
 
 async fn dispatch(
-    pool: &PgPool,
+    admin: &Admin,
     command: Command,
     console: &mut Console<'_>,
 ) -> Result<Exit, AdminError> {
+    let pool = &admin.pool;
     match command {
         Command::Help | Command::Version => Ok(Exit::Success),
         Command::Migrate { lock_wait } => migrate(pool, lock_wait, &mut console.output).await,
         Command::MigrateStatus => status(pool, &mut console.output).await,
         Command::TenantCreate { name } => {
-            let tenant = create_tenant(pool, &name).await?;
+            let tenant = create_tenant(admin, &name).await?;
             result_line(
                 &mut console.output,
                 &format!("created tenant {} {}", tenant.id, tenant.name),
@@ -96,8 +105,53 @@ async fn dispatch(
             Ok(Exit::Success)
         }
         Command::UserCreate(new) => {
-            let user = create_user(pool, &new, &mut *console.terminal).await?;
+            let user = create_user(admin, &new, &mut *console.terminal).await?;
             result_line(&mut console.output, &created_user_line(&new, user.id, &user.email))
+        }
+        Command::UserDisable(named) => {
+            let switched = disable_user(admin, &named).await?;
+            result_line(&mut console.output, &switched_line(&named, &switched, Switch::Disabled))
+        }
+        Command::UserEnable(named) => {
+            let switched = enable_user(admin, &named).await?;
+            result_line(&mut console.output, &switched_line(&named, &switched, Switch::Enabled))
+        }
+        Command::UserResetPassword(named) => {
+            let user = reset_password(admin, &named, &mut *console.terminal).await?;
+            result_line(&mut console.output, &new_password_line(&named, &user))
+        }
+    }
+}
+
+/// The line `user reset-password` ends with.
+fn new_password_line(named: &UserRef, user: &UserAccount) -> String {
+    let (id, email, tenant) = (user.id, &user.email, &named.tenant);
+    format!(
+        "set a new password for user {id} {email} in tenant {tenant}; their open sessions were \
+         ended"
+    )
+}
+
+/// What `user disable` or `user enable` set out to make the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    Disabled,
+    Enabled,
+}
+
+/// The line `user disable` and `user enable` end with.
+fn switched_line(named: &UserRef, switched: &Switched, wanted: Switch) -> String {
+    let (id, email, tenant) = (switched.user.id, &switched.user.email, &named.tenant);
+    match (wanted, switched.changed) {
+        (Switch::Disabled, true) => format!(
+            "disabled user {id} {email} in tenant {tenant}; their open sessions were ended"
+        ),
+        (Switch::Disabled, false) => {
+            format!("user {id} {email} in tenant {tenant} is disabled already; nothing changed")
+        }
+        (Switch::Enabled, true) => format!("enabled user {id} {email} in tenant {tenant}"),
+        (Switch::Enabled, false) => {
+            format!("user {id} {email} in tenant {tenant} is enabled already; nothing changed")
         }
     }
 }
@@ -179,8 +233,11 @@ mod tests {
         let mut terminal = SystemTerminal;
         let mut console =
             Console { output: Output::new(&mut out, &mut err), terminal: &mut terminal };
-        let invocation =
-            Invocation { args: args.iter().map(OsString::from).collect(), database_url: None };
+        let invocation = Invocation {
+            args: args.iter().map(OsString::from).collect(),
+            database_url: None,
+            os_user: "ana".to_owned(),
+        };
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         let exit = runtime.block_on(run(invocation, &mut console));
         (exit, String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"))
@@ -213,6 +270,35 @@ mod tests {
         assert_eq!(exit, Exit::Failure);
         assert_eq!(out, "");
         assert_eq!(err, "error: ERPCRAFT_ADMIN_DATABASE_URL is not set\n");
+    }
+
+    #[test]
+    fn a_disable_or_an_enable_says_what_it_did_or_that_nothing_changed() {
+        let named = UserRef { tenant: "Acme".to_owned(), email: " Ana@Example.com".to_owned() };
+        let user = UserAccount { id: 7, email: "ana@example.com".to_owned(), tenant_id: 2 };
+        let done = Switched { user: user.clone(), changed: true };
+        let same = Switched { user, changed: false };
+        assert_eq!(
+            switched_line(&named, &done, Switch::Disabled),
+            "disabled user 7 ana@example.com in tenant Acme; their open sessions were ended"
+        );
+        assert_eq!(
+            switched_line(&named, &same, Switch::Disabled),
+            "user 7 ana@example.com in tenant Acme is disabled already; nothing changed"
+        );
+        assert_eq!(
+            switched_line(&named, &done, Switch::Enabled),
+            "enabled user 7 ana@example.com in tenant Acme"
+        );
+        assert_eq!(
+            switched_line(&named, &same, Switch::Enabled),
+            "user 7 ana@example.com in tenant Acme is enabled already; nothing changed"
+        );
+        assert_eq!(
+            new_password_line(&named, &same.user),
+            "set a new password for user 7 ana@example.com in tenant Acme; their open sessions \
+             were ended"
+        );
     }
 
     #[test]

@@ -20,12 +20,20 @@ path = "src/main.rs"
 postgres-tests = []
 
 [dependencies]
+# The audit rows of what the program creates and changes, written for its operator.
+erpcraft-audit = { path = "../erpcraft-audit" }
 # Users, the password policy and hashing: the same code the server signs people in with.
 erpcraft-auth = { path = "../erpcraft-auth" }
+# The record types (`platform_schema`), which a user's audit row is worked out by.
+erpcraft-core = { path = "../erpcraft-core" }
 # The migrations (`MIGRATOR`).
 erpcraft-db = { path = "../erpcraft-db" }
+# The error a record-type definition is refused with (`MetaError`).
+erpcraft-meta = { path = "../erpcraft-meta" }
 # The password prompt without echo, on Linux, macOS and Windows (Apache-2.0).
 rpassword = "7.4"
+# A user's field values, as the audit log's diff takes them.
+serde_json = "1"
 # The same sqlx as erpcraft-db, with the same features, plus TLS as erpcraft-server has it, so the
 # database URL may ask for `sslmode=require` or `verify-full`.
 sqlx = { version = "0.9.1", default-features = false, features = [
@@ -48,6 +56,10 @@ tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 
 [[test]]
 name = "admin_postgres"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "accounts_postgres"
 required-features = ["postgres-tests"]
 
 [lints]

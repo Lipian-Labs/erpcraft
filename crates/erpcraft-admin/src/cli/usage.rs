@@ -15,6 +15,12 @@ Usage:
   erpcraft-admin tenant list
   erpcraft-admin user create --tenant <name> --email <email> --full-name <name> [--role <role>]...
       A user of the tenant, with the roles given (System Manager if none is).
+  erpcraft-admin user disable --tenant <name> --email <email>
+      The user can no longer sign in, and every session they have open ends.
+  erpcraft-admin user enable --tenant <name> --email <email>
+      A disabled user can sign in again, with the password they had.
+  erpcraft-admin user reset-password --tenant <name> --email <email>
+      A new password for the user; every session they have open ends.
   erpcraft-admin --help
   erpcraft-admin --version
 
@@ -23,8 +29,12 @@ be the migration runner: a superuser, or a role that owns the database and its s
 erpcraft_owner WITH SET TRUE (docs/setup.md). A URL to another machine must name its sslmode
 (sslmode=verify-full, or a weaker mode on purpose).
 
-The password of `user create` is asked for at the terminal, twice, without echo; when standard
-input is not a terminal, it is its first line. Never an argument or an environment variable.
+The password of `user create` and `user reset-password` is asked for at the terminal, twice,
+without echo; when standard input is not a terminal, it is its first line. Never an argument or an
+environment variable.
+
+Every tenant and user created or changed leaves an audit row in the same transaction, naming this
+program and the operating-system account that ran it (USER, LOGNAME or USERNAME).
 
 Exit codes:
   0  done, or nothing to do

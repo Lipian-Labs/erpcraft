@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Reading the command line by hand: five commands and a handful of options do not need a
+//! Reading the command line by hand: eight commands and a handful of options do not need a
 //! parser crate. Options are `--name value` or `--name=value`. An error repeats only the names
 //! of known commands and options, never a word that was typed (a word in the wrong place could
 //! be a password). Help is `-h` or `--help` where a command, subcommand or option is expected;
@@ -9,7 +9,7 @@ use std::ffi::OsString;
 
 use thiserror::Error;
 
-use super::command::{Command, DEFAULT_ROLE, NewAdminUser};
+use super::command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
 use crate::migrate::LockWait;
 
 /// `migrate`'s switch.
@@ -20,9 +20,10 @@ const LOCK_TIMEOUT: &str = "--lock-timeout";
 const MIGRATE_STATUS: &str = "migrate --status";
 /// `tenant create`'s one option.
 const NAME: &str = "--name";
-/// `user create`'s options.
+/// The options every `user` command names its user by.
 const TENANT: &str = "--tenant";
 const EMAIL: &str = "--email";
+/// `user create`'s option.
 const FULL_NAME: &str = "--full-name";
 /// `user create`'s repeatable option.
 const ROLE: &str = "--role";
@@ -35,7 +36,7 @@ const COMMANDS: &str = "migrate, tenant, user, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
-const USER_SUBCOMMANDS: &str = "create";
+const USER_SUBCOMMANDS: &str = "create, disable, enable, reset-password";
 
 /// Why the command line could not be read. No variant holds a word that was typed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -239,12 +240,37 @@ fn parse_tenant(rest: &[String]) -> Result<Command, UsageError> {
 
 fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
     let (sub, options) = rest.split_first().ok_or(UsageError::MissingSubcommand("user"))?;
-    if is_help(sub) {
+    match sub.as_str() {
+        word if is_help(word) => Ok(Command::Help),
+        "create" => parse_user_create(options),
+        "disable" => parse_user_ref("user disable", options, Command::UserDisable),
+        "enable" => parse_user_ref("user enable", options, Command::UserEnable),
+        "reset-password" => {
+            parse_user_ref("user reset-password", options, Command::UserResetPassword)
+        }
+        _ => Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS }),
+    }
+}
+
+/// A command on an existing user: `--tenant` and `--email`, both required, made by `make`.
+fn parse_user_ref(
+    command: &'static str,
+    options: &[String],
+    make: fn(UserRef) -> Command,
+) -> Result<Command, UsageError> {
+    let specs =
+        [Spec { name: TENANT, kind: Kind::Single }, Spec { name: EMAIL, kind: Kind::Single }];
+    let mut flags = read_flags(command, options, &specs)?;
+    if flags.help {
         return Ok(Command::Help);
     }
-    if sub != "create" {
-        return Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS });
-    }
+    Ok(make(UserRef {
+        tenant: flags.required(command, TENANT)?,
+        email: flags.required(command, EMAIL)?,
+    }))
+}
+
+fn parse_user_create(options: &[String]) -> Result<Command, UsageError> {
     let command = "user create";
     let specs = [
         Spec { name: TENANT, kind: Kind::Single },

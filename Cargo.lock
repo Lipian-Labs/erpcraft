@@ -1904,9 +1904,13 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 name = "erpcraft-admin"
 version = "0.0.0"
 dependencies = [
+ "erpcraft-audit",
  "erpcraft-auth",
+ "erpcraft-core",
  "erpcraft-db",
+ "erpcraft-meta",
  "rpassword",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",

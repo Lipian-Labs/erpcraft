@@ -29,6 +29,21 @@ pub enum Command {
     TenantList,
     /// `user create ...`.
     UserCreate(NewAdminUser),
+    /// `user disable --tenant <name> --email <email>`.
+    UserDisable(UserRef),
+    /// `user enable --tenant <name> --email <email>`.
+    UserEnable(UserRef),
+    /// `user reset-password --tenant <name> --email <email>`.
+    UserResetPassword(UserRef),
+}
+
+/// An existing user, named as `user create` names a new one: by the tenant's name and the email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRef {
+    /// The tenant's name.
+    pub tenant: String,
+    /// The user's email, as typed.
+    pub email: String,
 }
 
 /// `user create`'s options. The password is never among them.

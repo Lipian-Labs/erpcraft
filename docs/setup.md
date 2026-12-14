@@ -106,6 +106,20 @@ It asks for the password twice at the terminal, without showing it. When standar
 
 Everything that can be refused without the password (the email, the tenant, the roles) is checked before it asks. The user, the password and the roles are written in one transaction, so a refusal or a failure leaves no half-made user. A user with the email already exists: exit code 4, nothing changed. Run it again for each further user.
 
+### Later: shutting a user out, and letting one back in
+
+The same program, with the runner's URL in `ERPCRAFT_ADMIN_DATABASE_URL` again, changes a user that exists. Each command names the user as `user create` does, by the tenant's name and the email, and fails with exit code 1 and a message naming both when there is no such user.
+
+```sh
+erpcraft-admin user disable --tenant "Acme Ltd" --email ana@example.com
+erpcraft-admin user enable --tenant "Acme Ltd" --email ana@example.com
+erpcraft-admin user reset-password --tenant "Acme Ltd" --email ana@example.com
+```
+
+`user disable` stops the user signing in and ends every session they have open, in one transaction; the server answers their sign-in exactly as it answers a wrong password. `user enable` lets them sign in again with the password they had. `user reset-password` asks for a new password the way `user create` does (twice at the terminal without showing it, or the first line of standard input; never an argument or an environment variable), applies the same policy, and ends every session the user has open: it is the way back in for an administrator who has forgotten theirs.
+
+Every tenant and user this program creates or changes leaves an audit row in the same transaction. No ERPCraft user is signed in when it runs, so the row names the program (`erpcraft_admin`) and the operating-system account that ran it, read from `USER`, `LOGNAME` or `USERNAME` (`unknown` when none is set). No row holds a password or its hash.
+
 ## 7. Start the server
 
 The set-up is done, so take the runner's credentials out of the shell before anything else starts from it:
