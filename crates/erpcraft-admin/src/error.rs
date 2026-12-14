@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`AdminError`]: everything a command can fail with, and the exit code each one gives. No
+//! message repeats the database URL or a password.
+
+use erpcraft_auth::AuthError;
+use sqlx::migrate::MigrateError;
+use thiserror::Error;
+
+use crate::cli::UsageError;
+use crate::connect::DATABASE_URL_VAR;
+use crate::endpoint::RemoteEndpoint;
+use crate::exit::Exit;
+use crate::password::PasswordError;
+use crate::privileges::MissingPrivilege;
+
+/// Why a command failed.
+#[derive(Debug, Error)]
+pub enum AdminError {
+    /// The command line could not be read.
+    #[error(transparent)]
+    Usage(#[from] UsageError),
+    /// The database URL's variable is not set.
+    #[error("{var} is not set", var = DATABASE_URL_VAR)]
+    DatabaseUrlMissing,
+    /// The database URL could not be read. Its parse error is not kept: it could repeat the URL,
+    /// password and all.
+    #[error("{var} is not a valid Postgres URL", var = DATABASE_URL_VAR)]
+    DatabaseUrlInvalid,
+    /// The connection would leave this machine without the URL naming its TLS mode, so the
+    /// runner's password could travel in clear (sqlx's default, `prefer`, falls back to plaintext).
+    #[error(
+        "{var} reaches {0} without naming sslmode: add sslmode=verify-full to the URL (or name a \
+         weaker mode on purpose), so the runner's password never travels in clear",
+        var = DATABASE_URL_VAR
+    )]
+    DatabaseUrlWithoutTls(RemoteEndpoint),
+    /// The database could not be reached or refused the login.
+    #[error("could not connect to the database named by {var}", var = DATABASE_URL_VAR)]
+    Connect(#[source] sqlx::Error),
+    /// The connecting role lacks what the command needs.
+    #[error(transparent)]
+    Privilege(#[from] MissingPrivilege),
+    /// A migration applied to the database differs from the one this program embeds.
+    #[error(
+        "migration {version} was applied with different contents than this program holds: an \
+         applied migration must never be edited; use the program built with the database's \
+         migrations"
+    )]
+    MigrationModified {
+        /// The migration's version.
+        version: i64,
+    },
+    /// The database holds a migration this program does not know.
+    #[error(
+        "the database holds migration {version}, which this program does not: it is older than \
+         the database; use the newer program"
+    )]
+    MigrationUnknown {
+        /// The migration's version.
+        version: i64,
+    },
+    /// A migration is recorded as failed.
+    #[error("migration {version} is recorded as failed; it needs a person to look at it")]
+    MigrationFailed {
+        /// The migration's version.
+        version: i64,
+    },
+    /// A migration could not be applied; it was rolled back.
+    #[error("migration {version} could not be applied and was rolled back")]
+    MigrationNotApplied {
+        /// The migration's version.
+        version: i64,
+        /// Why.
+        #[source]
+        source: sqlx::Error,
+    },
+    /// The migrator failed otherwise.
+    #[error("the migrations could not be run")]
+    Migrate(#[source] MigrateError),
+    /// Tenants and users need every migration applied first.
+    #[error(
+        "the database lacks {pending} migration(s) this program holds: run `erpcraft-admin \
+         migrate` first"
+    )]
+    NotMigrated {
+        /// How many.
+        pending: usize,
+    },
+    /// The tenant's name is not one the program takes.
+    #[error("the tenant name {0}")]
+    InvalidTenantName(&'static str),
+    /// A tenant has the name already.
+    #[error("a tenant named {0:?} exists already; nothing changed")]
+    TenantExists(String),
+    /// No tenant has the name.
+    #[error("no tenant is named {0:?}")]
+    UnknownTenant(String),
+    /// The tenant has no role of that name.
+    #[error("the tenant has no role named {0:?}")]
+    UnknownRole(String),
+    /// The role is disabled.
+    #[error("the role {0:?} is disabled")]
+    RoleDisabled(String),
+    /// The tenant has a user with the email.
+    #[error("the tenant has a user with the email {0:?} already; nothing changed")]
+    UserExists(String),
+    /// The password could not be read.
+    #[error(transparent)]
+    Password(#[from] PasswordError),
+    /// erpcraft-auth refused the user or the password, or failed.
+    #[error(transparent)]
+    Auth(AuthError),
+    /// A result or the usage could not be written to standard output.
+    #[error("standard output could not be written")]
+    Output(#[source] std::io::Error),
+    /// A database step failed.
+    #[error("the database failed while {action}")]
+    Database {
+        /// What the program was doing.
+        action: &'static str,
+        /// Why.
+        #[source]
+        source: sqlx::Error,
+    },
+}
+
+impl AdminError {
+    /// A database failure while doing `action`.
+    pub fn database(action: &'static str) -> impl FnOnce(sqlx::Error) -> Self {
+        move |source| Self::Database { action, source }
+    }
+
+    /// The exit code this failure gives.
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::Usage(_) => Exit::Usage,
+            Self::TenantExists(_) | Self::UserExists(_) => Exit::AlreadyExists,
+            _ => Exit::Failure,
+        }
+    }
+}
+
+impl From<MigrateError> for AdminError {
+    fn from(error: MigrateError) -> Self {
+        match error {
+            MigrateError::VersionMismatch(version) => Self::MigrationModified { version },
+            MigrateError::VersionMissing(version) => Self::MigrationUnknown { version },
+            MigrateError::Dirty(version) => Self::MigrationFailed { version },
+            MigrateError::ExecuteMigration(source, version) => {
+                Self::MigrationNotApplied { version, source }
+            }
+            other => Self::Migrate(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_migration_is_named_by_its_version() {
+        let error = AdminError::from(MigrateError::VersionMismatch(20_261_210_100_000));
+        assert!(matches!(error, AdminError::MigrationModified { version: 20_261_210_100_000 }));
+        assert!(error.to_string().contains("20261210100000"));
+        assert_eq!(error.exit(), Exit::Failure);
+    }
+
+    #[test]
+    fn duplicates_have_their_own_exit_code() {
+        let tenant = AdminError::TenantExists("Acme".to_owned());
+        assert_eq!(tenant.exit(), Exit::AlreadyExists);
+        assert_eq!(AdminError::UserExists("a@b.c".to_owned()).exit(), Exit::AlreadyExists);
+        assert_eq!(AdminError::from(UsageError::MissingCommand).exit(), Exit::Usage);
+    }
+
+    #[test]
+    fn the_url_errors_name_the_variable_only() {
+        assert_eq!(
+            AdminError::DatabaseUrlInvalid.to_string(),
+            "ERPCRAFT_ADMIN_DATABASE_URL is not a valid Postgres URL"
+        );
+        assert_eq!(
+            AdminError::DatabaseUrlMissing.to_string(),
+            "ERPCRAFT_ADMIN_DATABASE_URL is not set"
+        );
+    }
+}
