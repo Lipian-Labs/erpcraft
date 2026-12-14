@@ -19,8 +19,10 @@
 //!   `_links` (one the user added) and a link changed in a row get none.
 //!
 //! An id is never made up: every entry sent is one the read gave, whole. A `_links` left with
-//! no entry is not sent, and a record read without `_links` (a record type with no link
-//! fields, an older server) gives the body it gave before.
+//! no entry is not sent. A record read without `_links` of its own (a record type with no
+//! link fields) has its own level left as the body has it; its rows follow the rule for rows
+//! all the same, since a record with no link fields can have rows that link, so an entry a row
+//! carries that the read did not give is taken out there too.
 
 use erpcraft_api::LINKS_KEY;
 use serde_json::Value;
@@ -256,5 +258,29 @@ mod tests {
             "lines": [{"item": "Bolt", "warehouse": "Main", "qty": 2}]
         });
         assert_eq!(sent_with_links(sent.clone(), &read), sent);
+    }
+
+    #[test]
+    fn rows_follow_their_rule_when_the_record_has_no_links_of_its_own() {
+        // The record has no link fields, so no `_links`; its rows link to items.
+        let read = json!({
+            "id": 4, "name": "ORD-4", "note": null,
+            "lines": [{"item": "Bolt", "qty": 2, "_links": {"item": {"id": 21, "name": "Bolt"}}}]
+        });
+        let sent = json!({
+            "note": "Urgent",
+            "lines": [
+                {"item": "Bolt", "qty": 2, "_links": {"item": {"id": 21, "name": "Bolt"}}},
+                {"item": "Nut", "qty": 1, "_links": {"item": {"id": 99, "name": "Nut"}}}
+            ]
+        });
+        let expected = json!({
+            "note": "Urgent",
+            "lines": [
+                {"item": "Bolt", "qty": 2, "_links": {"item": {"id": 21, "name": "Bolt"}}},
+                {"item": "Nut", "qty": 1}
+            ]
+        });
+        assert_eq!(sent_with_links(sent, &read), expected);
     }
 }
