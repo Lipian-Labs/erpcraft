@@ -88,7 +88,7 @@ Keep it plain: no `SUPERUSER`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no mem
 erpcraft-admin tenant create --name "Acme Ltd"
 ```
 
-It prints `created tenant <id> Acme Ltd`. The database gives the new tenant everything else it needs in the same transaction: its ISO currencies and countries, its settings, the standard roles (System Manager and All) and the default permission rules. Its users name it at sign-in, so the name is taken exactly as typed: one with white space at either end or a control character is refused, and so is a name another tenant has (exit code 4). For now the name must be printable ASCII (letters without accents, digits, spaces and punctuation): every request after sign-in carries it in an HTTP header, which takes nothing else yet. Companies are made later by the tenant's users.
+It prints `created tenant <id> Acme Ltd`. The database gives the new tenant everything else it needs in the same transaction: its ISO currencies and countries, its settings, the standard roles (System Manager and All) and the default permission rules. Its users name it at sign-in, so the name is taken exactly as typed: one with white space at either end, a control character or an invisible character such as a zero-width space is refused, and so is a name another tenant has (exit code 4). Any script is fine (`--name "Société Générale"`). Companies are made later by the tenant's users.
 
 ```sh
 erpcraft-admin tenant list
