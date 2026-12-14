@@ -57,7 +57,7 @@ pub(crate) async fn create(
     // A series name is not known before the insert, so a body that names the record is refused.
     invalid_if_any(check_identity(&body, Identity::New { name: name.as_deref() }))?;
     let source = name_source(naming(&shape)?, name)?;
-    let resolved = resolve(conn, &shape, (tenant, &mut checked)).await?;
+    let resolved = resolve(conn, &shape, (tenant, &mut checked, None)).await?;
     let operation = PermissionType::Create;
     let base = RecordFacts::new_record();
     let check = LinkCheck { scope, operation, shape: &shape, resolved: &resolved, base };

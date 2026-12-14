@@ -9,7 +9,9 @@
 //! even after one was renamed and its old name given to another. An entry whose name is not the
 //! field's means the caller changed the link since the read (a form that edits the field and
 //! sends the rest back as read), so the field's name is looked up as without the entry. An empty
-//! field empties the link whatever the entry says.
+//! field empties the link whatever the entry says. Whether an id that passes here is then used
+//! is `store::links`' to decide: only one the stored record holds there, or one whose record is
+//! called what the field says.
 
 use std::collections::HashMap;
 

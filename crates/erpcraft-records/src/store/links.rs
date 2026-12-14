@@ -6,17 +6,21 @@
 //! the caller's user permissions refuse, in the same words ([`missing_link`]), so a caller can't
 //! tell a record they may not see from one that does not exist.
 //!
-//! A link the body names by id (`_links`, `body::links`) is looked up by that id instead, once
-//! per request and within the tenant the same way: an id the tenant has no record of is noted
-//! exactly as an unknown name is, and one it has goes on to the same permission check. Its
-//! value in the checked body then takes the target's current name, so what the write compares
-//! with the stored record, and the record it gives back, show the record linked to.
+//! A link the body names by id (`_links`, `body::links`) is linked by that id only where the id
+//! tells the caller nothing new: the stored record already holds that link in that place, or
+//! the id's record is currently called what the field says. It is looked up once per request
+//! and within the tenant, goes on to the same permission check, and its value in the checked
+//! body takes the target's current name, so the record the write gives back shows the record
+//! linked to. Any other id is ignored and the field's name looked up as if none had been sent:
+//! an id answers nothing a name would not, so ids cannot be tried in turn to learn which
+//! records exist or what they are called.
 
 use std::collections::HashMap;
 
-use erpcraft_api::ErrorDetail;
+use erpcraft_api::{ErrorDetail, LINKS_KEY, Record};
 use erpcraft_core::permissions::RecordFacts;
 use erpcraft_meta::SqlIdent;
+use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
 
 use crate::body::{Checked, CheckedBody, detail};
@@ -63,20 +67,32 @@ pub(crate) fn missing_link(path: &str, target: &SqlIdent) -> ErrorDetail {
     detail(path, &format!("names no `{}` record", target.as_str()))
 }
 
-/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name or id the
-/// tenant has no record of is left empty and noted in [`Resolved::missing`], for the caller to
-/// refuse through `link_guard` before anything is written. A link named by an id the tenant
-/// has takes its target's current name in `checked`.
+/// Turns the links of `checked`, a body of `shape`, into ids within `tenant`. A name the tenant
+/// has no record of is left empty and noted in [`Resolved::missing`], for the caller to refuse
+/// through `link_guard` before anything is written.
+///
+/// An id the body gives for a link is used only where it tells the caller nothing new: when
+/// the record as stored (`before`, `None` for a new record) already links to it in that place,
+/// or when its target's current name is the name the field holds. It then takes its target's
+/// current name in `checked`. Any other id is ignored and the field's name looked up, exactly
+/// as if no id had been sent, so ids cannot be tried one after another to learn which records
+/// exist or what they are called.
 ///
 /// # Errors
 /// [`RecordError::Database`].
 pub(crate) async fn resolve(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
-    (tenant, checked): (i64, &mut CheckedBody),
+    (tenant, checked, before): (i64, &mut CheckedBody, Option<&Record>),
 ) -> Result<Resolved, RecordError> {
-    let mut resolver =
-        Resolver { conn, tenant, ids: HashMap::new(), names: HashMap::new(), details: Vec::new() };
+    let mut resolver = Resolver {
+        conn,
+        tenant,
+        held: HeldLinks::of(before),
+        ids: HashMap::new(),
+        names: HashMap::new(),
+        details: Vec::new(),
+    };
     let (columns, links) = resolver.columns(&shape.columns, &mut checked.columns).await?;
     let mut children = Vec::new();
     for (child, rows) in shape.children.iter().zip(&mut checked.children) {
@@ -85,10 +101,61 @@ pub(crate) async fn resolve(
     Ok(Resolved { columns, children, links, missing: resolver.details })
 }
 
+/// Where a link sits: the path errors name it by, and the table field of its row (`None` for
+/// the record's own).
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    path: &'a str,
+    table: Option<&'a str>,
+}
+
+/// The links a stored record holds, by place: the table field of the row (`None` for the
+/// record's own), the field and the linked record's id, as its `_links` and its rows' give
+/// them. A row's link is held anywhere in its table field, since a write may move rows.
+#[derive(Debug, Default)]
+struct HeldLinks(Vec<(Option<String>, String, i64)>);
+
+impl HeldLinks {
+    /// The links `before` holds; none for a new record.
+    fn of(before: Option<&Record>) -> Self {
+        let mut held = Vec::new();
+        let Some(before) = before else { return Self(held) };
+        Self::collect(before, None, &mut held);
+        for (table, value) in before {
+            let Value::Array(rows) = value else { continue };
+            for row in rows.iter().filter_map(Value::as_object) {
+                Self::collect(row, Some(table), &mut held);
+            }
+        }
+        Self(held)
+    }
+
+    /// The links in `values`' `_links` (the record, or a row of table field `table`).
+    fn collect(
+        values: &Record,
+        table: Option<&str>,
+        held: &mut Vec<(Option<String>, String, i64)>,
+    ) {
+        let Some(entries) = values.get(LINKS_KEY).and_then(Value::as_object) else { return };
+        for (field, entry) in entries {
+            if let Some(id) = entry.get("id").and_then(Value::as_i64) {
+                held.push((table.map(str::to_owned), field.clone(), id));
+            }
+        }
+    }
+
+    /// Whether the stored record links `field` (of a row of `table`, or its own) to `id`.
+    fn holds(&self, table: Option<&str>, field: &str, id: i64) -> bool {
+        self.0.iter().any(|(at, name, held)| at.as_deref() == table && name == field && *held == id)
+    }
+}
+
 /// Looks names and ids up on one connection, each target and name or id once.
 struct Resolver<'c> {
     conn: &'c mut PgConnection,
     tenant: i64,
+    /// The links the stored record holds, which an id may name.
+    held: HeldLinks,
     /// The id found for each target and name.
     ids: HashMap<(String, String), Option<i64>>,
     /// The name found for each target and id.
@@ -109,7 +176,8 @@ impl Resolver<'_> {
         let mut resolved = Vec::new();
         let mut links = Vec::new();
         for (column, value) in columns.iter().zip(values) {
-            let bound = self.value(column, value, &column.field.name).await?;
+            let place = Place { path: &column.field.name, table: None };
+            let bound = self.value(column, value, place).await?;
             if let (ColumnKind::Link(_), SqlValue::Int(id)) = (&column.kind, &bound) {
                 links.push((column.field.name.clone(), *id));
             }
@@ -129,7 +197,8 @@ impl Resolver<'_> {
             let mut values = Vec::new();
             for (column, value) in child.columns.iter().zip(row.iter_mut()) {
                 let path = format!("{}[{index}].{}", child.field.name, column.field.name);
-                values.push(self.value(column, value, &path).await?);
+                let place = Place { path: &path, table: Some(&child.field.name) };
+                values.push(self.value(column, value, place).await?);
             }
             resolved.push(values);
         }
@@ -137,12 +206,12 @@ impl Resolver<'_> {
     }
 
     /// The value to bind for `value` of `column`; a link's name or id is looked up, and one not
-    /// found is noted against `path`. A link found by id takes its target's name.
+    /// found is noted against `place`. A link found by id takes its target's name.
     async fn value(
         &mut self,
         column: &Column<'_>,
         value: &mut Checked,
-        path: &str,
+        place: Place<'_>,
     ) -> Result<SqlValue, RecordError> {
         let ColumnKind::Link(target) = &column.kind else {
             return Ok(SqlValue::of(value, None));
@@ -150,19 +219,39 @@ impl Resolver<'_> {
         let id = match value {
             Checked::Link(None) => return Ok(SqlValue::Int(None)),
             Checked::Link(Some(name)) => self.lookup(target, name).await?,
-            Checked::LinkById { id, name } => match self.name_of(target, *id).await? {
-                Some(current) => {
-                    *name = current;
-                    Some(*id)
-                }
-                None => None,
-            },
+            Checked::LinkById { id, name } => {
+                let (id, name) = (*id, name.clone());
+                let is_held = self.held.holds(place.table, &column.field.name, id);
+                let (found, link) = self.by_id(target, (id, name), is_held).await?;
+                *value = link;
+                found
+            }
             _ => return Ok(SqlValue::of(value, None)),
         };
         if id.is_none() {
-            self.details.push(missing_link(path, target));
+            self.details.push(missing_link(place.path, target));
         }
         Ok(SqlValue::Int(id))
+    }
+
+    /// The link a body names by `id` under `name`: that record, under its current name, when
+    /// the stored record holds it there (`is_held`) or `name` is its current name; otherwise the
+    /// record `name` names, the id ignored.
+    async fn by_id(
+        &mut self,
+        target: &SqlIdent,
+        (id, name): (i64, String),
+        is_held: bool,
+    ) -> Result<(Option<i64>, Checked), RecordError> {
+        match self.name_of(target, id).await? {
+            Some(current) if is_held || current == name => {
+                Ok((Some(id), Checked::LinkById { id, name: current }))
+            }
+            _ => {
+                let found = self.lookup(target, &name).await?;
+                Ok((found, Checked::Link(Some(name))))
+            }
+        }
     }
 
     /// The name of the record of `target` with id `id` in the tenant, if there is one.
