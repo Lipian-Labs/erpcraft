@@ -46,6 +46,12 @@ const INSERT: &str = "INSERT INTO audit_log \
      (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id";
 
+/// As [`INSERT`], with the operating-system account `$9` of the operator who acted.
+const INSERT_BY_OPERATOR: &str = "INSERT INTO audit_log \
+     (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes, \
+      os_user) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9) RETURNING id";
+
 /// Writes the audit row for `entry` on `conn`, and returns its id, or `None` when the event is a
 /// change that changed nothing (no row is written). Call it inside the transaction that makes
 /// the change, after the change, so the row commits or rolls back with it.
@@ -59,13 +65,28 @@ pub async fn record(
     schema: &Schema,
     entry: &Entry<'_>,
 ) -> Result<Option<AuditId>, AuditLogError> {
+    write_row(conn, schema, (entry, None)).await
+}
+
+/// Writes the audit row for `entry`, with `os_user` in its own column when an operator acted
+/// (`operator.rs`). Without one the statement does not name the column at all: the application
+/// role may not insert it, not even as NULL.
+///
+/// # Errors
+/// As [`record`].
+pub(crate) async fn write_row(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    (entry, os_user): (&Entry<'_>, Option<&str>),
+) -> Result<Option<AuditId>, AuditLogError> {
     let diff = Diff::new(schema, entry.record_type)?;
     let Some(changes) = diff.changes(&entry.event)? else {
         return Ok(None);
     };
     let (user_id, system_actor) = actor_columns(entry.actor)?;
     let changes = serde_json::to_string(&changes)?;
-    let id: i64 = sqlx::query_scalar(INSERT)
+    let statement = if os_user.is_some() { INSERT_BY_OPERATOR } else { INSERT };
+    let row = sqlx::query_scalar(statement)
         .bind(entry.tenant.0)
         .bind(entry.record_type)
         .bind(entry.record_id)
@@ -73,9 +94,12 @@ pub async fn record(
         .bind(entry.event.operation().as_str())
         .bind(user_id)
         .bind(system_actor)
-        .bind(changes)
-        .fetch_one(conn)
-        .await?;
+        .bind(changes);
+    let row = match os_user {
+        Some(os_user) => row.bind(os_user),
+        None => row,
+    };
+    let id: i64 = row.fetch_one(conn).await?;
     Ok(Some(AuditId(id)))
 }
 
@@ -89,7 +113,7 @@ fn actor_columns(actor: Actor) -> Result<(Option<i64>, Option<&'static str>), Au
 }
 
 /// `true` for a lower snake case word of at most 63 characters, the table's own check.
-fn is_snake_word(name: &str) -> bool {
+pub(crate) fn is_snake_word(name: &str) -> bool {
     let mut chars = name.chars();
     name.len() <= MAX_IDENTIFIER_LENGTH
         && chars.next().is_some_and(|first| first.is_ascii_lowercase())
