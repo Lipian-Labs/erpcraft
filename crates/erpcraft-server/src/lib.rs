@@ -24,8 +24,9 @@
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
 //!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
 //!   row needs any more.
-//! - The binary (`main.rs`) reads its [`Settings`] from the environment, builds the pool and
-//!   serves; it never runs migrations.
+//! - The binary (`main.rs`) reads its [`Settings`] from the environment, reads the database URL
+//!   with [`database_options`] (which refuses a connection that leaves this machine without
+//!   naming its `sslmode`), builds the pool and serves; it never runs migrations.
 
 mod app;
 mod attachments;
@@ -51,5 +52,5 @@ pub use config::{
     FilesConfig, InvalidRange, IpRange, PoolSettings, RateLimits, RetryPolicy, S3StoreConfig,
     Settings, SettingsError, TrustedProxies,
 };
-pub use db::connect_lazy;
+pub use db::{DatabaseUrlError, connect_lazy, database_options};
 pub use idempotency::REPLAYED_HEADER;

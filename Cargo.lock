@@ -1910,7 +1910,6 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
- "url",
  "zeroize",
 ]
 
@@ -1998,7 +1997,9 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]

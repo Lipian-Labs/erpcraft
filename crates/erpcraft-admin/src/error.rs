@@ -3,12 +3,12 @@
 //! message repeats the database URL or a password.
 
 use erpcraft_auth::AuthError;
+use erpcraft_db::{RemoteEndpoint, TlsCheckError};
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 
 use crate::cli::UsageError;
 use crate::connect::DATABASE_URL_VAR;
-use crate::endpoint::RemoteEndpoint;
 use crate::exit::Exit;
 use crate::password::PasswordError;
 use crate::privileges::MissingPrivilege;
@@ -28,6 +28,7 @@ pub enum AdminError {
     DatabaseUrlInvalid,
     /// The connection would leave this machine without the URL naming its TLS mode, so the
     /// runner's password could travel in clear (sqlx's default, `prefer`, falls back to plaintext).
+    /// erpcraft-db's `check_tls` decides it.
     #[error(
         "{var} reaches {0} without naming sslmode: add sslmode=verify-full to the URL (or name a \
          weaker mode on purpose), so the runner's password never travels in clear",
@@ -140,6 +141,15 @@ impl AdminError {
     }
 }
 
+impl From<TlsCheckError> for AdminError {
+    fn from(error: TlsCheckError) -> Self {
+        match error {
+            TlsCheckError::InvalidUrl => Self::DatabaseUrlInvalid,
+            TlsCheckError::WithoutTls(endpoint) => Self::DatabaseUrlWithoutTls(endpoint),
+        }
+    }
+}
+
 impl From<MigrateError> for AdminError {
     fn from(error: MigrateError) -> Self {
         match error {
@@ -184,5 +194,18 @@ mod tests {
             AdminError::DatabaseUrlMissing.to_string(),
             "ERPCRAFT_ADMIN_DATABASE_URL is not set"
         );
+    }
+
+    #[test]
+    fn the_tls_refusal_names_the_variable_and_the_source_not_a_value() {
+        let endpoint = RemoteEndpoint::EnvironmentHostAddress;
+        let error = AdminError::from(TlsCheckError::WithoutTls(endpoint));
+        assert!(matches!(error, AdminError::DatabaseUrlWithoutTls(_)));
+        let text = error.to_string();
+        assert!(text.starts_with("ERPCRAFT_ADMIN_DATABASE_URL reaches"), "{text}");
+        assert!(text.contains("PGHOSTADDR") && text.contains("sslmode=verify-full"), "{text}");
+        assert_eq!(error.exit(), Exit::Failure);
+        let invalid = AdminError::from(TlsCheckError::InvalidUrl);
+        assert!(matches!(invalid, AdminError::DatabaseUrlInvalid));
     }
 }
