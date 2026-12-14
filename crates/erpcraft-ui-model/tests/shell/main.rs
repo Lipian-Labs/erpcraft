@@ -9,6 +9,7 @@
 mod changes;
 mod feed;
 mod form;
+mod links;
 mod navigation;
 mod recovery;
 mod sign_in;

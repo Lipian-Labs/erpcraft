@@ -6,10 +6,12 @@
 //!
 //! A stored record is addressed by its id once read, and every write states the version it was
 //! read at, so a write made on an old version is refused and the form loads the new one under
-//! the drafts (`write`). The drafts live in `drafts`, changes announced by the feed in `feed`.
+//! the drafts (`write`). The drafts live in `drafts`, changes announced by the feed in `feed`,
+//! and the link ids a save sends back in `links`.
 
 mod drafts;
 mod feed;
+mod links;
 mod write;
 
 pub(super) use write::leaves_unknown;
