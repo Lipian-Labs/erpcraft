@@ -14,6 +14,7 @@ mod history;
 mod list;
 mod meta;
 mod session;
+mod tenant;
 mod users;
 mod version;
 mod views;
@@ -34,6 +35,7 @@ pub use meta::{
     Rights, record_type_path,
 };
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
+pub use tenant::{InvalidTenantHeader, TENANT_HEADER, decode_tenant_name, encode_tenant_name};
 pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
 pub use version::{
     ETAG_HEADER, IF_MATCH_HEADER, InvalidVersion, MAX_VERSION_LENGTH, RecordVersion,
@@ -51,11 +53,6 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// The header that carries the request's id: sent back on every response, and taken from the
 /// request when the client sets it.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
-
-/// The header that names the caller's tenant, by its name, on every request that carries a token
-/// (bearer requests, refresh and sign-out): a token is only ever looked up within its tenant.
-/// Sign-in names the tenant in its body instead.
-pub const TENANT_HEADER: &str = "x-tenant";
 
 /// The longest idempotency key and request id accepted, in bytes; both are visible ASCII.
 pub const MAX_KEY_LENGTH: usize = 128;
