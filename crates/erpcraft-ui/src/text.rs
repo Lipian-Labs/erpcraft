@@ -12,10 +12,19 @@ pub(crate) const BUSY_TEXT: &str = "Working…";
 pub(crate) const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
 /// What follows the visible label of a field that must be filled.
 const REQUIRED_MARK: &str = " *";
+/// What follows the accessible name of a field that must be filled.
+const REQUIRED_NAME: &str = ", required";
 
 /// The label drawn for a field: its label, marked when it must be filled.
 pub(crate) fn shown_label(label: &str, required: bool) -> String {
     if required { format!("{label}{REQUIRED_MARK}") } else { label.to_owned() }
+}
+
+/// The name assistive technology announces for a field's input: its label, saying when it must
+/// be filled. GPUI Kit 0.13.0 has no "required" property for an input, a select or a checkbox
+/// (nor an accessible description on them), so the name says it, as the visible mark does.
+pub(crate) fn accessible_name(label: &str, required: bool) -> String {
+    if required { format!("{label}{REQUIRED_NAME}") } else { label.to_owned() }
 }
 
 /// The input a field is drawn with.
@@ -150,6 +159,12 @@ mod tests {
     fn a_required_fields_label_is_marked() {
         assert_eq!(shown_label("Company name", true), "Company name *");
         assert_eq!(shown_label("Company name", false), "Company name");
+    }
+
+    #[test]
+    fn a_required_fields_accessible_name_says_it_is_required() {
+        assert_eq!(accessible_name("Company name", true), "Company name, required");
+        assert_eq!(accessible_name("Company name", false), "Company name");
     }
 
     #[test]

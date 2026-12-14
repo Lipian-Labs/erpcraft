@@ -122,15 +122,14 @@ impl<'frame> Painter<'frame> {
             return checkbox(field, disabled, cx);
         }
         let id = field_id(&field.name);
+        let name = text::accessible_name(&field.label, field.required);
         match self.widgets.widget(&field.name) {
-            Some(Widget::Line(input)) => Input::new(input)
-                .id(id)
-                .aria_label(field.label.clone())
-                .disabled(disabled)
-                .into_any_element(),
+            Some(Widget::Line(input)) => {
+                Input::new(input).id(id).aria_label(name).disabled(disabled).into_any_element()
+            }
             Some(Widget::Choice(select)) => Select::new(select)
                 .id(id)
-                .accessibility_label(field.label.clone())
+                .accessibility_label(name)
                 .disabled(disabled)
                 .into_any_element(),
             // Not reached: every field but a checkbox gets its widget before the frame is drawn.
