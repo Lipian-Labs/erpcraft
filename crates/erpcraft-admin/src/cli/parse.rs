@@ -87,7 +87,7 @@ pub enum UsageError {
     #[error("{0} is given more than once")]
     Repeated(&'static str),
     /// An option that takes seconds, given something else.
-    #[error("{0} takes a whole number of seconds, 0 or more")]
+    #[error("{0} takes a whole number of seconds, from 0 to 2147483")]
     NotSeconds(&'static str),
     /// An attempt to pass a password as an argument.
     #[error(
@@ -213,7 +213,8 @@ fn parse_migrate(rest: &[String]) -> Result<Command, UsageError> {
     }
     let lock_wait = match typed {
         Some(seconds) => {
-            LockWait::seconds(seconds.parse().map_err(|_| UsageError::NotSeconds(LOCK_TIMEOUT))?)
+            let seconds: Option<u32> = seconds.parse().ok();
+            seconds.and_then(LockWait::within_limit).ok_or(UsageError::NotSeconds(LOCK_TIMEOUT))?
         }
         None => LockWait::default(),
     };

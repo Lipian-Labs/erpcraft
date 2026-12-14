@@ -8,7 +8,7 @@ erpcraft-admin: sets up an ERPCraft database.
 Usage:
   erpcraft-admin migrate [--lock-timeout <seconds>]
       Apply the migrations not applied yet, once (two runs at once are safe). It waits 60 seconds
-      for another run to finish, or the seconds given (0 does not wait), then fails.
+      for another run to finish, or the seconds given (0: no wait; at most 2147483), then fails.
   erpcraft-admin migrate --status
       List the applied and pending migrations; change nothing.
   erpcraft-admin tenant create --name <name>

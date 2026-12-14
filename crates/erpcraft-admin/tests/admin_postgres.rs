@@ -161,9 +161,9 @@ async fn a_second_migrate_gives_up_while_the_first_holds_the_lock() {
     db.drop_db().await;
 
     let refused = without_waiting.unwrap_err();
-    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 0 }), "{refused:?}");
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 0, .. }), "{refused:?}");
     let refused = after_a_second.unwrap_err();
-    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 1 }), "{refused:?}");
+    assert!(matches!(refused, AdminError::MigrationRunning { waited_secs: 1, .. }), "{refused:?}");
     assert_eq!(refused.exit(), Exit::Failure);
     assert_eq!(
         refused.to_string(),

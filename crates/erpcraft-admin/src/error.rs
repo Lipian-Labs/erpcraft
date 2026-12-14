@@ -86,6 +86,9 @@ pub enum AdminError {
     MigrationRunning {
         /// How long this run waited, in seconds.
         waited_secs: u32,
+        /// What the database ended the wait with.
+        #[source]
+        source: MigrateError,
     },
     /// The migrator failed otherwise.
     #[error("the migrations could not be run")]

@@ -37,17 +37,21 @@ fn the_wait_for_the_migration_lock_is_read_in_seconds() {
     assert_eq!(read(&["migrate", "--lock-timeout", "5"]), waiting(5));
     assert_eq!(read(&["migrate", "--lock-timeout=300"]), waiting(300));
     assert_eq!(read(&["migrate", "--lock-timeout", "0"]), waiting(0));
+    assert_eq!(read(&["migrate", "--lock-timeout=2147483"]), waiting(2_147_483));
 }
 
 #[test]
 fn a_wait_that_is_not_whole_seconds_is_refused_without_repeating_it() {
     let refused: Result<Command, UsageError> = Err(UsageError::NotSeconds("--lock-timeout"));
-    for typed in ["soon", "-1", "1.5", "", "4294967296", "hunter2-secret"] {
+    for typed in ["soon", "-1", "1.5", "", "4294967296", "2147484", "hunter2-secret"] {
         let option = format!("--lock-timeout={typed}");
         assert_eq!(read(&["migrate", &option]), refused, "{typed:?}");
     }
     let error = read(&["migrate", "--lock-timeout", "hunter2-secret"]).unwrap_err();
-    assert_eq!(error.to_string(), "--lock-timeout takes a whole number of seconds, 0 or more");
+    assert_eq!(
+        error.to_string(),
+        "--lock-timeout takes a whole number of seconds, from 0 to 2147483"
+    );
     assert_eq!(
         read(&["migrate", "--lock-timeout"]),
         Err(UsageError::MissingValue("--lock-timeout"))

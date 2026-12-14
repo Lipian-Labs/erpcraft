@@ -12,7 +12,8 @@
 //! - A user who is already what the command asks for is left alone: nothing is written, no audit
 //!   row either (nothing changed), and the result says so. A disabled user has no open session
 //!   to end: the disable revoked them, and none starts while they are disabled.
-//! - A tenant or a user that does not exist is refused, naming both.
+//! - A user the tenant does not have is refused naming the tenant and the user; a tenant that
+//!   does not exist is refused naming the tenant, before any user is looked for.
 
 use std::sync::Arc;
 

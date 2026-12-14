@@ -50,6 +50,16 @@ pub struct LockWait {
 }
 
 impl LockWait {
+    /// The longest wait in seconds: what Postgres's `lock_timeout`, a count of milliseconds in
+    /// 31 bits, can hold (a little under 25 days).
+    pub const LONGEST_SECS: u32 = 2_147_483;
+
+    /// A wait of `seconds` as an operator typed it; `None` past [`Self::LONGEST_SECS`], which
+    /// the database could not wait for.
+    pub const fn within_limit(seconds: u32) -> Option<Self> {
+        if seconds > Self::LONGEST_SECS { None } else { Some(Self::seconds(seconds)) }
+    }
+
     /// A wait of `seconds`; `0` does not wait.
     pub const fn seconds(seconds: u32) -> Self {
         Self { seconds }
@@ -90,7 +100,10 @@ pub(super) async fn lock_within(conn: &mut PgConnection, wait: LockWait) -> Resu
     match conn.lock().await {
         Ok(()) => {}
         Err(error) if is_lock_timeout(&error) => {
-            return Err(AdminError::MigrationRunning { waited_secs: wait.as_secs() });
+            return Err(AdminError::MigrationRunning {
+                waited_secs: wait.as_secs(),
+                source: error,
+            });
         }
         Err(error) => return Err(error.into()),
     }
