@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Moving between screens: home to a list to a form and back, paging, signing out, a session
-//! that ends, an unreachable server, answers that come too late, and a single record type.
+//! that ends, an unreachable server, answers that come too late, a single record type, and
+//! whether a table with no rows is still loading, empty or failed.
 
 use erpcraft_api::Rights;
 use erpcraft_ui_model::{
     Action, Answer, ColumnState, CommandError, Event, Failure, FieldState, Notice, NoticeLevel,
-    Request, RequestId, Route, RowState, SectionState, Shell, Snapshot, TableState,
+    Request, RequestId, Route, RowState, SectionState, Shell, Snapshot, TableContent, TableState,
 };
 use serde_json::json;
 
@@ -55,6 +56,7 @@ fn home_opens_a_list_and_the_list_opens_a_form() {
                 company_row("GLOBEX", "Globex Corp", "USD"),
             ],
             has_more: true,
+            content: TableContent::Rows,
         }),
         actions: vec![
             act(Action::Back, "Back", true),
@@ -232,7 +234,9 @@ fn load_more_adds_the_next_page_while_there_is_one() {
             cells: vec![json!("INITECH"), json!("Initech"), json!(null)],
         },
     ];
-    assert_eq!(table, TableState { columns: company_columns(), rows, has_more: false });
+    let content = TableContent::Rows;
+    let expected = TableState { columns: company_columns(), rows, has_more: false, content };
+    assert_eq!(table, expected);
     assert_eq!(enabled(&shell, Action::LoadMore), Some(false));
     assert_eq!(
         invoke(&mut shell, Action::LoadMore),
@@ -298,4 +302,54 @@ fn a_single_record_type_opens_its_form_directly() {
     assert_eq!(after.notice, Some(Notice { level: NoticeLevel::Info, text: "Saved.".into() }));
     assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![]);
     assert_eq!(shell.snapshot().route, Route::Home);
+}
+
+/// What the open screen's table has to show, if it has a table.
+fn content(shell: &Shell) -> Option<TableContent> {
+    shell.snapshot().table.map(|table| table.content)
+}
+
+/// At Company's list, its description come and its first page asked for (request 4).
+fn at_company_list_loading() -> Shell {
+    let mut shell = at_home(all_rights());
+    open(&mut shell, "company").unwrap();
+    let described = Answer::Described(Box::new(crate::support::company_description(all_rights())));
+    let first = Request::List { path: "companies".to_owned(), cursor: None };
+    assert_eq!(answer(&mut shell, 3, described), vec![effect(4, first)]);
+    shell
+}
+
+#[test]
+fn a_list_is_loading_until_a_page_comes_and_empty_only_after_one_with_no_rows() {
+    let mut shell = at_company_list_loading();
+    assert!(shell.snapshot().busy);
+    assert_eq!(content(&shell), Some(TableContent::Loading));
+    let page = Answer::Page { records: vec![], cursor: None };
+    assert_eq!(answer(&mut shell, 4, page), vec![]);
+    assert!(!shell.snapshot().busy);
+    assert_eq!(content(&shell), Some(TableContent::Empty));
+    // Loading again is not empty either, until the new page has come.
+    invoke(&mut shell, Action::Reload).unwrap();
+    assert_eq!(content(&shell), Some(TableContent::Loading));
+}
+
+#[test]
+fn a_list_whose_first_page_failed_is_failed_not_empty() {
+    let mut shell = at_company_list_loading();
+    assert_eq!(fail(&mut shell, 4, Failure::Unreachable), vec![]);
+    let failed = shell.snapshot();
+    assert_eq!(failed.notice, unreachable());
+    assert_eq!(failed.table.map(|table| table.content), Some(TableContent::Failed));
+    invoke(&mut shell, Action::Reload).unwrap();
+    assert_eq!(content(&shell), Some(TableContent::Loading));
+}
+
+#[test]
+fn home_is_loading_until_its_record_types_come() {
+    let mut shell = crate::support::filled_sign_in();
+    invoke(&mut shell, Action::SignIn).unwrap();
+    assert_eq!(answer(&mut shell, 1, Answer::SignedIn), vec![effect(2, Request::RecordTypes)]);
+    assert_eq!(content(&shell), Some(TableContent::Loading));
+    assert_eq!(answer(&mut shell, 2, Answer::RecordTypes(vec![])), vec![]);
+    assert_eq!(content(&shell), Some(TableContent::Empty));
 }

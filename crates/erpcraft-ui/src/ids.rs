@@ -15,6 +15,8 @@ pub const NOTICE_ID: &str = "notice";
 pub const REFUSAL_ID: &str = "refusal";
 /// A table row, with its index in the table: `(ROW_ID, index)`.
 pub const ROW_ID: &str = "row";
+/// What a table says when a load of it finished with no rows.
+pub const EMPTY_TABLE_ID: &str = "empty-table";
 
 /// The id of the input of the field `name`.
 pub fn field_id(name: &str) -> String {

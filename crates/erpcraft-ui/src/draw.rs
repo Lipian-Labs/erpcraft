@@ -6,7 +6,7 @@
 
 use erpcraft_ui_model::{
     Action, ActionState, Command, CommandError, FieldState, Notice, NoticeLevel, RowState,
-    SectionState, Snapshot, TableState,
+    SectionState, Snapshot, TableContent, TableState,
 };
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,7 +22,8 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::ids::{
-    BUSY_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id, field_id,
+    BUSY_ID, EMPTY_TABLE_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id, field_error_id,
+    field_id,
 };
 use crate::screens::Screens;
 use crate::text::{self, Editor};
@@ -214,7 +215,9 @@ fn checkbox(field: &FieldState, disabled: bool, cx: &Context<Screens>) -> AnyEle
         .into_any_element()
 }
 
-/// The table: a heading row, then a row per record, each opened by a click or by Enter.
+/// The table: a heading row, then a row per record, each opened by a click or by Enter. It says
+/// it is empty only when the model says a load finished with no rows: while the rows are still
+/// coming the busy indicator speaks for it, and after a failed load the notice does.
 fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
     let border = cx.theme().border;
     let heading = div()
@@ -231,7 +234,18 @@ fn table_view(table: &TableState, cx: &Context<Screens>) -> Div {
         .flex_col()
         .child(heading)
         .children(table.rows.iter().enumerate().map(|(index, row)| table_row(index, row, cx)))
-        .when(table.rows.is_empty(), |rows| rows.child(div().px_2().child(EMPTY_TABLE_TEXT)))
+        .when(table.content == TableContent::Empty, |rows| rows.child(empty_table()))
+}
+
+/// What an empty table says.
+fn empty_table() -> impl IntoElement {
+    div()
+        .id(EMPTY_TABLE_ID)
+        .role(Role::Status)
+        .test_support()
+        .aria_label(EMPTY_TABLE_TEXT)
+        .px_2()
+        .child(EMPTY_TABLE_TEXT)
 }
 
 /// One row of the table. It is a tab stop; a click or Enter sends `OpenRow` with its key.

@@ -4,7 +4,7 @@
 use erpcraft_api::{ApiError, ErrorCode, FieldKind, RecordTypeKind, RecordTypeSummary, Rights};
 use erpcraft_ui_model::{
     Action, Answer, ColumnState, Command, CommandError, Failure, FieldState, Notice, NoticeLevel,
-    Request, Route, RowState, SectionState, Shell, Snapshot, TableState,
+    Request, Route, RowState, SectionState, Shell, Snapshot, TableContent, TableState,
 };
 use serde_json::{Value, json};
 
@@ -149,6 +149,7 @@ fn home_snapshot() -> Snapshot {
             columns: vec![text_column("label", "Record type"), text_column("name", "Name")],
             rows: vec![row("company", "Company"), row("tenant_settings", "Tenant Settings")],
             has_more: false,
+            content: TableContent::Rows,
         }),
         actions: vec![act(Action::Reload, "Reload", true), act(Action::SignOut, "Sign out", true)],
     }
