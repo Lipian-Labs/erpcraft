@@ -73,27 +73,27 @@ type Delivered = ((i64, i64), (i64, String));
 #[derive(Debug, Clone, Copy)]
 enum Ending {
     /// It writes a change of its own after B has committed, then commits.
-    CommitsItsOwnChange,
+    CommitsItsOwn,
     /// It writes no audit row, then commits: no notification comes from its commit.
-    CommitsHavingWrittenNoChange,
+    CommitsHavingWrittenNone,
     /// It writes a change of its own after B has committed, then rolls back.
-    RollsBackItsOwnChange,
+    RollsBackItsOwn,
 }
 
 impl Ending {
     fn writes(self) -> bool {
-        !matches!(self, Self::CommitsHavingWrittenNoChange)
+        !matches!(self, Self::CommitsHavingWrittenNone)
     }
 
     fn commits(self) -> bool {
-        !matches!(self, Self::RollsBackItsOwnChange)
+        !matches!(self, Self::RollsBackItsOwn)
     }
 
     /// The changes delivered once A has ended, then the one written after, in order.
     fn delivered(self) -> Vec<Change> {
         match self {
-            Self::CommitsItsOwnChange => vec![OLDER, LATER, AFTER],
-            Self::CommitsHavingWrittenNoChange | Self::RollsBackItsOwnChange => vec![LATER, AFTER],
+            Self::CommitsItsOwn => vec![OLDER, LATER, AFTER],
+            Self::CommitsHavingWrittenNone | Self::RollsBackItsOwn => vec![LATER, AFTER],
         }
     }
 }
@@ -242,17 +242,17 @@ async fn held_back_until_the_older_transaction_ends(ending: Ending) {
 
 #[tokio::test]
 async fn a_later_change_waits_for_an_older_transaction_that_then_commits_its_own() {
-    held_back_until_the_older_transaction_ends(Ending::CommitsItsOwnChange).await;
+    held_back_until_the_older_transaction_ends(Ending::CommitsItsOwn).await;
 }
 
 #[tokio::test]
 async fn a_later_change_waits_for_an_older_transaction_that_commits_having_written_none() {
-    held_back_until_the_older_transaction_ends(Ending::CommitsHavingWrittenNoChange).await;
+    held_back_until_the_older_transaction_ends(Ending::CommitsHavingWrittenNone).await;
 }
 
 #[tokio::test]
 async fn a_later_change_waits_for_an_older_transaction_that_rolls_back_and_comes_alone() {
-    held_back_until_the_older_transaction_ends(Ending::RollsBackItsOwnChange).await;
+    held_back_until_the_older_transaction_ends(Ending::RollsBackItsOwn).await;
 }
 
 /// A long report: a `REPEATABLE READ, READ ONLY` transaction that has taken its snapshot and
