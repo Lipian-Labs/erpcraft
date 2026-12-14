@@ -13,7 +13,10 @@
 //!   hold an allowed record. An empty link passes, as in Frappe without its system setting
 //!   `apply_strict_user_permissions`, which ERPCraft does not have. Frappe's per-field
 //!   `ignore_user_permissions` is left out, so every link field counts.
-//! - Child rows are not checked (see the `record` module).
+//! - Child rows: a decision about a record does not read its rows' links (see the `record`
+//!   module). A write asks about each link its rows hold with [`row_link_allowed`], by step 2's
+//!   rule, as Frappe runs `check_user_permission_on_link_fields` over `doc.get_all_children()`:
+//!   the restrictions are the ones that apply on the parent's record type.
 //!
 //! Step 2 is also given on its own, as [`link_restrictions`], for a reader that shows stored link
 //! values without a whole record to decide on: a record's history hides an old link value the
@@ -69,6 +72,19 @@ pub fn link_restrictions(
             })
         })
         .collect()
+}
+
+/// `true` if `permissions` let a child row of a record of `record_type` link to the record `id`
+/// of record type `target`: step 2 of [`check_user_permissions`] for a row's link. As in Frappe,
+/// the restrictions that count are those applying on the parent's record type, not on the
+/// child's; a user not restricted on `target` there may link to any of its records.
+pub fn row_link_allowed(
+    permissions: &[UserPermission],
+    record_type: &RecordType,
+    (target, id): (&str, i64),
+) -> bool {
+    let allowed = allowed_ids(permissions, target, &record_type.name);
+    allowed.is_empty() || allowed.binary_search(&id).is_ok()
 }
 
 /// `Ok` if `permissions` let the user reach `record`, a record of `record_type`.
