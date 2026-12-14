@@ -27,10 +27,8 @@ fn currency_field(name: &str, label: &str) -> FormField {
 
 /// Tenant Settings with two links of its own and a grid whose rows each link to a currency.
 fn currency_settings_description() -> RecordTypeDescription {
-    let language = FormField {
-        kind: data(35),
-        ..currency_field("default_language", "Default Language")
-    };
+    let language =
+        FormField { kind: data(35), ..currency_field("default_language", "Default Language") };
     let rate = FormField { kind: data(20), ..currency_field("rate", "Rate") };
     let rates = FormField {
         kind: FieldKind::Table { child: "exchange_rate".to_owned() },
