@@ -137,6 +137,24 @@ pub struct TableState {
     pub rows: Vec<RowState>,
     /// Whether the server has more rows than are loaded.
     pub has_more: bool,
+    /// Which of loading, empty, rows or failed the table is in. A drawing layer says the list
+    /// is empty only for [`TableContent::Empty`], never while the rows are still coming.
+    pub content: TableContent,
+}
+
+/// What a [`TableState`] has to show, so a list still loading is not taken for an empty one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableContent {
+    /// No rows, and no load of them has finished since they were last asked for: the first
+    /// load, or a reload of a list that had none. The screen is `busy` meanwhile.
+    Loading,
+    /// The last load finished and gave no rows (or the last row was deleted since).
+    Empty,
+    /// `rows` holds rows to show, whether or not a reload is out or the last one failed.
+    Rows,
+    /// No rows, and the last load of them failed; the notice says why.
+    Failed,
 }
 
 /// A column of a [`TableState`].
