@@ -201,6 +201,10 @@ async fn a_row_whose_actor_does_not_fit_is_refused() {
         "INSERT INTO audit_log \
            (tenant_id, record_type, record_id, operation, system_actor, os_user, changes) \
          VALUES ($1, 'company', 1, 'create', 'erpcraft_admin', E'ana\\nroot', '{}')",
+        // The set-up program's name with no account: what the application role could write.
+        "INSERT INTO audit_log \
+           (tenant_id, record_type, record_id, operation, system_actor, changes) \
+         VALUES ($1, 'company', 1, 'create', 'erpcraft_admin', '{}')",
         // No actor at all, and two.
         "INSERT INTO security_events (tenant_id, event, user_id) \
          VALUES ($1, 'password_reset', 7)",

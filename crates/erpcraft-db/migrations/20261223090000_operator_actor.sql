@@ -39,7 +39,10 @@
 -- - Grants: the application role gets nothing new. Its INSERT stays on the columns the earlier
 --   migrations name, so it can write neither `os_user` nor a security event's `system_actor`:
 --   only the owner, which the set-up program acts as, writes an operator's row. Its table-wide
---   SELECT covers the new columns. The check at the end fails the migration otherwise.
+--   SELECT covers the new columns. The check at the end fails the migration otherwise. It may
+--   still name a `system_actor` in `audit_log`, as before, so a row under the set-up program's
+--   name must carry its account (`audit_log_set_up_program_names_its_account`): the application
+--   role cannot write one, and a record's history never shows a forged set-up row.
 --
 -- Personal data: an account name on the server's machine can name a person, so `os_user` is the
 -- one value in these tables that can be personal. It is kept on purpose: a row made with no
@@ -55,6 +58,10 @@ ALTER TABLE audit_log
     ADD COLUMN os_user varchar(255),
     ADD CONSTRAINT audit_log_os_user_of_system_actor
         CHECK (os_user IS NULL OR system_actor IS NOT NULL),
+    -- A row that says the set-up program made it names the account that ran it. The application
+    -- role cannot write `os_user`, so it cannot write a row under the set-up program's name.
+    ADD CONSTRAINT audit_log_set_up_program_names_its_account
+        CHECK (system_actor IS DISTINCT FROM 'erpcraft_admin' OR os_user IS NOT NULL),
     -- Not empty, and no ASCII control character (a line break would forge a second line in a
     -- listing of the log).
     ADD CONSTRAINT audit_log_os_user_shape
