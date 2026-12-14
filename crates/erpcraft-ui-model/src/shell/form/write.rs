@@ -3,6 +3,9 @@
 //! their outcomes, a write refused because the record changed since it was read, and a write
 //! whose outcome is not known, which Retry sends again exactly.
 //!
+//! A stored or single record's save sends back the link ids the record was read with, for the
+//! links it sends unchanged (`links`).
+//!
 //! A logical write runs from its first attempt until it resolves: an answer that settles it
 //! (success, or a refusal that stopped it), or the user giving it up. An answer to a retry that
 //! says nothing of the first attempt (`Unreachable`, a rate limit, `CannotRetry`) settles
@@ -24,7 +27,8 @@ use super::{FormScreen, SentWrite, Target, UnknownWrite};
 impl FormScreen {
     /// A new record: every field the user can fill. A stored one: only the changed fields. A
     /// single record type's record is replaced whole: the loaded record with the edits. A
-    /// stored or single record's write states the version it was read at.
+    /// stored or single record's write states the version it was read at, and carries the
+    /// `_links` entries the record was read with for the links it sends unchanged.
     pub(super) fn save_ask(&mut self) -> Option<Ask> {
         let description = self.description.as_deref()?;
         let path = description.path.clone();
@@ -39,12 +43,13 @@ impl FormScreen {
                 Request::Create { path, body }
             }
             Target::Existing(_) => {
-                let changes = self.changes(description);
+                let changes = self.with_read_links(self.changes(description));
                 Request::Update { path, record: self.record_target()?, changes, expect }
             }
             Target::Single => {
                 let mut body = self.loaded.clone().unwrap_or_default();
                 body.extend(self.changes(description));
+                let body = self.with_read_links(body);
                 Request::ReplaceSingle { path, body, expect }
             }
         };
