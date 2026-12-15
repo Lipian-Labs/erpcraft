@@ -77,7 +77,17 @@ A tenant may name its organisation's OpenID Connect provider (#102; the decision
 - **The callback is a page a browser opens.** It spends the state first, whatever comes with it. A state that is unknown, spent or expired gets a small HTML page that says to start again; every other outcome is a `303` to the client's port with the client's own state and either a one-time code or one word (`refused`, `not_linked`, `expired`, `unavailable`). Both carry `Referrer-Policy: no-referrer` and a policy that lets the browser load nothing, and the page repeats nothing from the request. A `HEAD` is refused, since answering it would spend the state. A request stopped before it gets there (over the rate limit, past the request timeout) is answered with an envelope, as everywhere.
 - **The provider's settings are read again in the callback.** If the tenant's provider was changed or removed meanwhile, the sign-in has expired.
 - **Causes are in the log only,** with the request id and the tenant's id: at `WARN` for a refusal, at `ERROR` when the provider is out of reach or something is set up wrongly. Of an error the provider sends, only a code known from the standards is logged, never its text.
-- **Secrets are files.** The database holds a name (1 to 128 letters, digits, `.`, `-` and `_`, not starting with a dot), checked again here so it can't leave `ERPCRAFT_SECRETS_DIR`. The file is read at each start and callback, so a changed secret needs no restart; at most 4 KiB of text, the line break at its end left out.
+- **Secrets are files** (read by erpcraft-secrets). The database holds a name (1 to 128 letters, digits, `.`, `-` and `_`, not starting with a dot), checked again there so it can't leave `ERPCRAFT_SECRETS_DIR`. The file is read at each start and callback, so a changed secret needs no restart; at most 4 KiB of text, the line break at its end left out.
+
+## Signing in through a directory
+
+A tenant's provider may instead be its organisation's LDAP directory (#103; the decisions and a diagram are in `docs/plan.md`, "Signing in through an organisation's directory"). `erpcraft-directory` speaks LDAP, `erpcraft-auth` keeps what is under way and decides who may sign in, and `src/auth/directory/` is the HTTP between them. `POST /api/v1/auth/directory/sign-in` takes the tenant, the directory user name and the password, and answers as signing in with a password does; it is behind the address gate with the other sign-in routes. `POST /api/v1/auth/methods` names the provider's kind (`directory`), so the client asks for a name and password instead of opening the browser.
+
+- **Answers:** `200` a session; `401 UNAUTHENTICATED` with the text of a wrong password for any refusal, an unknown tenant and a disabled user; `403 FORBIDDEN` for a right password whose account goes with no user; `404 NOT_FOUND` for a tenant whose provider is not a directory (and the browser's start refuses a directory tenant the same way); `429 RATE_LIMITED` over a limit; `503 UNAVAILABLE` when the directory can't be reached, is set up wrongly, or this server already has 32 directory requests under way.
+- **The password is an `erpcraft_secrets::Secret` from the moment the body is read,** wiped when dropped, and never logged; neither is the user name. A refusal's reason is logged at `DEBUG` without the name; the directory's failures, which name servers and never people, at `ERROR` through the response's log.
+- **The steps after the tenant is found run on a task of their own,** so a client that hangs up doesn't leave a sign-in begun and never finished (which would count as a failure for a minute).
+- **The service account's password and the CA certificates are files** in `ERPCRAFT_SECRETS_DIR`, read at each sign-in and refresh. With a CA file only those certificates are trusted for the directory; without one, the system's.
+- **A refresh of a directory session asks the directory first** whether the account is still open. Disabled, expired, locked or gone: the session ends and the refresh is refused as revoked. The directory can't be asked: the refresh goes on, and a warning is logged with the tenant's id only, so a directory that is down signs nobody out. A refresh token that is spent, expired or unknown is refused before any directory is asked.
 
 ## Attachments
 
@@ -166,7 +176,7 @@ The binary reads the environment. The database URL holds a password: it is never
 | `ERPCRAFT_FILES_SWEEP` | `off` | `on` to remove from the store the content no attachment row names any more, `off` to keep it (it only takes space; switched on later, the sweep removes what was queued). On risks one case until the store fences its deletes: a store delete that lands after its lock is gone (a database session lost during it, or a delete the store applies after reporting an error or a time-out) plus an upload of identical content before it lands loses that upload's content (see "Attachments") |
 | `ERPCRAFT_MCP` | `off` | `on` to serve agents at `/mcp`, `off` to leave the path a 404 |
 | `ERPCRAFT_PUBLIC_URL` | none | The address browsers reach this server at, as an origin (`https://erp.example.com`; plain `http` only for this machine). Needed by tenants that sign in through a provider, which sends the browser back to it; without it their start is a `503` |
-| `ERPCRAFT_SECRETS_DIR` | none | A folder with one file per secret, named as a provider's settings name it; needed by the same tenants |
+| `ERPCRAFT_SECRETS_DIR` | none | A folder with one file per secret, named as a provider's settings name it (a client secret, a directory's service account password, its CA certificates); needed by the same tenants |
 
 The server refuses to start when `ERPCRAFT_DATABASE_URL` would leave this machine without naming its `sslmode` (`sslmode=verify-full`, or a weaker mode on purpose): sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the server's password and every row in clear. It is erpcraft-admin's rule for its own URL, the same function (erpcraft-db's `check_tls`, called through `database_options` in `src/db/url.rs`), so the details are in erpcraft-db's README: a Unix socket, `localhost` and a loopback address need no mode; a `hostaddr` parameter, or a `PGHOSTADDR` inherited from the environment, that points at another machine needs one whatever the host says; a mode only in `PGSSLMODE` or after a `#` does not count. The error names what leaves the machine, never the URL.
 
@@ -224,8 +234,13 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/auth/provider/routes.rs` | What a tenant offers, the start and the finish |
 | `src/auth/provider/callback.rs` | Where the provider sends the browser back, and the word for each failure |
 | `src/auth/provider/browser.rs` | The callback's two answers: the redirect to the client, and the page |
-| `src/auth/provider/setup.rs` | A tenant's provider put together with this server's address and the secret |
-| `src/auth/provider/secret.rs` | Reading a secret from its file |
+| `src/auth/provider/setup.rs` | A tenant's provider put together with this server's address and the secret (read through erpcraft-secrets) |
+| `src/auth/directory/mod.rs` | Signing in through a directory: what each file holds |
+| `src/auth/directory/routes.rs` | The directory's sign-in route: begin, ask the directory, finish, on a task of its own |
+| `src/auth/directory/refresh.rs` | A refresh that asks the directory first for a session begun through it |
+| `src/auth/directory/setup.rs` | A tenant's directory put together with the service account's password and the CA certificates |
+| `src/auth/directory/gate.rs` | At most 32 directory requests at a time on this server |
+| `src/auth/directory/failure.rs` | `DirectoryFailure`: what goes wrong with a directory, and what the client is shown of it |
 | `src/auth/provider/failure.rs` | `ProviderFailure`: what goes wrong with a provider, and what the client is shown of it |
 | `src/rate_limit/mod.rs` | Re-exports the gates |
 | `src/rate_limit/counter.rs` | Buckets, the counter statement, `RateStatus` and its headers |
@@ -310,6 +325,9 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/auth_api.rs` | Sign-in, refresh, sign-out and their refusals |
 | `tests/provider_flow.rs` | Signing in through a made-up provider: the whole flow, and each part of it wrong, spent, missing or out of reach |
 | `tests/provider_accounts.rs` | Who may sign in through a provider and who may still use a password: links, linking windows, disabled users, local administrators, two tenants |
+| `tests/directory_sign_in_api.rs` | Signing in through a fake Active Directory over LDAPS: the session it starts, every refusal reading alike, an account with no user, a moved email, a server down, the limits under parallel guesses, a directory that is down, passwords off, another base, the routes of one kind refusing a tenant of the other, and nothing secret in an answer |
+| `tests/directory_refresh_api.rs` | Refreshing a directory session: an open account, one closed or removed at the directory, a directory that is down, a stolen spent token, and a password session in the same tenant |
+| `tests/common/directory_setup.rs` | The seeded tenant's directory set up as the owner, its secrets folder, and the requests of those two; the directory itself is erpcraft-directory's fake one |
 | `tests/common/provider_setup.rs` | The provider's rows in the database, the client and the browser of those two; the provider itself is erpcraft-oidc's test one |
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
 | `tests/changes_delay.rs` | The change feed behind a long transaction: a later commit's change held back while an older transaction with an id is open, then every change once and in order after it commits (with and without a change of its own) or rolls back; a read-only `REPEATABLE READ` snapshot holds nothing back; each test prints the delay |
