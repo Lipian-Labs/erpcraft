@@ -16,8 +16,9 @@ mod support;
 use std::error::Error as _;
 
 use erpcraft_api::ErrorDetail;
+use erpcraft_auth::AgentKeyId;
 use erpcraft_core::permissions::Refusal;
-use erpcraft_records::{Key, PageRequest, RecordError};
+use erpcraft_records::{Key, PageRequest, RecordError, Scope};
 use serde_json::json;
 use sqlx::PgConnection;
 
@@ -85,6 +86,27 @@ async fn creates_a_company_with_links_by_name_and_reads_it_back_by_name_and_id()
         .unwrap();
     assert_eq!(stored, usd_row(&db.pool, TENANT).await);
     assert_eq!(audit_operations(&mut conn, (TENANT, "company", id)).await, ["create"]);
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_write_through_an_agent_key_names_it_in_the_audit_row() {
+    let db = TestDb::new().await;
+    let mut conn = db.connect_as_app().await;
+    let records = records(platform());
+    let by_hand = scope(manager(&mut conn).await, "company");
+    let by_agent = Scope { agent: Some(AgentKeyId(5)), ..by_hand };
+    records.create(&mut conn, by_agent, lipian_labs()).await.unwrap();
+    let patch = body(json!({"tax_id": "X-1"}));
+    records.update(&mut conn, by_hand, (Key::Id(NEW_COMPANY), patch)).await.unwrap();
+    let keys: Vec<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT user_id, agent_key_id FROM audit_log ORDER BY id")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    let user = Some(by_hand.principal.user_id.0);
+    assert_eq!(keys, [(user, Some(5)), (user, None)]);
     drop(conn);
     db.drop_db().await;
 }

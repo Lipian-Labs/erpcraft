@@ -5,7 +5,8 @@
 //! operating-system account next to the change; only the tables' owner may, never the
 //! application role; the checks refuse a row whose actor does not fit; and the migration runs
 //! over the rows a database of before it holds, leaving them as they were.
-//! Built only with `--features postgres-tests`.
+//! An agent key made or revoked (`migrations/20261224090000_agent_keys.sql`) leaves a security
+//! event the same way. Built only with `--features postgres-tests`.
 //!
 //! The tests live here, not in erpcraft-audit, because they need this crate's migrated test
 //! databases (`common`), as `audit_log.rs` does.
@@ -16,10 +17,11 @@
 mod common;
 
 use erpcraft_audit::{
-    Actor, AuditLogError, Entry, Operator, record_by_operator, record_password_set_by_operator,
+    Actor, AgentKeyChange, AgentKeyEvent, AuditLogError, Entry, Operator,
+    record_agent_key_by_operator, record_by_operator, record_password_set_by_operator,
     record_tenant_created,
 };
-use erpcraft_auth::{TenantId, UserId};
+use erpcraft_auth::{AgentKeyId, TenantId, UserId};
 use erpcraft_core::audit::{Event, Record, Values};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -105,6 +107,7 @@ async fn an_operators_rows_name_the_program_and_the_account() {
     let entry = Entry {
         tenant,
         actor: operator.actor(),
+        agent: None,
         record_type: "user",
         record_id: USER.0,
         event: Event::Change { old, new },
@@ -142,6 +145,37 @@ async fn an_operators_rows_name_the_program_and_the_account() {
     assert_eq!(events, [(reset.0, reset.1, reset.2, actor.1, actor.2)]);
 }
 
+/// `change` made to key 5 of [`USER`].
+fn agent_key_event(change: AgentKeyChange) -> AgentKeyEvent {
+    AgentKeyEvent { tenant: TenantId(TENANT), user: USER, key: AgentKeyId(5), change }
+}
+
+#[tokio::test]
+async fn an_agent_key_made_and_revoked_leaves_an_event_each_naming_the_key() {
+    let db = TestDb::new().await;
+    let mut owner = db.pool.acquire().await.expect("a connection");
+    for change in [AgentKeyChange::Created, AgentKeyChange::Revoked] {
+        record_agent_key_by_operator(&mut owner, &agent_key_event(change), &operator())
+            .await
+            .expect("record the event");
+    }
+    let events = event_rows(&mut owner).await;
+    let keys: Vec<Option<i64>> =
+        sqlx::query_scalar("SELECT agent_key_id FROM security_events ORDER BY id")
+            .fetch_all(&mut *owner)
+            .await
+            .expect("read the keys");
+    drop(owner);
+    db.drop_db().await;
+
+    let by_operator = |event: &str| {
+        let (program, os_user) = (Some(PROGRAM.to_owned()), Some(OS_USER.to_owned()));
+        (event.to_owned(), USER.0, None, program, os_user)
+    };
+    assert_eq!(events, [by_operator("agent_key_created"), by_operator("agent_key_revoked")]);
+    assert_eq!(keys, [Some(5), Some(5)]);
+}
+
 #[tokio::test]
 async fn an_entry_of_another_actor_is_not_written_as_the_operators() {
     let db = TestDb::new().await;
@@ -153,6 +187,7 @@ async fn an_entry_of_another_actor_is_not_written_as_the_operators() {
         let entry = Entry {
             tenant: TenantId(TENANT),
             actor,
+            agent: None,
             record_type: "user",
             record_id: USER.0,
             event: created,
@@ -172,11 +207,13 @@ async fn the_application_role_cannot_write_an_operators_row() {
     let (operator, tenant) = (operator(), TenantId(TENANT));
     let tenant_row = record_tenant_created(&mut app, (tenant, "Forged"), &operator).await;
     let password_row = record_password_set_by_operator(&mut app, (tenant, USER), &operator).await;
+    let event = agent_key_event(AgentKeyChange::Created);
+    let agent_key_row = record_agent_key_by_operator(&mut app, &event, &operator).await;
     drop(app);
     let rows = (db.count("audit_log").await, db.count("security_events").await);
     db.drop_db().await;
 
-    for refused in [tenant_row.map(|_| ()), password_row] {
+    for refused in [tenant_row.map(|_| ()), password_row, agent_key_row] {
         let error = match refused {
             Err(AuditLogError::Database(error)) => error,
             other => panic!("expected a database refusal, got {other:?}"),
@@ -220,6 +257,14 @@ async fn a_row_whose_actor_does_not_fit_is_refused() {
          VALUES ($1, 'password_reset', 7, 'Set Up')",
         "INSERT INTO security_events (tenant_id, event, user_id, system_actor, os_user) \
          VALUES ($1, 'password_reset', 7, 'erpcraft_admin', '')",
+        // An agent key's event that names no key, one by a user, and a key on another event.
+        "INSERT INTO security_events (tenant_id, event, user_id, system_actor, os_user) \
+         VALUES ($1, 'agent_key_created', 7, 'erpcraft_admin', 'ana')",
+        "INSERT INTO security_events (tenant_id, event, user_id, actor_user_id, agent_key_id) \
+         VALUES ($1, 'agent_key_revoked', 7, 3, 5)",
+        "INSERT INTO security_events \
+           (tenant_id, event, user_id, system_actor, os_user, agent_key_id) \
+         VALUES ($1, 'password_reset', 7, 'erpcraft_admin', 'ana', 5)",
     ];
     for statement in statements {
         // The superuser holds every privilege: only the checks refuse.

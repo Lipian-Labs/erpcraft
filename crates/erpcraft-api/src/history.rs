@@ -24,6 +24,11 @@ pub struct HistoryEntry {
     pub operation: Operation,
     /// Who did it.
     pub actor: HistoryActor,
+    /// The agent key the change came through, by id, when an AI agent made it over MCP: `actor` is
+    /// then the user the key acts as. `null` when the change did not come through MCP, and when an
+    /// older server sent no such key.
+    #[serde(default)]
+    pub agent_key_id: Option<i64>,
     /// When, ISO 8601 in UTC (`2026-01-15T09:30:00Z`): the start of the transaction that made
     /// the change.
     pub at: String,
@@ -69,6 +74,7 @@ mod tests {
             record_name: Some("Acme".to_owned()),
             operation: Operation::Change,
             actor: HistoryActor::User { user_id: 3 },
+            agent_key_id: Some(5),
             at: "2026-12-11T10:00:00Z".to_owned(),
             changes: json!({"fields": [], "rows": []}),
             hidden: vec!["company".to_owned()],
@@ -81,6 +87,7 @@ mod tests {
                 "record_name": "Acme",
                 "operation": "change",
                 "actor": {"kind": "user", "user_id": 3},
+                "agent_key_id": 5,
                 "at": "2026-12-11T10:00:00Z",
                 "changes": {"fields": [], "rows": []},
                 "hidden": ["company"]
@@ -95,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_without_hidden_reads_as_nothing_hidden() {
+    fn an_older_servers_entry_reads_as_nothing_hidden_and_no_agent() {
         let older = json!({
             "id": 12,
             "record_name": null,
@@ -106,5 +113,9 @@ mod tests {
         });
         let entry = serde_json::from_value::<HistoryEntry>(older).unwrap();
         assert!(entry.hidden.is_empty());
+        assert_eq!(entry.agent_key_id, None);
+        // Sent as `null`, not left out, when the change came through no agent key.
+        let sent = serde_json::to_value(entry).unwrap();
+        assert_eq!(sent.get("agent_key_id"), Some(&serde_json::Value::Null));
     }
 }

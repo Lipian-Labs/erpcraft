@@ -4,13 +4,16 @@
 //! ([`Stored`]), and a page of a list ([`PageRequest`], [`Page`]).
 
 use erpcraft_api::{Record, RecordVersion};
-use erpcraft_auth::Principal;
+use erpcraft_auth::{AgentKeyId, Principal};
 
 /// Who asks, and for which record type.
 #[derive(Debug, Clone, Copy)]
 pub struct Scope<'a> {
     /// The user asking, and the tenant every query is limited to.
     pub principal: Principal,
+    /// The agent key the request came through, if any. It changes nothing about what the user may
+    /// do; the audit row of a change names it next to the user.
+    pub agent: Option<AgentKeyId>,
     /// The record type, by its name in the schema (`company`, not `companies`).
     pub record_type: &'a str,
 }

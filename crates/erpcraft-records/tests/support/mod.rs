@@ -42,7 +42,7 @@ pub fn body(value: Value) -> Record {
 
 /// `principal` asking about `record_type`.
 pub fn scope(principal: Principal, record_type: &str) -> Scope<'_> {
-    Scope { principal, record_type }
+    Scope { principal, agent: None, record_type }
 }
 
 /// Makes a user of `tenant` with the roles named, and returns who they are.

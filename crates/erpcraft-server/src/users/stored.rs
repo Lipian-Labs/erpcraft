@@ -28,7 +28,7 @@ const NAME_FIELD: &str = "name";
 
 /// The scope of a request about users: `principal`, on the User record type.
 pub(crate) fn user_scope(principal: Principal) -> Scope<'static> {
-    Scope { principal, record_type: USER_RECORD_TYPE }
+    Scope { principal, agent: None, record_type: USER_RECORD_TYPE }
 }
 
 /// User `id` of `principal`'s tenant, as the record routes show them, read with no permission
@@ -83,6 +83,7 @@ async fn audit(
     let entry = Entry {
         tenant: principal.tenant_id,
         actor: Actor::User(principal.user_id),
+        agent: None,
         record_type: USER_RECORD_TYPE,
         record_id,
         event,

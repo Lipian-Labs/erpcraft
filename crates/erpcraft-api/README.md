@@ -26,7 +26,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` and its HTTP status |
 | `src/links.rs` | `LINKS_KEY`, the key of a record's and a row's link ids, and the rules a write follows for them |
-| `src/history.rs` | A record's history route: `HistoryEntry`, `HistoryActor`, `HISTORY_SEGMENT` |
+| `src/history.rs` | A record's history route: `HistoryEntry` (with `agent_key_id`, the agent key a change came through, `null` when none), `HistoryActor`, `HISTORY_SEGMENT` |
 | `src/meta.rs` | The record type descriptions: `RecordTypeSummary`, `RecordTypeDescription`, `RecordTypeKind`, `Rights`, `FieldAccess`, `RECORD_TYPES_PATH` and `record_type_path` |
 | `src/views.rs` | The list and form views on the wire: `ListView`, `ListColumn`, `FormView`, `FormSection`, `FormField`, `FieldKind` (with `Unknown` for a newer server's field types) |
 | `src/list.rs` | `ListQuery`, `DEFAULT_LIMIT`, `MAX_LIMIT` |

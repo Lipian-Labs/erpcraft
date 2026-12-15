@@ -6,7 +6,7 @@
 //! write a sensitive field or a personal value by building the changes itself. The database sets
 //! the id and the time.
 
-use erpcraft_auth::{TenantId, UserId};
+use erpcraft_auth::{AgentKeyId, TenantId, UserId};
 use erpcraft_core::audit::{Diff, Event};
 use erpcraft_meta::{MAX_IDENTIFIER_LENGTH, Schema};
 use sqlx::PgConnection;
@@ -34,6 +34,9 @@ pub struct Entry<'a> {
     pub tenant: TenantId,
     /// Who acted.
     pub actor: Actor,
+    /// The agent key the change came through, if any: only next to [`Actor::User`], the user the
+    /// key acts as.
+    pub agent: Option<AgentKeyId>,
     /// The record's record type, a standalone one of the schema.
     pub record_type: &'a str,
     /// The record's id.
@@ -43,10 +46,12 @@ pub struct Entry<'a> {
 }
 
 const INSERT: &str = "INSERT INTO audit_log \
-     (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id";
+     (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes, \
+      agent_key_id) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9) RETURNING id";
 
-/// As [`INSERT`], with the operating-system account `$9` of the operator who acted.
+/// As [`INSERT`], with the operating-system account `$9` of the operator who acted in place of the
+/// agent key, which an operator's row never has.
 const INSERT_BY_OPERATOR: &str = "INSERT INTO audit_log \
      (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes, \
       os_user) \
@@ -58,8 +63,9 @@ const INSERT_BY_OPERATOR: &str = "INSERT INTO audit_log \
 ///
 /// # Errors
 /// [`AuditLogError::Diff`] for a record type the schema lacks or values that are not the
-/// record's, [`AuditLogError::InvalidSystemActor`], [`AuditLogError::Json`], or
-/// [`AuditLogError::Database`] (the caller's transaction is then aborted, and must roll back).
+/// record's, [`AuditLogError::InvalidSystemActor`], [`AuditLogError::AgentWithoutUser`],
+/// [`AuditLogError::Json`], or [`AuditLogError::Database`] (the caller's transaction is then
+/// aborted, and must roll back).
 pub async fn record(
     conn: &mut PgConnection,
     schema: &Schema,
@@ -70,7 +76,8 @@ pub async fn record(
 
 /// Writes the audit row for `entry`, with `os_user` in its own column when an operator acted
 /// (`operator.rs`). Without one the statement does not name the column at all: the application
-/// role may not insert it, not even as NULL.
+/// role may not insert it, not even as NULL. An entry with an agent key must be a user's, so an
+/// operator's never has one.
 ///
 /// # Errors
 /// As [`record`].
@@ -79,6 +86,9 @@ pub(crate) async fn write_row(
     schema: &Schema,
     (entry, os_user): (&Entry<'_>, Option<&str>),
 ) -> Result<Option<AuditId>, AuditLogError> {
+    if entry.agent.is_some() && !matches!(entry.actor, Actor::User(_)) {
+        return Err(AuditLogError::AgentWithoutUser);
+    }
     let diff = Diff::new(schema, entry.record_type)?;
     let Some(changes) = diff.changes(&entry.event)? else {
         return Ok(None);
@@ -97,7 +107,7 @@ pub(crate) async fn write_row(
         .bind(changes);
     let row = match os_user {
         Some(os_user) => row.bind(os_user),
-        None => row,
+        None => row.bind(entry.agent.map(|key| key.0)),
     };
     let id: i64 = row.fetch_one(conn).await?;
     Ok(Some(AuditId(id)))

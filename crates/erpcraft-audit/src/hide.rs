@@ -180,6 +180,7 @@ mod tests {
             record_name: Some("Test Co".to_owned()),
             operation: Operation::Change,
             actor: StoredActor::User(UserId(3)),
+            agent: None,
             recorded_at: Timestamp::from_unix_micros(RECORDED),
             changes: Changes { fields, rows: Vec::new() },
             hidden: Vec::new(),

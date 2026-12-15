@@ -164,7 +164,7 @@ pub(crate) async fn record_id(
         PathKey::Id(id) => return Ok(*id),
         PathKey::Name(name) => name,
     };
-    let scope = Scope { principal, record_type: &record.target.record_type };
+    let scope = Scope { principal, agent: None, record_type: &record.target.record_type };
     match state.records().read(conn, scope, Key::Name(name)).await {
         Ok(stored) => stored.id.ok_or(ServerError::Internal("a record read by name has no id")),
         Err(refusal @ RecordError::Refused(_)) => Err(ServerError::Hidden(refusal)),

@@ -50,9 +50,9 @@ pub(crate) async fn allow_type(
     }
 }
 
-/// Writes the audit row of `event` on record `record_id`, acted by `scope.principal`. A single
-/// record type's record has no id: it is keyed by its tenant alone, so its rows carry the
-/// tenant's id.
+/// Writes the audit row of `event` on record `record_id`, acted by `scope.principal`, through the
+/// agent key `scope.agent` if any. A single record type's record has no id: it is keyed by its
+/// tenant alone, so its rows carry the tenant's id.
 ///
 /// # Errors
 /// [`RecordError::Audit`]; the caller's transaction must then roll back.
@@ -64,6 +64,7 @@ pub(crate) async fn audit(
     let entry = Entry {
         tenant: scope.principal.tenant_id,
         actor: Actor::User(scope.principal.user_id),
+        agent: scope.agent,
         record_type: scope.record_type,
         record_id,
         event,

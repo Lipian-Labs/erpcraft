@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`record_security_event`]: one row in `security_events` for what changes an account's security
 //! without changing a field of its record (so the audit log has no row for it), on the caller's
-//! transaction. Today: a password set, as the user's own change or an administrator's reset.
+//! transaction. Today: a password set, as the user's own change or an administrator's reset. The
+//! table's other events, an agent key made or revoked, are only an operator's (`operator.rs`).
 //!
 //! The row holds the tenant, whose password was set, who set it and the time (the database's);
 //! never the password, its hash, its length or anything else derived from it, which
