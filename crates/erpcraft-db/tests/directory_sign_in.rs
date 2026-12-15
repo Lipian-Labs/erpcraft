@@ -292,6 +292,23 @@ async fn a_directory_changed_while_it_was_asked_starts_no_session() {
 }
 
 #[tokio::test]
+async fn a_directory_changed_while_it_was_asked_links_nobody() {
+    let f = Fixture::with_open_directory_link().await;
+    let attempt = f.begin_directory(USER_NAME).await.unwrap();
+    let other_servers = vec!["dc9.contoso.com".to_owned()];
+    f.set_directory(&directory(&other_servers, BASE_DN)).await.unwrap();
+    let identity = account(DIRECTORY_ID, Some(EMAIL));
+    let verified = DirectoryOutcome::Verified(&identity);
+    let refused = f.app.finish_directory_sign_in(attempt, verified).await;
+    assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
+    assert_eq!(f.db.count("provider_links").await, 0, "the old servers' word links nobody");
+    assert_eq!(f.db.count("directory_sign_ins").await, 0);
+    // Asked again, the directory there is now links them: the window is still open.
+    f.directory_sign_in_as(&identity).await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn an_identity_under_another_issuer_is_refused() {
     let f = Fixture::with_open_directory_link().await;
     let mut elsewhere = account(DIRECTORY_ID, Some(EMAIL));

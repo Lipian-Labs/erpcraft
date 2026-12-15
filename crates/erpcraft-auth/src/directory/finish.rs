@@ -10,7 +10,8 @@
 //!   Whatever was true before the directory was asked is looked at again under the user's and the
 //!   provider's locks: the user is enabled, the tenant's issuer is the identity's, and the
 //!   directory's settings are still the ones it was asked with (another base, kind, server list,
-//!   service account, secret or CA refuses the sign-in, which counts as nobody's guess). The time
+//!   service account, secret or CA refuses the sign-in, which links nobody and counts as
+//!   nobody's guess). The time
 //!   of the link, the record and the session is read once those locks are held. A right password
 //!   whose account goes with no user records a failure: otherwise it could be tried without end,
 //!   by somebody who learnt the password but not the user.
@@ -77,6 +78,10 @@ impl AuthService {
         // The provider's row is share-locked now, so what is read here holds until the commit.
         let current = self.sign_in_provider_on(&mut tx, tenant).await?;
         if !current.as_ref().is_some_and(|current| asks_the_same(current, &attempt.settings)) {
+            // A link made just now rests on the word of a directory no longer asked: it goes too.
+            tx.rollback().await?;
+            let mut tx = self.pool().begin().await?;
+            delete_under_way(&mut tx, attempt).await?;
             return not_counted(tx, AuthError::NoSignInProvider).await;
         }
         let recorded = Attempt { now, ..recorded(attempt, self) };
