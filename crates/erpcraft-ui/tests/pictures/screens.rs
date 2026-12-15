@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The screens the pictures show, each as `erpcraft-ui-model` would give it (its title, its
+//! actions and which of them are enabled), filled so that there is something to look at.
+
+use erpcraft_api::FieldKind;
+use erpcraft_ui_model::{
+    Action, ColumnState, FieldState, Route, RowState, SectionState, Snapshot, TableContent,
+    TableState,
+};
+use serde_json::json;
+
+use crate::snapshots::{action, company_form, company_list, field, sign_in_form};
+
+/// Every screen, under the name its pictures' files start with.
+pub fn all() -> [(&'static str, Snapshot); 4] {
+    [("sign-in", sign_in()), ("home", home()), ("list", list()), ("form", form())]
+}
+
+/// The sign-in form with the password still to type, so it cannot be sent yet.
+fn sign_in() -> Snapshot {
+    let mut snapshot = sign_in_form();
+    for state in snapshot.sections.iter_mut().flat_map(|section| section.fields.iter_mut()) {
+        state.required = true;
+        match state.name.as_str() {
+            "tenant" => state.value = json!("acme"),
+            "email" => state.value = json!("clerk@acme.example"),
+            _ => {}
+        }
+    }
+    snapshot.actions = vec![action(Action::SignIn, "Sign in", false)];
+    snapshot
+}
+
+/// The record types the user may see.
+fn home() -> Snapshot {
+    let column = |field: &str, label: &str| ColumnState {
+        field: field.to_owned(),
+        label: label.to_owned(),
+        kind: FieldKind::Text,
+    };
+    let row = |name: &str, label: &str| RowState {
+        key: name.to_owned(),
+        cells: vec![json!(label), json!(name)],
+    };
+    Snapshot {
+        route: Route::Home,
+        title: "Record types".to_owned(),
+        busy: false,
+        notice: None,
+        sections: Vec::new(),
+        table: Some(TableState {
+            columns: vec![column("label", "Record type"), column("name", "Name")],
+            rows: vec![
+                row("currency", "Currency"),
+                row("country", "Country"),
+                row("company", "Company"),
+                row("tenant_settings", "Tenant Settings"),
+                row("role", "Role"),
+                row("user", "User"),
+            ],
+            has_more: false,
+            content: TableContent::Rows,
+        }),
+        actions: vec![
+            action(Action::Reload, "Reload", true),
+            action(Action::SignOut, "Sign out", true),
+        ],
+    }
+}
+
+/// The list of companies, with more rows to load.
+fn list() -> Snapshot {
+    let mut snapshot = company_list();
+    if let Some(table) = &mut snapshot.table {
+        let more = [("Initech", "IN"), ("Sample Foods", "SF"), ("Umbrella Repairs", "UR")];
+        table.rows.extend(more.map(|(name, abbr)| RowState {
+            key: name.to_owned(),
+            cells: vec![json!(name), json!(abbr)],
+        }));
+        table.has_more = true;
+    }
+    snapshot.actions = vec![
+        action(Action::Back, "Back", true),
+        action(Action::Reload, "Reload", true),
+        action(Action::New, "New", true),
+        action(Action::LoadMore, "Load more", true),
+        action(Action::SignOut, "Sign out", true),
+    ];
+    snapshot
+}
+
+/// A company's form being edited: required fields, an abbreviation that is too long (so Save
+/// waits, and Reload too while there are changes), a checkbox, and a second section with a date
+/// and a select.
+fn form() -> Snapshot {
+    let mut snapshot = company_form();
+    snapshot.title = "Company: Acme Ltd".to_owned();
+    for state in snapshot.sections.iter_mut().flat_map(|section| section.fields.iter_mut()) {
+        match state.name.as_str() {
+            "company_name" => state.required = true,
+            "abbr" => {
+                state.required = true;
+                state.value = json!("ACME-LIMITED");
+                state.error = Some("Enter at most 10 characters.".to_owned());
+            }
+            "employees" => state.value = json!(42),
+            _ => {}
+        }
+    }
+    let methods = ["FIFO", "Moving Average"].map(str::to_owned).to_vec();
+    snapshot.sections.push(SectionState {
+        label: Some("Defaults".to_owned()),
+        fields: vec![
+            FieldState {
+                value: json!("2019-04-01"),
+                ..field("date_of_establishment", "Date of establishment", FieldKind::Date)
+            },
+            FieldState {
+                value: json!("Moving Average"),
+                ..field(
+                    "valuation_method",
+                    "Valuation method",
+                    FieldKind::Select { options: methods },
+                )
+            },
+        ],
+    });
+    snapshot.actions = vec![
+        action(Action::Back, "Back", true),
+        action(Action::Reload, "Reload", false),
+        action(Action::Save, "Save", false),
+        action(Action::Discard, "Discard", true),
+        action(Action::Delete, "Delete", true),
+        action(Action::SignOut, "Sign out", true),
+    ];
+    snapshot
+}
