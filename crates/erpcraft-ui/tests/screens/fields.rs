@@ -8,7 +8,8 @@ use erpcraft_ui_model::{Action, Effect, FieldState, Request, RequestId, SectionS
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Role, TestAppContext};
 
-use crate::support::{Script, company_form, field, open};
+use crate::snapshots::{company_form, field};
+use crate::support::{Script, open};
 
 /// A company's form whose name, currency (a select) and checkbox must be filled.
 fn required_form() -> Snapshot {

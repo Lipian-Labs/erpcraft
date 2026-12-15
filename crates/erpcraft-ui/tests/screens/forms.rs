@@ -13,7 +13,8 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Role, TestAppContext};
 use serde_json::json;
 
-use crate::support::{Script, action, company_form, field, open, sign_in_form};
+use crate::snapshots::{action, company_form, field, sign_in_form};
+use crate::support::{Script, open};
 
 #[gpui_kit::test]
 fn a_form_draws_its_title_fields_and_actions(cx: &mut TestAppContext) {

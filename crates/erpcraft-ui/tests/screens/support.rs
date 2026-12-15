@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The scripted model and backend the views' tests open the screens on, and the snapshots they
-//! show: a company's form, the list of companies and the sign-in form, written out by hand.
+//! The scripted model and backend the views' tests open the screens on.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use erpcraft_api::FieldKind;
 use erpcraft_ui::{Backend, Outcome, PendingOutcome, ScreenModel, Screens};
-use erpcraft_ui_model::{
-    Action, ActionState, Answer, ColumnState, Command, CommandError, Effect, Event, FieldState,
-    Route, RowState, SectionState, Snapshot, TableContent, TableState,
-};
+use erpcraft_ui_model::{Action, Answer, Command, CommandError, Effect, Event, Snapshot};
 use gpui_kit::base::Root;
 use gpui_kit::{AppContext as _, TestAppContext, WindowHandle, px, size};
-use serde_json::{Value, json};
 
 /// What reached the model and the backend.
 #[derive(Default)]
@@ -128,109 +122,4 @@ pub fn open(cx: &mut TestAppContext, script: Script) -> (WindowHandle<Root>, Rc<
         Root::new(screens, window, cx)
     });
     (window, log)
-}
-
-pub fn field(name: &str, label: &str, kind: FieldKind) -> FieldState {
-    FieldState {
-        name: name.to_owned(),
-        label: label.to_owned(),
-        kind,
-        value: Value::Null,
-        required: false,
-        read_only: false,
-        secret: false,
-        error: None,
-    }
-}
-
-pub fn action(action: Action, label: &str, enabled: bool) -> ActionState {
-    ActionState { action, label: label.to_owned(), enabled }
-}
-
-/// A company's form: a name, an abbreviation, a head count, a checkbox; Save, Discard and a
-/// disabled Delete.
-pub fn company_form() -> Snapshot {
-    Snapshot {
-        route: Route::Form { record_type: "company".to_owned(), name: Some("Acme Ltd".to_owned()) },
-        title: "Acme Ltd".to_owned(),
-        busy: false,
-        notice: None,
-        sections: vec![SectionState {
-            label: Some("Details".to_owned()),
-            fields: vec![
-                FieldState {
-                    value: json!("Acme Ltd"),
-                    ..field("company_name", "Company name", FieldKind::Data { max_length: 140 })
-                },
-                field("abbr", "Abbreviation", FieldKind::Data { max_length: 10 }),
-                field("employees", "Employees", FieldKind::Int),
-                FieldState {
-                    value: json!(true),
-                    ..field("is_group", "Is group", FieldKind::Check { default: false })
-                },
-            ],
-        }],
-        table: None,
-        actions: vec![
-            action(Action::Save, "Save", true),
-            action(Action::Discard, "Discard", true),
-            action(Action::Delete, "Delete", false),
-        ],
-    }
-}
-
-/// The list of companies: two rows.
-pub fn company_list() -> Snapshot {
-    let row = |key: &str, abbr: &str| RowState {
-        key: key.to_owned(),
-        cells: vec![json!(key), json!(abbr)],
-    };
-    Snapshot {
-        route: Route::List { record_type: "company".to_owned() },
-        title: "Companies".to_owned(),
-        busy: false,
-        notice: None,
-        sections: Vec::new(),
-        table: Some(TableState {
-            columns: vec![
-                ColumnState {
-                    field: "name".to_owned(),
-                    label: "Name".to_owned(),
-                    kind: FieldKind::Data { max_length: 140 },
-                },
-                ColumnState {
-                    field: "abbr".to_owned(),
-                    label: "Abbreviation".to_owned(),
-                    kind: FieldKind::Data { max_length: 10 },
-                },
-            ],
-            rows: vec![row("Acme Ltd", "AC"), row("Globex", "GX")],
-            has_more: false,
-            content: TableContent::Rows,
-        }),
-        actions: vec![action(Action::New, "New", true)],
-    }
-}
-
-/// The sign-in form.
-pub fn sign_in_form() -> Snapshot {
-    Snapshot {
-        route: Route::SignIn,
-        title: "Sign in".to_owned(),
-        busy: false,
-        notice: None,
-        sections: vec![SectionState {
-            label: None,
-            fields: vec![
-                field("tenant", "Tenant", FieldKind::Data { max_length: 140 }),
-                field("email", "Email", FieldKind::Data { max_length: 140 }),
-                FieldState {
-                    secret: true,
-                    ..field("password", "Password", FieldKind::Data { max_length: 140 })
-                },
-            ],
-        }],
-        table: None,
-        actions: vec![action(Action::SignIn, "Sign in", true)],
-    }
 }
