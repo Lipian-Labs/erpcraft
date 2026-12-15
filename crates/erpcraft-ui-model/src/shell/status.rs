@@ -13,6 +13,8 @@ pub(super) enum Purpose {
     SignIn,
     /// A sign-in through the provider, waiting for the browser.
     ProviderSignIn,
+    /// A sign-in with the directory's user name and password.
+    DirectorySignIn,
     /// The session is being ended.
     SignOut,
     /// The home screen's record types.

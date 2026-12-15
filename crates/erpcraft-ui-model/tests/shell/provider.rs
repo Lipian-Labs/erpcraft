@@ -6,6 +6,7 @@
 use erpcraft_ui_model::{
     Action, Answer, Command, CommandError, Effect, Failure, Notice, NoticeLevel,
     ProviderSignInError, Request, RequestId, Route, Shell, SignInMethods, SignInProvider,
+    SignInProviderKind,
 };
 use serde_json::json;
 
@@ -16,7 +17,8 @@ fn leave(shell: &mut Shell, name: &str) -> Result<Vec<Effect>, CommandError> {
 }
 
 fn methods(password: bool, provider: Option<&str>) -> Answer {
-    let provider = provider.map(|label| SignInProvider { label: label.to_owned() });
+    let provider = provider
+        .map(|label| SignInProvider { label: label.to_owned(), kind: SignInProviderKind::Browser });
     Answer::SignInMethods(SignInMethods { password, provider })
 }
 

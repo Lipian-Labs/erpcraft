@@ -7,6 +7,7 @@
 #![cfg(test)]
 
 mod changes;
+mod directory;
 mod feed;
 mod form;
 mod links;
