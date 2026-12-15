@@ -83,6 +83,9 @@ enum Mode {
     Silent,
     /// Answers every bind with `busy`.
     Busy,
+    /// Answers every bind with success and a diagnostic text that is not UTF-8, which ldap3
+    /// cannot read.
+    Garbled,
 }
 
 /// What every connection shares.
@@ -229,6 +232,12 @@ impl FakeDirectory {
     /// From now on, answers every bind with `busy` (`true`), or answers again.
     pub fn set_busy(&self, is_busy: bool) {
         self.shared.lock().mode = is_busy.then_some(Mode::Busy);
+    }
+
+    /// From now on, answers every bind with success in a result ldap3 cannot read (`true`), or
+    /// answers again.
+    pub fn set_garbled(&self, is_garbled: bool) {
+        self.shared.lock().mode = is_garbled.then_some(Mode::Garbled);
     }
 
     /// The DNs bound as, in order; never a password.

@@ -209,8 +209,10 @@ fn bind(shared: &Shared, connection: &mut Connection, op: StructureTag) -> Struc
     };
     shared.bound_as(&dn);
     connection.bound = None;
-    if shared.mode() == Mode::Busy {
-        return ber::result(1, 51, "busy");
+    match shared.mode() {
+        Mode::Busy => return ber::result(1, 51, "busy"),
+        Mode::Garbled => return ber::result_bytes(1, 0, b"\xff\xfe"),
+        Mode::Normal | Mode::Silent => {}
     }
     let (code, text) = if dn.eq_ignore_ascii_case(FakeDirectory::BIND_DN) {
         if password == FakeDirectory::BIND_PASSWORD.as_bytes() {

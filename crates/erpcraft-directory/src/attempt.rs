@@ -6,8 +6,11 @@
 //! service account, is final, since every server of the directory would say the same and each
 //! try counts towards a lock-out.
 
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use tokio::time::{Instant, timeout_at};
 
 use crate::account::{AccountState, DirectoryAccount, Ended};
@@ -86,11 +89,16 @@ pub(crate) async fn across_servers(
             failures.push(failed(Problem::BadServer));
             continue;
         };
+        let guarded = async {
+            unwound(attempt(context, &target, task))
+                .await
+                .unwrap_or(Outcome::Next(Problem::NotUnderstood(Step::Total)))
+        };
         let outcome = match deadline {
-            Some(deadline) => timeout_at(deadline, attempt(context, &target, task))
+            Some(deadline) => timeout_at(deadline, guarded)
                 .await
                 .unwrap_or(Outcome::Next(Problem::TimedOut(Step::Total))),
-            None => attempt(context, &target, task).await,
+            None => guarded.await,
         };
         match outcome {
             Outcome::Done(answer) => return Ok(answer),
@@ -141,6 +149,13 @@ impl<T> Outcome<T> {
             Self::Done(_) => Outcome::Next(Problem::NotUnderstood(Step::Total)),
         }
     }
+}
+
+/// `future`'s output, or `None` if it panicked. ldap3 panics on some answers it cannot read (a
+/// result whose text is not UTF-8, for one) in the caller's task: a server that sends one must
+/// not take the request that asked it down with it.
+pub(crate) async fn unwound<F: Future>(future: F) -> Option<F::Output> {
+    AssertUnwindSafe(future).catch_unwind().await.ok()
 }
 
 /// A problem that is no one server's.

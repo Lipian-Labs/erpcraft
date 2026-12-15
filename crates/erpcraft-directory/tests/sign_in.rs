@@ -280,6 +280,17 @@ async fn a_server_that_never_answers_is_waited_for_no_longer_than_the_limit() {
 }
 
 #[tokio::test]
+async fn an_answer_ldap3_cannot_read_signs_nobody_in_and_crashes_nothing() {
+    let fake = fake_with_ana(FakeKind::ActiveDirectory).await;
+    fake.set_garbled(true);
+    let problems = misconfigured(sign_in(&fake, AD_LDAPS, ("ana", ANA_PASSWORD)).await);
+    assert_eq!(problems, [Problem::NotUnderstood(Step::Total)]);
+    // The same client goes on working once the server answers properly.
+    fake.set_garbled(false);
+    assert!(sign_in(&fake, AD_LDAPS, ("ana", ANA_PASSWORD)).await.is_ok());
+}
+
+#[tokio::test]
 async fn a_refused_service_account_stops_at_the_first_server() {
     let first = fake_with_ana(FakeKind::ActiveDirectory).await;
     let second = fake_with_ana(FakeKind::ActiveDirectory).await;

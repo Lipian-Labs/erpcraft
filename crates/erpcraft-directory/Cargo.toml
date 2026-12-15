@@ -13,6 +13,9 @@ publish.workspace = true
 [dependencies]
 # The service account's password and the password typed, wiped when dropped.
 erpcraft-secrets = { path = "../erpcraft-secrets" }
+# A panic inside ldap3 (it has some on answers it cannot read) caught at the server it came from;
+# the futures-util ldap3 itself depends on.
+futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
 # LDAP (MIT or Apache-2.0). Without its default features (the blocking client and nothing else
 # we need); `tls-native` is the platform's TLS, as the rest of the workspace has it.
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-native"] }

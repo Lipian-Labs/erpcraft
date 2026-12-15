@@ -6,7 +6,7 @@ use std::fmt;
 
 use tokio::time::timeout;
 
-use crate::attempt::{Context, Outcome, email, look_up, service_connection, stable_id};
+use crate::attempt::{Context, Outcome, email, look_up, service_connection, stable_id, unwound};
 use crate::error::{Problem, Step};
 use crate::filter::{self, MAIL};
 use crate::server::target;
@@ -118,9 +118,13 @@ impl CheckReport {
 pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) -> CheckReport {
     let mut servers = Vec::new();
     for server in &context.directory.servers {
-        let problem = timeout(context.total, check_server(context, server))
-            .await
-            .unwrap_or(Some(Problem::TimedOut(Step::Total)));
+        let checked = async {
+            unwound(check_server(context, server))
+                .await
+                .unwrap_or(Some(Problem::NotUnderstood(Step::Total)))
+        };
+        let problem =
+            timeout(context.total, checked).await.unwrap_or(Some(Problem::TimedOut(Step::Total)));
         servers.push(ServerCheck { server: server.clone(), problem });
     }
     let user = match user_name {
@@ -129,9 +133,16 @@ pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) ->
             let working = servers.iter().find(|server| server.problem.is_none());
             Some(match working {
                 None => UserCheck::NoServer,
-                Some(server) => timeout(context.total, check_user(context, &server.server, name))
-                    .await
-                    .unwrap_or(UserCheck::Failed(Problem::TimedOut(Step::Total))),
+                Some(server) => {
+                    let checked = async {
+                        unwound(check_user(context, &server.server, name))
+                            .await
+                            .unwrap_or(UserCheck::Failed(Problem::NotUnderstood(Step::Total)))
+                    };
+                    timeout(context.total, checked)
+                        .await
+                        .unwrap_or(UserCheck::Failed(Problem::TimedOut(Step::Total)))
+                }
             })
         }
     };
