@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`CheckReport`]: what `erpcraft-admin sign-in-directory check` says of a directory. Every
+//! server is tried, not only until one answers, so an administrator sees each one's problem.
+
+use std::fmt;
+
+use tokio::time::timeout;
+
+use crate::attempt::{Context, Outcome, email, look_up, service_connection, stable_id};
+use crate::error::{Problem, Step};
+use crate::filter::{self, MAIL};
+use crate::server::target;
+use crate::settings::Directory;
+use crate::state::Assessment;
+
+/// What was found at each server, and of the person asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    /// Each server, in the order configured.
+    pub servers: Vec<ServerCheck>,
+    /// The person asked about, when one was.
+    pub user: Option<UserCheck>,
+}
+
+/// One server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerCheck {
+    /// The server as configured.
+    pub server: String,
+    /// The first thing that went wrong there: `None` when it was reached, its certificate was
+    /// trusted, the service account signed in and the base was found.
+    pub problem: Option<Problem>,
+}
+
+/// The person asked about, looked up at the first server that works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserCheck {
+    /// No server worked, so nobody was looked up.
+    NoServer,
+    /// The search failed.
+    Failed(Problem),
+    /// What the search found.
+    Found(UserLookup),
+}
+
+/// What the directory says of the person. Only the email is personal, and `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserLookup {
+    /// How many entries have the name: 0, 1, or 2 for "several".
+    pub entries: usize,
+    /// Whether the one entry has a usable stable id.
+    pub has_stable_id: bool,
+    /// How many `mail` values the one entry has.
+    pub mails: usize,
+    /// Its email, when it has exactly one that is usable: for the caller to compare with the
+    /// tenant's users, not to print.
+    pub email: Option<String>,
+    /// Whether it is disabled, expired and locked; `None` when the attribute could not be read.
+    pub disabled: Option<bool>,
+    /// See `disabled`.
+    pub expired: Option<bool>,
+    /// See `disabled`.
+    pub locked: Option<bool>,
+}
+
+impl fmt::Debug for UserLookup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserLookup")
+            .field("entries", &self.entries)
+            .field("has_stable_id", &self.has_stable_id)
+            .field("mails", &self.mails)
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("disabled", &self.disabled)
+            .field("expired", &self.expired)
+            .field("locked", &self.locked)
+            .finish()
+    }
+}
+
+impl UserLookup {
+    /// Whether this person could sign in: one entry, with a stable id, not closed in any way
+    /// that could be read, and nothing that could not.
+    pub fn can_sign_in(&self) -> bool {
+        self.entries == 1
+            && self.has_stable_id
+            && [self.disabled, self.expired, self.locked]
+                .iter()
+                .all(|answer| *answer == Some(false))
+    }
+}
+
+impl CheckReport {
+    /// Whether sign-in could work: some server works, and the person asked about, if any, could
+    /// sign in.
+    pub fn can_sign_in(&self) -> bool {
+        let any_server = self.servers.iter().any(|server| server.problem.is_none());
+        let user = match &self.user {
+            None => true,
+            Some(UserCheck::Found(lookup)) => lookup.can_sign_in(),
+            Some(UserCheck::NoServer | UserCheck::Failed(_)) => false,
+        };
+        any_server && user
+    }
+
+    /// The report when nothing could be tried at all.
+    pub(crate) fn failed_everywhere(directory: &Directory, problem: &Problem) -> Self {
+        let servers = directory
+            .servers
+            .iter()
+            .map(|server| ServerCheck { server: server.clone(), problem: Some(problem.clone()) })
+            .collect();
+        Self { servers, user: None }
+    }
+}
+
+/// Every server in turn, then the person at the first that works.
+pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) -> CheckReport {
+    let mut servers = Vec::new();
+    for server in &context.directory.servers {
+        let problem = timeout(context.total, check_server(context, server))
+            .await
+            .unwrap_or(Some(Problem::TimedOut(Step::Total)));
+        servers.push(ServerCheck { server: server.clone(), problem });
+    }
+    let user = match user_name {
+        None => None,
+        Some(name) => {
+            let working = servers.iter().find(|server| server.problem.is_none());
+            Some(match working {
+                None => UserCheck::NoServer,
+                Some(server) => timeout(context.total, check_user(context, &server.server, name))
+                    .await
+                    .unwrap_or(UserCheck::Failed(Problem::TimedOut(Step::Total))),
+            })
+        }
+    };
+    CheckReport { servers, user }
+}
+
+/// The first problem at `server`, or `None`.
+async fn check_server(context: &Context<'_>, server: &str) -> Option<Problem> {
+    let Some(target) = target(server, context.directory.security) else {
+        return Some(Problem::BadServer);
+    };
+    let mut connection = match service_connection::<()>(context, &target).await {
+        Ok(connection) => connection,
+        Err(outcome) => return Some(problem_of(outcome)),
+    };
+    connection.base_exists(&context.directory.base_dn).await.err()
+}
+
+/// What the directory at `server` says of `name`.
+async fn check_user(context: &Context<'_>, server: &str, name: &str) -> UserCheck {
+    let Some(target) = target(server, context.directory.security) else {
+        return UserCheck::Failed(Problem::BadServer);
+    };
+    let filter = filter::user_filter(context.directory.kind, name);
+    let found = match look_up::<()>(context, &target, &filter).await {
+        Ok(found) => found,
+        Err(outcome) => return UserCheck::Failed(problem_of(outcome)),
+    };
+    let mut lookup = UserLookup {
+        entries: found.entries.len(),
+        has_stable_id: false,
+        mails: 0,
+        email: None,
+        disabled: None,
+        expired: None,
+        locked: None,
+    };
+    if let [entry] = found.entries.as_slice() {
+        let [disabled, expired, locked] =
+            Assessment::of(context.directory.kind, entry, context.now).answers();
+        lookup = UserLookup {
+            has_stable_id: stable_id(context.directory, entry).is_some(),
+            mails: entry.values(MAIL).len(),
+            email: email(entry),
+            disabled,
+            expired,
+            locked,
+            ..lookup
+        };
+    }
+    UserCheck::Found(lookup)
+}
+
+/// The problem a failed try names.
+fn problem_of<T>(outcome: Outcome<T>) -> Problem {
+    match outcome {
+        Outcome::Stop(problem) | Outcome::Next(problem) => problem,
+        // Neither comes from connecting and binding as the service account.
+        Outcome::Done(_) | Outcome::Refused(_) => Problem::NotUnderstood(Step::ServiceBind),
+    }
+}
