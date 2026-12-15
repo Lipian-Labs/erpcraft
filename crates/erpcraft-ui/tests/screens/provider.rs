@@ -6,11 +6,17 @@
 use erpcraft_ui::{BUSY_ID, NOTICE_ID, action_id, field_id};
 use erpcraft_ui_model::{Action, Command, Effect, Event, Request, RequestId};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
 use serde_json::json;
 
 use crate::snapshots::{sign_in_form, sign_in_with_provider, waiting_for_browser};
 use crate::support::{Script, open};
+
+/// Makes `window` the active one: only an active window says that a field lost the focus.
+fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+}
 
 fn leave(name: &str) -> Command {
     Command::LeaveField { name: name.to_owned() }
@@ -19,6 +25,7 @@ fn leave(name: &str) -> Command {
 #[gpui_kit::test]
 fn leaving_a_field_sends_leave_field_and_keeps_the_typed_password(cx: &mut TestAppContext) {
     let (window, log) = open(cx, Script::showing(sign_in_form()));
+    activate(window.into(), cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(field_id("password"), cx);
@@ -50,6 +57,7 @@ fn leaving_the_tenant_field_runs_the_question_it_asks(cx: &mut TestAppContext) {
     };
     let script = Script { reply: Ok(vec![effect.clone()]), ..Script::showing(sign_in_form()) };
     let (window, log) = open(cx, script);
+    activate(window.into(), cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(field_id("tenant"), cx);

@@ -98,7 +98,8 @@ impl CallbackListener {
     /// `request_time`, and gives what it brought. The listener is closed when this returns.
     ///
     /// # Errors
-    /// The system's, when a connection could not be accepted.
+    /// The system's, when the listener itself fails. A connection broken off before it was
+    /// accepted is passed over.
     pub(crate) async fn wait(
         self,
         secrets: Arc<ProviderSecrets>,
@@ -112,16 +113,22 @@ impl CallbackListener {
             match next {
                 Either::Left(Some(callback)) => return Ok(callback),
                 Either::Left(None) => {}
-                Either::Right(accepted) => {
-                    let (stream, _) = accepted?;
-                    // One too many is dropped, which closes it.
-                    if connections.len() < MAX_CONNECTIONS {
-                        connections.spawn(serve(stream, Arc::clone(&secrets), request_time));
-                    }
+                // One too many is dropped, which closes it.
+                Either::Right(Ok((stream, _))) if connections.len() < MAX_CONNECTIONS => {
+                    connections.spawn(serve(stream, Arc::clone(&secrets), request_time));
                 }
+                Either::Right(Ok(_)) => {}
+                Either::Right(Err(error)) if is_one_connections(&error) => {}
+                Either::Right(Err(error)) => return Err(error),
             }
         }
     }
+}
+
+/// Whether `error`, from accepting a connection, is about that connection alone: whoever made it
+/// broke it off before it was accepted. The listener is sound and waits on.
+fn is_one_connections(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset)
 }
 
 /// What the next connection to finish brought, if anything; waits for ever while none is being
@@ -133,7 +140,7 @@ async fn next_finished(connections: &mut JoinSet<Option<Callback>>) -> Option<Ca
     match connections.join_next().await {
         Some(Ok(callback)) => callback,
         // A connection's task that ended otherwise brought nothing.
-        Some(Err(_ended)) | None => None,
+        Some(Err(_)) | None => None,
     }
 }
 
@@ -346,6 +353,14 @@ mod tests {
 
     fn head(line: &str) -> Vec<u8> {
         format!("{line}\r\nHost: 127.0.0.1").into_bytes()
+    }
+
+    #[test]
+    fn a_connection_broken_off_early_does_not_end_the_wait() {
+        let is_passed_over = |kind: io::ErrorKind| is_one_connections(&kind.into());
+        assert!(is_passed_over(io::ErrorKind::ConnectionAborted));
+        assert!(is_passed_over(io::ErrorKind::ConnectionReset));
+        assert!(!is_passed_over(io::ErrorKind::OutOfMemory));
     }
 
     #[test]

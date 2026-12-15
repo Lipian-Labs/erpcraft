@@ -121,7 +121,7 @@ impl ClientBackend {
 
     /// The attempt for a request that needs no session: sign-in, sign-out, the methods, a
     /// sign-in through the provider. Any other request is given back.
-    fn unbound(&self, id: RequestId, request: Request) -> Result<Attempt, Request> {
+    fn unbound(&self, id: RequestId, request: Request) -> Result<Attempt, Box<Request>> {
         let client = self.client.clone();
         let turn = Arc::clone(&self.sign_ins);
         match request {
@@ -138,7 +138,7 @@ impl ClientBackend {
                 };
                 Ok(Attempt::Provider { id, job, flows: Arc::clone(&self.flows) })
             }
-            other => Err(other),
+            other => Err(Box::new(other)),
         }
     }
 
@@ -154,7 +154,7 @@ impl ClientBackend {
         let Effect { id, request, retry_of } = effect;
         let request = match self.unbound(id, request) {
             Ok(attempt) => return Ok(attempt),
-            Err(request) => request,
+            Err(request) => *request,
         };
         let client = self.client.bound().map_err(|error| call_failure(&error, Kind::Read))?;
         let mut guard = Guard {
