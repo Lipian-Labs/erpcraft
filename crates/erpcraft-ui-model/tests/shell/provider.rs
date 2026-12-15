@@ -153,7 +153,12 @@ fn a_failed_question_changes_nothing_and_leaving_again_asks_again() {
     assert_eq!(fail(&mut shell, 1, Failure::Unreachable), vec![]);
     assert_eq!(shell.snapshot(), before);
     assert_eq!(shell.snapshot().notice, None);
-    assert_eq!(leave(&mut shell, "tenant").unwrap(), vec![effect(2, lookup("acme"))]);
+    // Leaving any field asks again: the user need not go back to the tenant's.
+    assert_eq!(leave(&mut shell, "email").unwrap(), vec![effect(2, lookup("acme"))]);
+    fail(&mut shell, 2, Failure::Unreachable);
+    assert_eq!(leave(&mut shell, "password").unwrap(), vec![effect(3, lookup("acme"))]);
+    answer(&mut shell, 3, methods(false, Some("Contoso")));
+    assert_eq!(enabled(&shell, Action::SignInWithProvider), Some(true));
 }
 
 #[test]

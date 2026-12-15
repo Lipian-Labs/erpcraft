@@ -181,10 +181,13 @@ async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, Unread> {
         };
         head.extend_from_slice(arrived);
         if let Some(end) = head.windows(HEAD_END.len()).position(|window| window == HEAD_END) {
+            if end > MAX_HEAD_BYTES {
+                return Err(Unread::TooLarge);
+            }
             head.truncate(end);
             return Ok(head);
         }
-        if head.len() > MAX_HEAD_BYTES {
+        if head.len() > MAX_HEAD_BYTES.saturating_add(HEAD_END.len()) {
             return Err(Unread::TooLarge);
         }
     }
@@ -429,6 +432,31 @@ mod tests {
             assert!(head.contains(&format!("\r\nContent-Length: {}\r\n", body.len())), "{head}");
         }
         assert!(Page::Done.answer().contains("You can close this window"));
+    }
+
+    /// What reading a request head of `length` bytes, then its end, gives: its length.
+    async fn read_head_of(length: usize) -> Result<usize, Unread> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            let request = [vec![b'a'; length], HEAD_END.to_vec()].concat();
+            std::io::Write::write_all(&mut stream, &request).unwrap();
+            stream
+        });
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let read = read_head(&mut stream).await;
+        drop(sender.join().unwrap());
+        read.map(|head| head.len())
+    }
+
+    #[test]
+    fn a_head_too_long_is_refused_though_its_end_came_with_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let longest = runtime.block_on(read_head_of(MAX_HEAD_BYTES));
+        assert!(matches!(longest, Ok(MAX_HEAD_BYTES)));
+        let longer = runtime.block_on(read_head_of(MAX_HEAD_BYTES + 1));
+        assert!(matches!(longer, Err(Unread::TooLarge)));
     }
 
     #[test]

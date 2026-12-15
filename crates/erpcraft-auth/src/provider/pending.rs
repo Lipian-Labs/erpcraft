@@ -94,7 +94,6 @@ impl AuthService {
     ) -> Result<PendingProviderSignIn, AuthError> {
         let unknown = || AuthError::TokenRefused(TokenRefusal::Unknown);
         let (tenant, hash) = read_state(state).ok_or_else(unknown)?;
-        let now = self.now();
         let row: Option<TakenRow> = sqlx::query_as(TAKE)
             .bind(tenant.0)
             .bind(hash.to_bytes())
@@ -102,7 +101,7 @@ impl AuthService {
             .await?;
         let (issuer, nonce, code_verifier, client_challenge, client_state, port, expires_at) =
             row.ok_or_else(unknown)?;
-        if now >= Timestamp::from_unix_micros(expires_at) {
+        if self.now() >= Timestamp::from_unix_micros(expires_at) {
             return Err(AuthError::TokenRefused(TokenRefusal::Expired));
         }
         Ok(PendingProviderSignIn {

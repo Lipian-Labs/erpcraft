@@ -13,13 +13,15 @@ use super::types::SubjectClaim;
 /// The longest issuer `sign_in_providers.issuer` holds.
 const MAX_ISSUER_CHARS: usize = 255;
 
-/// Microsoft Entra ID's host.
-const ENTRA_HOST: &str = "login.microsoftonline.com";
+/// Microsoft Entra ID's hosts: the global service, and the separate ones for the United States'
+/// government and for China. `erpcraft-oidc` (`token/directory.rs`) knows the same three.
+const ENTRA_HOSTS: [&str; 3] =
+    ["login.microsoftonline.com", "login.microsoftonline.us", "login.partner.microsoftonline.cn"];
 
 /// What people call Entra ID's accounts.
 const ENTRA_LABEL: &str = "Microsoft";
 
-/// The first path segments, on Entra's host, that stand for more than one organisation. The last
+/// The first path segments, on Entra's hosts, that stand for more than one organisation. The last
 /// is the directory id of all personal accounts, what `consumers` stands for.
 const ENTRA_SHARED: [&str; 4] =
     ["common", "organizations", "consumers", "9188040d-6c67-4c5b-b112-36a304b66dad"];
@@ -37,7 +39,7 @@ pub(super) fn check_issuer(issuer: &str) -> Result<SubjectClaim, ProviderFieldEr
     if issuer.chars().count() > MAX_ISSUER_CHARS {
         return Err(ProviderFieldError::Issuer);
     }
-    if url.host_str() != Some(ENTRA_HOST) {
+    if !url.host_str().is_some_and(is_entra) {
         return Ok(SubjectClaim::Sub);
     }
     let directory = url.path_segments().and_then(|mut segments| segments.next()).unwrap_or("");
@@ -52,7 +54,12 @@ pub(super) fn check_issuer(issuer: &str) -> Result<SubjectClaim, ProviderFieldEr
 pub(super) fn default_label(issuer: &str) -> Option<String> {
     let url = Url::parse(issuer).ok()?;
     let host = url.host_str()?;
-    Some(if host == ENTRA_HOST { ENTRA_LABEL.to_owned() } else { host.to_owned() })
+    Some(if is_entra(host) { ENTRA_LABEL.to_owned() } else { host.to_owned() })
+}
+
+/// Whether `host` is one of Entra ID's.
+fn is_entra(host: &str) -> bool {
+    ENTRA_HOSTS.contains(&host)
 }
 
 /// Whether the parser would write `url` as it was typed, but for the `/` it adds to a bare host.
@@ -81,8 +88,16 @@ mod tests {
 
     #[test]
     fn an_entra_directory_is_named_by_oid_and_any_other_provider_by_sub() {
-        let entra = "https://login.microsoftonline.com/5f0c1d8e-0000-4000-8000-000000000001/v2.0";
-        assert_eq!(check_issuer(entra), Ok(SubjectClaim::Oid));
+        for host in [
+            "login.microsoftonline.com",
+            "login.microsoftonline.us",
+            "login.partner.microsoftonline.cn",
+        ] {
+            let entra = format!("https://{host}/5f0c1d8e-0000-4000-8000-000000000001/v2.0");
+            assert_eq!(check_issuer(&entra), Ok(SubjectClaim::Oid), "{host}");
+            let shared = format!("https://{host}/common/v2.0");
+            assert_eq!(check_issuer(&shared), Err(ProviderFieldError::SharedIssuer), "{host}");
+        }
         for other in [
             "https://accounts.example.com",
             "https://id.example/realms/acme",

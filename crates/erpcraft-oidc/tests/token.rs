@@ -94,9 +94,10 @@ async fn with_object_ids_the_subject_is_the_object_id_in_the_issuers_directory()
     let stage = Stage::new().await;
     let mut claims = stage.good_claims();
     claims.as_object_mut().unwrap().remove("email_verified");
-    let token = stage.key.token(&claims);
-    let identity = stage.redeem_as(SubjectSource::Oid, &token).await.unwrap();
-    assert_eq!(identity.subject, OBJECT_ID);
+    let unsaid = stage.redeem_as(SubjectSource::Oid, &stage.key.token(&claims)).await.unwrap();
+    assert_eq!((unsaid.subject.as_str(), unsaid.verified_email), (OBJECT_ID, None));
+    claims["xms_edov"] = json!(true);
+    let identity = stage.redeem_as(SubjectSource::Oid, &stage.key.token(&claims)).await.unwrap();
     assert_eq!(identity.verified_email.as_deref(), Some(EMAIL));
     claims["tid"] = json!(DIRECTORY.replace('8', "9"));
     let outcome = stage.redeem_as(SubjectSource::Oid, &stage.key.token(&claims)).await;

@@ -8,7 +8,7 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 
 use super::claims::Claims;
-use super::directory::{denies_email_domain, directory_of, vouches_for_emails};
+use super::directory::{directory_of, says_domain_is_verified, says_it_entras_way};
 use crate::client::Provider;
 use crate::error::TokenRefusal;
 use crate::time::UnixTime;
@@ -140,15 +140,15 @@ fn usable_subject<'a>(
     if is_usable { Ok(subject) } else { Err(TokenRefusal::BadSubject) }
 }
 
-/// The email, if it is verified: the token says so, or it says nothing of it and comes from one
-/// organisation's directory at Entra ID, which never says.
+/// The email, if the token says it is verified: with `email_verified`, or, from one organisation's
+/// directory at Entra ID, which never sends that, with its own claim about the email's domain.
 fn verified_email(claims: &Claims, provider: &Provider) -> Option<String> {
     let is_verified = match &claims.email_verified {
         Some(stated) => *stated == Value::Bool(true),
         None => {
             provider.subject == SubjectSource::Oid
-                && vouches_for_emails(&provider.issuer)
-                && !denies_email_domain(claims)
+                && says_it_entras_way(&provider.issuer)
+                && says_domain_is_verified(claims)
         }
     };
     let email = claims.email.as_deref().filter(|_| is_verified)?;
@@ -282,11 +282,21 @@ mod tests {
         for not in [None, Some(json!(false)), Some(json!("true")), Some(json!(1))] {
             assert_eq!(email(SubjectSource::Sub, not.clone()), None, "{not:?}");
         }
-        // Entra ID says nothing of it; were it to say no, that would be no.
-        assert_eq!(email(SubjectSource::Oid, None), ana);
-        assert_eq!(email(SubjectSource::Oid, Some(json!(false))), None);
-        let denied = Claims { xms_edov: Some(json!(false)), ..good(SubjectSource::Oid) };
-        assert_eq!(outcome(denied, SubjectSource::Oid).unwrap().verified_email, None);
+    }
+
+    #[test]
+    fn an_entra_email_counts_only_when_its_domain_is_said_to_be_verified() {
+        let email = |subject, change: fn(&mut Claims)| {
+            let mut claims = Claims { xms_edov: Some(json!(true)), ..good(subject) };
+            change(&mut claims);
+            outcome(claims, subject).unwrap().verified_email
+        };
+        let oid = SubjectSource::Oid;
+        assert_eq!(email(oid, |_| ()).as_deref(), Some("ana@example.com"));
+        assert_eq!(email(oid, |claims| claims.xms_edov = None), None, "it does not say");
+        assert_eq!(email(oid, |claims| claims.xms_edov = Some(json!(false))), None);
+        assert_eq!(email(oid, |claims| claims.email_verified = Some(json!(false))), None);
+        assert_eq!(email(SubjectSource::Sub, |_| ()), None, "only Entra ID's word for it");
     }
 
     #[test]

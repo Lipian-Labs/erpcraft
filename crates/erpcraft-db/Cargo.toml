@@ -133,6 +133,10 @@ name = "sign_in_providers"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "provider_races"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "local_administrators"
 required-features = ["postgres-tests"]
 

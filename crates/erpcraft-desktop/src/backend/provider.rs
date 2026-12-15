@@ -9,7 +9,9 @@
 //!   stops at once and its listener closes. One whose code came back exchanges it only if the
 //!   switch is still off, checked after it has the sign-in turn (below); one whose exchange was
 //!   already on the wire when the switch went on ends the session the exchange made: forgotten
-//!   here at once, and the server asked to end it.
+//!   here at once, and the server asked to end it. One that had ended, its answer not yet taken by
+//!   the screen, has its session ended by the cancel itself: the turn remembers which sign-in made
+//!   the session the client has.
 //! - **One sign-in at a time.** Exchanging a code installs a session in the client, as a
 //!   password sign-in and a sign-out change it. Each of the three holds the backend's sign-in
 //!   turn (an async mutex) while it does, so a sign-in given up while its exchange was on the
@@ -99,6 +101,8 @@ impl ProviderFlows {
 
 /// One sign-in through the provider, as its task needs it.
 pub(crate) struct ProviderJob {
+    /// Its request number.
+    pub(crate) id: RequestId,
     /// The plain client: the exchange installs the session in it.
     pub(crate) client: Client,
     /// The tenant's name.
@@ -107,8 +111,8 @@ pub(crate) struct ProviderJob {
     pub(crate) settings: Arc<ProviderSettings>,
     /// Its cancel switch.
     pub(crate) cancel: watch::Receiver<bool>,
-    /// The backend's sign-in turn.
-    pub(crate) sign_ins: Arc<tokio::sync::Mutex<()>>,
+    /// The backend's sign-in turn, with the sign-in that made the client's session.
+    pub(crate) sign_ins: Arc<tokio::sync::Mutex<Option<RequestId>>>,
 }
 
 impl ProviderJob {
@@ -155,7 +159,7 @@ impl ProviderJob {
     /// was given up, and, given up while the exchange was on the wire, ending the session it
     /// made.
     async fn finish(&self, code: &str, secrets: &ProviderSecrets) -> Outcome {
-        let _turn = self.sign_ins.lock().await;
+        let mut made_by = self.sign_ins.lock().await;
         if is_on(&self.cancel) {
             return Err(Failure::Unreachable);
         }
@@ -168,8 +172,10 @@ impl ProviderJob {
             // waits for the turn. The client forgets it whatever the server answers; a session
             // the server did not end ends there when its tokens expire.
             let _revoked = self.client.sign_out().await.is_ok();
+            *made_by = None;
             return Err(Failure::Unreachable);
         }
+        *made_by = Some(self.id);
         Ok(Answer::SignedIn)
     }
 }

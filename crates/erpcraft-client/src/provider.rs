@@ -241,7 +241,11 @@ mod tests {
             "expires_at": "2026-12-15T10:05:00Z",
         });
         let server = serve(listener, vec![Canned::ok("", envelope(&started))]);
-        let secrets = ProviderSecrets::random().unwrap();
+        // The verifier and its challenge of RFC 7636, appendix B.
+        let secrets = ProviderSecrets {
+            verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_owned(),
+            state: "A".repeat(43),
+        };
         let answer = client.start_provider_sign_in("acme", 49152, &secrets).await.unwrap();
         assert_eq!(answer.authorization_url, "https://login.example/authorize?x=1");
         let sent = server.join().unwrap();
@@ -251,7 +255,7 @@ mod tests {
             "tenant": "acme",
             "port": 49152,
             "state": secrets.state(),
-            "code_challenge": code_challenge(&secrets.verifier),
+            "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
         });
         assert_eq!(sent_json(&sent[0].body), expected);
         assert!(!sent[0].body.contains(&secrets.verifier), "the verifier stays here until finish");
