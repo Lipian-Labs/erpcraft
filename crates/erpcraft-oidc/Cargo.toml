@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-oidc"
+description = "Sign-in through an organisation's OpenID Connect provider: its published document and keys, the code exchange and the id token checked in full."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The PKCE challenge is base64url; the version reqwest and jsonwebtoken use.
+base64 = "0.23"
+# The id token's header and signature. Without its default features (PEM reading) and without
+# either of its signature back ends: `rust_crypto` brings the `rsa` crate, which has an open
+# advisory, and `aws_lc_rs` needs a C build. `src/crypto.rs` gives it a back end over `ring`.
+jsonwebtoken = { version = "12.0.0", default-features = false }
+# HTTPS over the platform's TLS, the same reqwest and TLS as erpcraft-files and erpcraft-client.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+# Signature checks and SHA-256: the `ring` the workspace already builds (through erpcraft-files).
+ring = "0.17.14"
+# The provider's documents and the token's claims.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The nonce is compared in constant time.
+subtle = "2.6.1"
+thiserror = "2"
+# One fetch at a time for each provider's document and keys.
+tokio = { version = "1.54.1", features = ["sync"] }
+# The provider's addresses, and form-encoded bodies; already here through reqwest.
+url = "2.5.9"
+# The client secret and the tokens are wiped from memory when dropped.
+zeroize = "1.8.2"
+
+[dev-dependencies]
+# The made-up provider the tests sign in at, on loopback.
+axum = "0.8.4"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

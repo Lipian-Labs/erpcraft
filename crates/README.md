@@ -14,7 +14,8 @@ ERPCraft's Rust crates, one folder per crate, named `erpcraft-*` (see `docs/plan
 | `erpcraft-files` | Attachments: upload checks (names, sizes, kinds by content), content storage on a shared folder or S3 keyed by tenant and SHA-256, and the attachment service |
 | `erpcraft-api` | The shapes the HTTP API puts on the wire: the response envelope, error codes, pagination and the sign-in bodies, shared by the server and the client |
 | `erpcraft-records` | Create, read, change, list and delete for any record type over Postgres, from its definition: names and links turned into ids, child rows, permissions and the audit row on every operation |
-| `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness |
+| `erpcraft-oidc` | Sign-in through an organisation's OpenID Connect provider: its published document and keys, the code exchange, and the id token checked in full; no database and no web framework |
+| `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in (with a password or through a provider), request ids, idempotent writes, rate limits, health and readiness |
 | `erpcraft-client` | The typed client of the HTTP API, for the Dashboard, station programs and the phone; native and wasm32 |
 | `erpcraft-ui-model` | The screens as data: what each screen shows, the commands it takes and the requests it makes, with no drawing and no I/O; native and wasm32 |
 | `erpcraft-ui` | The screens drawn with GPUI: views that paint the screen model's snapshot and send its commands, with requests run through a backend the program supplies |
