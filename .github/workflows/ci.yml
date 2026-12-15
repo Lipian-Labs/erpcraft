@@ -17,8 +17,10 @@ name: CI
 # - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
 #   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
 #   about every failed run, and waiting for a review is not a failure.
-# - A push to develop also publishes the docs site (blueprint, run report) to GitHub Pages: the
-#   `publish` job, which is not part of `ci`.
+# - A push to develop also publishes the docs site (blueprint, run report) to GitHub Pages when
+#   something the site is made of changed since it was last published (scripts/ci-areas.sh), or when
+#   the run was started by hand with `publish` ticked: the `publish` job, which is not part of `ci`.
+#   `tidy-deployments` then removes the records of the earlier publishes.
 # - GitHub can't filter label events by label name, so adding or removing any other label
 #   (merge-approved, CodeRabbit's, the triage ones) starts a run whose jobs all skip. It gets a
 #   concurrency group of its own so it never cancels the real run, and it posts nothing: the commit's
@@ -30,13 +32,20 @@ on:
     # unlabeled: removing ci-approved reruns the fast checks and turns ci red again.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the docs site even if nothing it is made of changed (develop only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # A new push or ci-approved replaces a pull request's running CI; another label's run is alone.
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
+  # A push to a branch and a run started by hand on it share a group and run one after the other, so
+  # each decides about publishing the docs site after the one before has published.
+  group: ci-${{ github.event_name == 'pull_request' && 'pull-request' || 'branch' }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -76,9 +85,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # To find the commit the docs site was last published from.
+      deployments: read
     outputs:
       heavy: ${{ steps.decide.outputs.heavy }}
       ui: ${{ steps.decide.outputs.ui }}
+      # 'true' when this run should publish the docs site; empty anywhere but on develop.
+      publish: ${{ steps.site.outputs.publish }}
     steps:
       # The rule comes from the base branch, so a pull request cannot loosen the rule it is
       # judged by.
@@ -127,6 +140,51 @@ jobs:
             echo "The screens are drawn: see the screen-pictures artifact." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Nothing that can change the screens changed: their pictures are skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' }}
+      - name: Decide whether to publish the docs site
+        id: site
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ inputs.publish }}
+        run: |
+          # live prints the commit of the newest publish that succeeded, or nothing.
+          live() {
+            local id sha state
+            while read -r id sha; do
+              state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" --jq '.[0].state')"
+              if [ "$state" = success ]; then
+                echo "$sha"
+                return
+              fi
+            done < <(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=20" --jq '.[] | "\(.id) \(.sha)"')
+          }
+          # Compared with what is live, not with the push before: a publish that failed, or a run
+          # that was replaced, is then made up for by the next one. When the live commit cannot be
+          # found or compared with, it publishes.
+          publish=true
+          if [ "$BY_HAND" != true ]; then
+            from="$(live || true)"
+            # -z gives the paths as they are; without it git puts one with an accent in quotes.
+            if [ -n "$from" ] && git fetch --quiet --depth=1 origin "$from" &&
+              git diff -z --name-only --no-renames "$from" "$GITHUB_SHA" > paths.bin; then
+              if [ -s paths.bin ]; then
+                areas="$(tr '\0' '\n' < paths.bin | bash scripts/ci-areas.sh || true)"
+                publish="$(sed -n 's/^site=//p' <<<"$areas")"
+              else
+                publish=false
+              fi
+            fi
+          fi
+          [ "$publish" = false ] || publish=true
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          if [ "$publish" = true ]; then
+            echo "The docs site is published from this run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Nothing the docs site is made of changed since ${from:0:7}: it is not published again." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   checks:
@@ -508,11 +566,11 @@ jobs:
         with:
           name: docs-site
           path: site/
-      # On develop the site also goes up in the form GitHub Pages takes; the publish job deploys
+      # When `areas` says to publish, the site also goes up in the form GitHub Pages takes; the publish job deploys
       # it. Uploading it here, a job ahead, gives the artifact time to show in the run's list:
       # uploaded and deployed in one job, the deploy step did not find it yet.
       - name: Hand the site to GitHub Pages
-        if: ${{ !cancelled() && steps.site.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' }}
+        if: ${{ !cancelled() && steps.site.outcome == 'success' && needs.areas.outputs.publish == 'true' }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: site/
@@ -532,11 +590,12 @@ jobs:
     name: Publish the docs site
     # The blueprint, the run report and the docs go to GitHub Pages from develop only (a push, or
     # a run started by hand on develop, which is how after-merge.yml starts it), never from a
-    # pull request. It publishes a site that was put together whole even when a proof layer
-    # failed: the report then says so, which is what a reader should see. Not part of the `ci`
-    # status: a failed upload must not turn a good commit red.
-    needs: blueprint
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.blueprint.outputs.site == 'success' }}
+    # pull request, and only when the `areas` job says the site changed. It publishes a site that
+    # was put together whole even when a proof layer failed: the report then says so, which is what
+    # a reader should see. Not part of the `ci` status: a failed upload must not turn a good commit
+    # red.
+    needs: [areas, blueprint]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.areas.outputs.publish == 'true' && needs.blueprint.outputs.site == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One publish at a time, and the newest wins.
@@ -556,6 +615,34 @@ jobs:
       - name: Publish
         id: deploy
         uses: actions/deploy-pages@v4
+
+  tidy-deployments:
+    name: Remove the records of earlier publishes
+    # GitHub keeps a record of every publish for good and lists them all on the repository's page.
+    # They are history only: the site is the newest one. Not part of `ci`.
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      deployments: write
+    steps:
+      - name: Delete the records that are no longer live
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only records that ended: one that is live, waiting or running is left alone.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=100" --jq '.[].id' > ids.txt
+          while read -r id; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" --jq '.[0].state')"
+            case "$state" in
+              inactive | failure | error)
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/deployments/$id"
+                echo "Deleted $id ($state)."
+                ;;
+              *) echo "Kept $id (${state:-no state yet})." ;;
+            esac
+          done < ids.txt
 
   gate:
     # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
