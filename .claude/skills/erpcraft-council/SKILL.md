@@ -24,7 +24,7 @@ When several issues or slices run at once, one session manages and two agents wr
 - An issue that needs another issue's change branches from that issue's branch instead (`git checkout -b <prefix>/<topic> <prerequisite-branch>`), and its pull request says "Stacked on #N" (`erpcraft-file-pr`). After the prerequisite merges, retarget and rebase it (`erpcraft-after-merge`, step 2).
 
 ## 3. The brief
-The agent knows nothing of the conversation. Spawn each with `Agent` in the background, both in one message, and give it:
+The agent knows nothing of the conversation. Spawn each with `Agent` in the background, both in one message, with `model: "opus"` unless the owner asks for another (left out, an agent runs on the manager's own model), and give it:
 1. **Where:** its worktree path, the base sha, the branch name for each issue, and the other agent's worktree to stay out of.
 2. **Do not build:** check by reading against the code; the manager builds and sends errors.
 3. **Read first:** `CLAUDE.md` (licence headers), `CONTRIBUTING.md` (one line per paragraph), the skills for its area (`erpcraft-crash-safety`, `erpcraft-schema-changes`, `erpcraft-tests`, `erpcraft-proofs`, `erpcraft-ledger-rules`, `erpcraft-ground-rules`), and `gh issue view <n>` for each issue.
@@ -51,6 +51,8 @@ Read the diff against `origin/develop` too: one topic, the issue's "done" met, n
 
 ## 5. Send errors back
 `SendMessage` to that agent with the exact error (file:line and message, or what the page showed against what was expected) and "fix it on your branch without building, commit, and report". Check again after its report. Fix it yourself only for a one-line slip or a formatting nit, and say so in the pull request.
+
+To change an agent's model, or to replace one whose context is full, don't start its work over: ask it to finish the file it is on, commit and report what is left, then spawn a new agent, on the model asked for, on the same worktree and branch with that report in its brief.
 
 ## 6. Ship
 - Push each clean branch and open its pull request (`erpcraft-file-pr`): `Closes #N`, the test plan with what the manager ran, the agent's design choices in "How it works".
