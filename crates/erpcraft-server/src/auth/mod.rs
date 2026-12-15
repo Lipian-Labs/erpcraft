@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Authentication at the edge, through erpcraft-auth: the bearer token and tenant header of
-//! every record request and of every agent's, and the sign-in, refresh and sign-out routes. Nothing of erpcraft-auth
-//! is re-implemented here; this folder reads headers and bodies and calls its service.
+//! every record request and of every agent's, and the sign-in, refresh and sign-out routes.
+//! Nothing of erpcraft-auth is re-implemented here; this folder reads headers and bodies and calls
+//! its service.
 
 mod bearer;
 mod routes;
