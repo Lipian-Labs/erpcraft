@@ -123,7 +123,7 @@ async fn write(state: &AppState, context: &RecordContext, input: Input) -> Respo
 /// Checks what can be checked before any transaction: the key, `If-Match`, the body, the
 /// status. A create names no record yet, so its `If-Match` is not read.
 fn prepare(context: &RecordContext, input: Input) -> Result<Plan, ServerError> {
-    let key = IdempotencyKey::from_headers(&input.headers)?;
+    let key = IdempotencyKey::of_caller(&input.headers, context.agent)?;
     let expected = match input.operation {
         Operation::Create => None,
         _ => expected_version(&input.headers)?,
