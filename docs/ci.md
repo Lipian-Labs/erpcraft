@@ -10,7 +10,7 @@ flowchart TD
     who -- a maintainer --> fast
     who -- an outside contributor --> wait[Nothing runs until a maintainer<br/>approves the workflow run]
     wait --> fast
-    fast[Fast checks: format, clippy,<br/>licences and SPDX headers, names] --> pending[ci is pending:<br/>waiting for ci-approved]
+    fast[Fast checks: format, clippy,<br/>licences and SPDX headers, names,<br/>pictures of the screens when they can change] --> pending[ci is pending:<br/>waiting for ci-approved]
     pending --> review[Review: CodeRabbit and a maintainer]
     review --> label1[A maintainer adds ci-approved]
     label1 --> heavy[Heavy checks: tests on Linux and Windows,<br/>Postgres, Lean, Verus, Kani, blueprint]
@@ -32,6 +32,9 @@ flowchart LR
         start[Mark ci pending]
         checks[Format and clippy]
         licences[Licences and SPDX headers]
+        areas[What changed]
+        pictures[Pictures of the screens<br/>skipped when they cannot change]
+        areas --> pictures
     end
     subgraph approved [Only with ci-approved, or on develop and main]
         rust[Rust tests<br/>Linux and Windows]
@@ -46,6 +49,7 @@ flowchart LR
     start --> gate
     checks --> gate
     licences --> gate
+    pictures --> gate
     rust --> gate
     postgres --> gate
     lean --> gate
@@ -57,6 +61,10 @@ flowchart LR
 The blueprint job ends with `cargo xtask docs --assemble-only`, which builds the docs site's pages with Astro in the Lipian Labs website's shell (`docs/site/README.md`). It needs Node.js 22.23.4 or later (the locked Astro's `engines` field, which `docs/site/package.json` repeats) and uses the one the runner image carries; the job has no `actions/setup-node` step yet, so the version is the image's and npm's packages are not cached between runs. The website's shell comes from GitHub at the commit `docs/site/package.json` pins, so the job also needs GitHub reachable from the runner, which it always is.
 
 A pull request that only changes files no heavy check reads skips the heavy checks: the `What changed` job reads the changed paths and `scripts/ci-areas.sh` decides. The list is short on purpose (Markdown outside the blueprint and the reports, licence files, `docs/brand/`, `.claude/`, the issue templates and review configuration); any other path, or a list that could not be read whole, runs everything. The rule is taken from the base branch, so a pull request cannot loosen the rule it is judged by. `ci` still needs `ci-approved` to turn green, and a push to `develop` or `main` always runs everything.
+
+The `Pictures of the screens` job draws the desktop's sign-in, home, list and form screens in the light and the dark theme, on Linux without a display (Mesa's lavapipe stands in for a graphics card), and keeps the eight PNG files as an artifact. To see them, open the run's page (the `Details` link of any of its checks, or the Actions tab), go to `Artifacts` at the bottom of the summary and download `screen-pictures`; it is kept for 30 days. The job runs with the fast checks, without waiting for `ci-approved`, because the pictures are there to help decide on that label. It fails, and `ci` with it, only when a screen cannot be drawn (or its code does not pass clippy or compile), never because pixels differ: nothing compares them, looking is up to the reviewer. `crates/erpcraft-ui/README.md`, section "Pictures of the screens", has the same command for a local run.
+
+`scripts/ci-areas.sh` decides about the pictures too. They are drawn when a path changes in `crates/erpcraft-ui/`, `crates/erpcraft-ui-model/` or `crates/erpcraft-api/` (its field kinds pick each field's input), or in what the job is built from: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/`, `ci.yml` and the script itself. Markdown in those folders does not count, the same as for the heavy checks: no code reads it. A list that could not be read whole draws them, and so does every push to `develop` or `main`, so the latest `develop` run has the "before" for a pull request's "after".
 
 On `develop` (a push, or a run started by hand there), the `publish` job puts the site the blueprint job built (blueprint, proof run report, docs) on GitHub Pages at <https://lipian-labs.github.io/erpcraft/>. A merge through the `merge-approved` label is made by GitHub's bot, whose push starts no workflow, and neither does anything else the bot does. So `after-merge.yml` follows `ci.yml` and `merge-approved.yml` (a `workflow_run`, which is exempt from that rule) and, when the tip of `develop` has no CI run, starts one. The publish job never runs on a pull request, it is not part of `ci`, and it needs no stored secret: Pages accepts the deployment through the job's own short-lived token, and the `github-pages` environment takes deployments from `develop` only.
 
