@@ -148,10 +148,8 @@ mod tests {
 
     /// A folder of its own for one test, under the system's temporary folder.
     fn folder(test: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "erpcraft-secrets-{test}-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("erpcraft-secrets-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
     }
