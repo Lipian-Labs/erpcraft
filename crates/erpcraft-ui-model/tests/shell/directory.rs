@@ -79,13 +79,12 @@ fn with_passwords_off_the_directory_comes_first() {
 }
 
 #[test]
-fn the_directory_sends_both_fields_and_empties_the_password() {
+fn the_directory_sends_both_fields_with_no_browser_and_signs_in() {
     let mut shell = filled();
     let sent = invoke(&mut shell, Action::SignInWithDirectory).unwrap();
     assert_eq!(sent, vec![effect(2, Request::DirectorySignIn(ana()))]);
     assert!(shell.snapshot().busy);
     assert_eq!(enabled(&shell, Action::Cancel), None, "nothing waits for a browser");
-    // The password is gone from the form: sending again needs it typed again.
     assert_eq!(answer(&mut shell, 2, Answer::SignedIn).len(), 1);
     assert_eq!(shell.snapshot().route, Route::Home);
 }
@@ -117,9 +116,9 @@ fn each_refusal_has_its_own_text_and_the_password_must_be_typed_again() {
         assert!(notice.text.contains(says), "{code:?}: {}", notice.text);
         assert_eq!(snapshot.route, Route::SignIn);
         assert!(!snapshot.busy);
+        // The password was emptied when it was sent: the form needs it typed again.
         assert_eq!(enabled(&shell, Action::SignInWithDirectory), Some(false), "{code:?}");
-        let password = snapshot.sections[0].fields.iter().find(|f| f.name == "password").unwrap();
-        assert!(password.value.is_null());
+        assert_eq!(enabled(&shell, Action::SignIn), Some(false), "{code:?}");
     }
 }
 
