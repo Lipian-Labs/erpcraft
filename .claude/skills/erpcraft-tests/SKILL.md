@@ -21,6 +21,7 @@ A test that fails cannot merge without the fix in the same pull request. Never `
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+ERPCRAFT_PICTURES_DIR="$PWD/target/screen-pictures" cargo test -p erpcraft-ui --test pictures  # opt-in, Linux or WSL: draws the screens as PNGs (crates/erpcraft-ui/README.md)
 ```
 - Tests are deterministic: no wall-clock timing, no network beyond the machine except the reference ERPNext in differential tests (a listener the test itself opens on loopback, on a port the system picks, is allowed), fixed seeds recorded on failure.
 - Mark tests slower than about 5 s so they can be left out of quick runs.
