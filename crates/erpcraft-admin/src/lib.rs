@@ -3,7 +3,8 @@
 //! (the server never runs them), creates tenants and their users, disables and enables a user,
 //! sets a new password, makes and revokes agent keys, and sets how a tenant's users sign in through
 //! their organisation's provider, each with its audit row. The operations are this library, so they
-//! are tested against Postgres directly; `main.rs` only connects them to the process. See the crate's README and `docs/setup.md`.
+//! are tested against Postgres directly; `main.rs` only connects them to the process. See the
+//! crate's README and `docs/setup.md`.
 
 pub mod agent_key;
 pub mod cli;

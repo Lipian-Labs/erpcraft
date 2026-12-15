@@ -123,8 +123,7 @@ pub enum ProviderSignInError {
 
 impl ProviderSignInError {
     /// Every word.
-    pub const ALL: [Self; 4] =
-        [Self::Refused, Self::NotLinked, Self::Expired, Self::Unavailable];
+    pub const ALL: [Self; 4] = [Self::Refused, Self::NotLinked, Self::Expired, Self::Unavailable];
 
     /// The word in the `error` parameter, as serde writes it.
     #[must_use]

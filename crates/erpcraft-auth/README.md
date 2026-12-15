@@ -1,6 +1,6 @@
 # erpcraft-auth
 
-ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens, API keys, agent keys, and the limits on failed sign-ins. A library the API server (#65) calls; it has no routes. The tables and grants are in `erpcraft-db`'s `migrations/20261213100000_users_and_sign_in.sql`, and the Postgres tests in `erpcraft-db`'s `tests/users_sign_in.rs`; agent keys' are in `migrations/20261224090000_agent_keys.sql` and `tests/agent_keys.rs`, and sign-in through a provider's in `migrations/20261225090000_sign_in_providers.sql` and `tests/sign_in_providers*.rs`.
+ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens, API keys, agent keys, and the limits on failed sign-ins. A library the API server (#65) calls; it has no routes. The tables and grants are in `erpcraft-db`'s `migrations/20261213100000_users_and_sign_in.sql`, and the Postgres tests in `erpcraft-db`'s `tests/users_sign_in.rs`; agent keys' are in `migrations/20261224090000_agent_keys.sql` and `tests/agent_keys.rs`, and sign-in through a provider's in `migrations/20261225090000_sign_in_providers.sql` and `tests/{sign_in_providers,local_administrators}.rs`.
 
 ## How it works
 
