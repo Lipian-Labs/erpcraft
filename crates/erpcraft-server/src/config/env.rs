@@ -160,8 +160,9 @@ mod tests {
 
     #[test]
     fn debug_never_shows_the_database_url() {
-        let settings = read(&[(DATABASE_URL, "postgres://u:secret@db/erp")]).unwrap();
-        assert!(!format!("{settings:?}").contains("secret"));
+        let settings = read(&[(DATABASE_URL, "postgres://u:pass-phrase@db-host/erp")]).unwrap();
+        let shown = format!("{settings:?}");
+        assert!(!shown.contains("pass-phrase") && !shown.contains("db-host"), "{shown}");
     }
 
     #[test]

@@ -196,11 +196,13 @@ impl Stage {
         self.return_with(&asked, &claims).await
     }
 
-    /// Links `user` to `subject` at the provider.
+    /// Links `user` to `subject` at the provider, as a first sign-in does: while linking is open
+    /// for the user, which the database asks for and the link ends.
     pub async fn link(&self, user: &User, subject: &str) {
+        self.open_linking(user, 1).await;
         sqlx::query(
-            "INSERT INTO user_identities (tenant_id, user_id, issuer, subject) \
-             VALUES ($1, $2, $3, $4)",
+            "INSERT INTO provider_links (tenant_id, user_id, issuer, subject, linked_at) \
+             VALUES ($1, $2, $3, $4, now())",
         )
         .bind(user.principal.tenant_id.0)
         .bind(user.principal.user_id.0)
@@ -209,13 +211,19 @@ impl Stage {
         .execute(&self.fixture.db.pool)
         .await
         .expect("link the user");
+        sqlx::query("DELETE FROM provider_link_windows WHERE tenant_id = $1 AND user_id = $2")
+            .bind(user.principal.tenant_id.0)
+            .bind(user.principal.user_id.0)
+            .execute(&self.fixture.db.pool)
+            .await
+            .expect("close linking");
     }
 
     /// Opens linking for `user` until `days` from now (a past time when negative).
     pub async fn open_linking(&self, user: &User, days: i32) {
         sqlx::query(
-            "INSERT INTO sign_in_link_windows (tenant_id, user_id, closes_at) \
-             VALUES ($1, $2, now() + make_interval(days => $3))",
+            "INSERT INTO provider_link_windows (tenant_id, user_id, opened_at, expires_at) \
+             VALUES ($1, $2, now() - interval '30 days', now() + make_interval(days => $3))",
         )
         .bind(user.principal.tenant_id.0)
         .bind(user.principal.user_id.0)
@@ -227,7 +235,7 @@ impl Stage {
 
     /// Makes `user` a local administrator and turns passwords off for everybody else.
     pub async fn passwords_only_for(&self, user: &User) {
-        sqlx::query("INSERT INTO local_administrators (tenant_id, user_id) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO local_administrators (tenant_id, user_id, added_at) VALUES ($1, $2, now())")
             .bind(user.principal.tenant_id.0)
             .bind(user.principal.user_id.0)
             .execute(&self.fixture.db.pool)

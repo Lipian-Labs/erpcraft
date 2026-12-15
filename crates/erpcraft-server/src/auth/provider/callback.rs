@@ -92,7 +92,10 @@ impl CallbackFailure {
             Self::OtherProvider(_) | Self::NoCode | Self::ProviderSaid(_) => {
                 ProviderSignInError::Refused
             }
-            Self::ProviderChanged => ProviderSignInError::Expired,
+            // The tenant's provider was changed or removed while the person was signing in.
+            Self::ProviderChanged | Self::Auth(AuthError::NoSignInProvider) => {
+                ProviderSignInError::Expired
+            }
             Self::Provider(failure) if failure.is_refusal() => ProviderSignInError::Refused,
             Self::Auth(AuthError::ProviderAccountNotLinked) => ProviderSignInError::NotLinked,
             Self::Auth(AuthError::TokenRefused(_)) => ProviderSignInError::Expired,

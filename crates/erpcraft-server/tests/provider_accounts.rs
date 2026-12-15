@@ -97,7 +97,7 @@ async fn a_disabled_user_gets_no_code() {
 async fn with_passwords_off_only_a_local_administrator_uses_one() {
     let stage = Stage::new().await;
     let user = stage.fixture.user(EMAIL, &[]).await;
-    let administrator = stage.fixture.user("admin@example.com", &[]).await;
+    let administrator = stage.fixture.user("admin@example.com", &["System Manager"]).await;
     stage.link(&user, OBJECT_ID).await;
     assert_eq!(with_password(&stage, &user).await.status, StatusCode::OK);
     stage.passwords_only_for(&administrator).await;
