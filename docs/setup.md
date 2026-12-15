@@ -222,6 +222,8 @@ If your organisation has Microsoft Entra ID, or any other OpenID Connect provide
 
 The server needs an address browsers can reach, its public URL: `https://erp.example.com` below. Plain `http` is taken only for this machine (`http://127.0.0.1:8080`), to try it out.
 
+If more than one server uses the database, upgrade all of them before you set a provider. A server from before this feature can't refresh a session started through a provider, and does not know that passwords may be turned off.
+
 ### Register ERPCraft at the provider
 
 In Microsoft Entra ID (the Microsoft Entra admin center, as someone who may register applications):
@@ -230,7 +232,7 @@ In Microsoft Entra ID (the Microsoft Entra admin center, as someone who may regi
 2. For the redirect URI choose the platform "Web" and enter `https://erp.example.com/api/v1/auth/provider/callback`: your public URL and that path, exactly.
 3. From the application's overview copy two values: the Application (client) ID and the Directory (tenant) ID.
 4. Under "Certificates & secrets", make a new client secret. Copy its value now, since it is shown only once; the "Secret ID" beside it is not the secret. Note the day it expires: from that day nobody can sign in this way until there is a new one.
-5. Under "Token configuration", add the optional claim `email` for ID tokens. ERPCraft needs it to link each user once. If you can, add the optional claim `xms_edov` too, which says whether the email's domain is one your organisation has verified: ERPCraft then links nobody by an email whose domain is not.
+5. Under "Token configuration", add the optional claim `email` for ID tokens. Add the optional claim `xms_edov` too, which says whether the email's domain is one its owner has verified; if the list does not offer it, add it to `optionalClaims.idToken` in the application's manifest. ERPCraft needs both to link each user once: without `xms_edov`, or for an email whose domain is not verified, it links nobody.
 
 The issuer is `https://login.microsoftonline.com/<Directory (tenant) ID>/v2.0`. The addresses with `common` or `organizations` in that place stand for every organisation at once and can't be used.
 
@@ -301,12 +303,13 @@ Sign in as the local administrator with their password once, before you need to.
 
 ### When someone leaves
 
-Disabling a person in the directory stops them from signing in again, and a session started through the provider ends after 12 hours at most. To end it at once, disable the user in ERPCraft too (step 6, "Later").
+Disabling a person in the directory stops them from signing in through the provider, and a session started that way ends after 12 hours at most. It does not stop a password: while password sign-in is on, anyone who has one can still use it, and a local administrator always can. So disable the user in ERPCraft too (step 6, "Later"), which also ends their sessions at once. If they are the last local administrator, add another first: ERPCraft refuses to disable the last one while password sign-in is off.
 
 **API keys and agent keys are not sign-ins.** They go on working whatever the directory says, until they are revoked on their own (step 10 for agent keys) or their user is disabled in ERPCraft.
 
-Signing out of ERPCraft does not sign the person out at the provider. To stop using the provider for a tenant:
+Signing out of ERPCraft does not sign the person out at the provider. To stop using the provider for a tenant, let everybody use a password again first, since a provider can't be removed while passwords are off:
 
 ```sh
+erpcraft-admin password-sign-in on --tenant "Acme Ltd"
 erpcraft-admin sign-in-provider remove --tenant "Acme Ltd"
 ```

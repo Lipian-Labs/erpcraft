@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What is particular to Microsoft Entra ID: the issuer names one organisation's directory
 //! (`https://login.microsoftonline.com/<directory id>/v2.0`), and its tokens carry an email
-//! without saying whether it was verified.
+//! without saying whether it was verified, unless it is asked to say so (`xms_edov`).
 
 use serde_json::Value;
 use url::Url;
@@ -31,25 +31,26 @@ pub(super) fn directory_of(issuer: &str) -> Option<String> {
     (is_id && is_whole).then(|| directory.to_owned())
 }
 
-/// Whether an email from `issuer` counts as verified although the token does not say: only for
-/// one organisation's directory at Entra ID, where the directory's own administrators set it (or
-/// for the tests' provider, on this machine).
-pub(super) fn vouches_for_emails(issuer: &str) -> bool {
+/// Whether `issuer` says an email is verified in Entra ID's own way ([`says_domain_is_verified`])
+/// and not with `email_verified`: one organisation's directory there (or the tests' provider, on
+/// this machine).
+pub(super) fn says_it_entras_way(issuer: &str) -> bool {
     let is_entra = Url::parse(issuer).is_ok_and(|url| {
         url.host_str().is_some_and(|host| ENTRA_HOSTS.contains(&host)) || is_this_machine(&url)
     });
     is_entra && directory_of(issuer).is_some()
 }
 
-/// Whether the token itself says its email's domain is not verified (`xms_edov`, an optional
-/// claim, which Entra ID has written as a boolean, a number and a text).
-pub(super) fn denies_email_domain(claims: &Claims) -> bool {
+/// Whether the token says its email's domain is verified (`xms_edov`, an optional claim, which
+/// Entra ID has written as a boolean, a number and a text). A token that does not say counts as
+/// "no": for an application of one directory, which ERPCraft's is, Entra ID puts emails of
+/// unverified domains in its tokens, and a guest's email is set in their own organisation.
+pub(super) fn says_domain_is_verified(claims: &Claims) -> bool {
     match &claims.xms_edov {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(verified)) => !verified,
-        Some(Value::Number(number)) => number.as_i64() != Some(1),
-        Some(Value::String(text)) => text != "1" && !text.eq_ignore_ascii_case("true"),
-        Some(_) => true,
+        Some(Value::Bool(verified)) => *verified,
+        Some(Value::Number(number)) => number.as_i64() == Some(1),
+        Some(Value::String(text)) => text == "1" || text.eq_ignore_ascii_case("true"),
+        _ => false,
     }
 }
 
@@ -78,23 +79,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_directory_at_entra_vouches_for_emails_unasked() {
+    fn only_a_directory_at_entra_says_it_its_own_way() {
         let at = |host: &str| format!("https://{host}/{DIRECTORY}/v2.0");
-        assert!(vouches_for_emails(&at("login.microsoftonline.com")));
-        assert!(!vouches_for_emails(&at("login.microsoftonline.com.example.com")));
-        assert!(!vouches_for_emails(&at("id.example.com")));
-        assert!(!vouches_for_emails("https://login.microsoftonline.com/common/v2.0"));
+        assert!(says_it_entras_way(&at("login.microsoftonline.com")));
+        assert!(!says_it_entras_way(&at("login.microsoftonline.com.example.com")));
+        assert!(!says_it_entras_way(&at("id.example.com")));
+        assert!(!says_it_entras_way("https://login.microsoftonline.com/common/v2.0"));
     }
 
     #[test]
-    fn a_domain_said_not_to_be_verified_is_denied_however_it_is_written() {
-        let denied = |value| denies_email_domain(&Claims { xms_edov: value, ..Claims::default() });
+    fn a_domain_is_verified_only_when_the_token_says_so_however_it_is_written() {
+        let says =
+            |value| says_domain_is_verified(&Claims { xms_edov: value, ..Claims::default() });
         for verified in [json!(true), json!(1), json!("1"), json!("true")] {
-            assert!(!denied(Some(verified.clone())), "{verified}");
+            assert!(says(Some(verified.clone())), "{verified}");
         }
-        for not in [json!(false), json!(0), json!("0"), json!("false"), json!([])] {
-            assert!(denied(Some(not.clone())), "{not}");
+        for not in [json!(false), json!(0), json!("0"), json!("false"), json!([]), json!(null)] {
+            assert!(!says(Some(not.clone())), "{not}");
         }
-        assert!(!denied(None));
+        assert!(!says(None));
     }
 }
