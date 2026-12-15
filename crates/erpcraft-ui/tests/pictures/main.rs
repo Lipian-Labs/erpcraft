@@ -119,7 +119,8 @@ fn context(theme: ThemeMode) -> HeadlessAppContext {
 
 /// Whether every pixel has the same colour: nothing was drawn.
 fn is_blank(bytes: &[u8]) -> bool {
-    let mut pixels = bytes.chunks_exact(PIXEL_BYTES);
+    let (pixels, _) = bytes.as_chunks::<PIXEL_BYTES>();
+    let mut pixels = pixels.iter();
     let first = pixels.next();
     pixels.all(|pixel| Some(pixel) == first)
 }
