@@ -368,6 +368,27 @@ async fn a_delete_sent_again_is_still_done() {
 }
 
 #[tokio::test]
+async fn an_agents_retry_key_never_answers_for_its_users_own_program() {
+    let (fixture, manager) = managed().await;
+    let agent = Agent::connect(&fixture, &manager, true).await;
+    let first = create(&agent, ("Twice Ltd", "TW")).await;
+    let delete = json!({
+        "record_type": "company", "name": "Twice Ltd", "version": first.version(),
+        "idempotency_key": "same-words",
+    });
+    agent.done("delete_record", delete).await;
+    create(&agent, ("Twice Ltd", "TW")).await;
+
+    let path = "/api/v1/companies/Twice%20Ltd";
+    let deleted = fixture.write(&manager, (Method::DELETE, path), (None, "same-words")).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{deleted:?}");
+    let one = json!({ "record_type": "company", "name": "Twice Ltd" });
+    let gone = agent.call("read_record", one).await;
+    assert_eq!(gone.code(), Some("NOT_FOUND"), "{gone:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn names_that_look_like_paths_reach_their_own_record_and_no_other_route() {
     let (fixture, manager) = managed().await;
     let agent = Agent::connect(&fixture, &manager, true).await;
