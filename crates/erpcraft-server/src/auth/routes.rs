@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The sign-in routes, each a thin call into erpcraft-auth:
+//! The sign-in routes, each a thin call into erpcraft-auth (those of signing in through a
+//! provider are in `provider/`):
 //!
 //! - `POST /api/v1/auth/sign-in`: `SignInRequest` (the tenant by name, email, password) gives a
 //!   `SessionResponse`. The client address for erpcraft-auth's per-address limit is
@@ -27,6 +28,7 @@ use erpcraft_auth::{AuthError, CredentialRefusal, SessionTokens, SignIn};
 use serde::de::DeserializeOwned;
 
 use super::bearer::bearer_token;
+use super::provider::provider_routes;
 use super::tenant::{find_tenant, tenant_from_headers};
 use super::time::iso_8601;
 use crate::app::AppState;
@@ -40,12 +42,13 @@ pub(crate) const REFRESH_PATH: &str = "/api/v1/auth/refresh";
 /// The sign-out route.
 pub(crate) const SIGN_OUT_PATH: &str = "/api/v1/auth/sign-out";
 
-/// The three sign-in routes.
+/// The three sign-in routes, and those of signing in through a provider.
 pub(crate) fn auth_routes() -> Router<AppState> {
     Router::new()
         .route(SIGN_IN_PATH, post(sign_in))
         .route(REFRESH_PATH, post(refresh))
         .route(SIGN_OUT_PATH, post(sign_out))
+        .merge(provider_routes())
 }
 
 async fn sign_in(
@@ -122,18 +125,22 @@ async fn signed_out(state: &AppState, headers: &HeaderMap) -> Result<(), ServerE
 /// The text of a sign-in route's body that is not the JSON it takes.
 const NOT_THIS_ROUTES_JSON: &str = "The body is not the JSON object this route takes.";
 
-fn read_body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, ServerError> {
+/// A sign-in route's body, read as `T`.
+pub(super) fn read_body<T: DeserializeOwned>(
+    body: Result<Bytes, BytesRejection>,
+) -> Result<T, ServerError> {
     let bytes = body.map_err(ServerError::BodyRejected)?;
     serde_json::from_slice(&bytes)
         .map_err(|source| ServerError::malformed(NOT_THIS_ROUTES_JSON, source))
 }
 
 /// erpcraft-auth's error, a lock's end measured from the clock the service reads.
-fn from_auth(state: &AppState, error: AuthError) -> ServerError {
+pub(super) fn from_auth(state: &AppState, error: AuthError) -> ServerError {
     ServerError::from_auth(error, state.now())
 }
 
-fn session_response(tokens: &SessionTokens) -> Result<SessionResponse, ServerError> {
+/// `tokens` as the client gets them.
+pub(super) fn session_response(tokens: &SessionTokens) -> Result<SessionResponse, ServerError> {
     Ok(SessionResponse {
         access_token: tokens.access_token.expose().to_owned(),
         access_expires_at: iso_8601(tokens.access_expires_at)?,

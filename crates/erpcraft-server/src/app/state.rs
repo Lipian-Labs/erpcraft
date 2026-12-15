@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`AppState`]: what every handler shares. Nothing in it changes after start: the pool, the
-//! sign-in service, the record store, the route table, the configuration, the attachment service
-//! (when a content store is configured), the change feed (whose reader it starts) and the
-//! clean-up job (which it starts). Everything a request changes lives in Postgres, or in the
-//! content store every server shares.
+//! sign-in service, the client of the sign-in providers, the record store, the route table, the
+//! configuration, the attachment service (when a content store is configured), the change feed
+//! (whose reader it starts) and the clean-up job (which it starts). Everything a request changes
+//! lives in Postgres, or in the content store every server shares. The providers' published
+//! documents and keys are only remembered, for an hour: a server without them fetches them.
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::{AuthError, AuthService};
 use erpcraft_files::{ObjectContentStore, StorageError};
 use erpcraft_meta::MetaError;
+use erpcraft_oidc::{OidcClient, OidcError};
 use erpcraft_records::Records;
 use sqlx::postgres::PgPool;
 use thiserror::Error;
@@ -43,6 +45,9 @@ pub enum StartError {
     /// S3 settings are refused). The message names no path, bucket or key.
     #[error("the attachments' content store could not be opened")]
     Files(#[source] StorageError),
+    /// The client of the sign-in providers could not be made.
+    #[error("the client of the sign-in providers could not be made")]
+    Oidc(#[source] OidcError),
 }
 
 /// What every handler shares; cheap to clone.
@@ -54,6 +59,7 @@ pub struct AppState {
 struct Inner {
     pool: PgPool,
     auth: AuthService,
+    oidc: OidcClient,
     clock: Arc<dyn Clock>,
     records: Records,
     routes: RouteTable,
@@ -117,6 +123,7 @@ impl AppState {
         (config, store): (Config, Option<ObjectContentStore>),
     ) -> Result<Self, StartError> {
         let auth = AuthService::new(pool.clone(), Arc::clone(&clock)).map_err(StartError::Auth)?;
+        let oidc = OidcClient::new().map_err(StartError::Oidc)?;
         let schema = Arc::new(erpcraft_core::platform_schema().map_err(StartError::Schema)?);
         let routes = RouteTable::build(&schema)?;
         let attachments = store.map(|store| Arc::new(attachment_service(store, &schema, &config)));
@@ -127,6 +134,7 @@ impl AppState {
         let inner = Inner {
             pool,
             auth,
+            oidc,
             clock,
             records,
             routes,
@@ -219,6 +227,11 @@ impl AppState {
 
     pub(crate) fn auth(&self) -> &AuthService {
         &self.inner.auth
+    }
+
+    /// The client of the sign-in providers, with what it remembers of each.
+    pub(crate) fn oidc(&self) -> &OidcClient {
+        &self.inner.oidc
     }
 
     pub(crate) fn records(&self) -> &Records {

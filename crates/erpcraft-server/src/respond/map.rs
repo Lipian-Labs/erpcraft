@@ -90,6 +90,13 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
              administrator to set one.",
         ),
         ServerError::Permissions(error) => permission_error(error),
+        ServerError::NoSignInProvider => {
+            ApiError::new(ErrorCode::NotFound, NO_SIGN_IN_PROVIDER_MESSAGE)
+        }
+        ServerError::SignInProvider(failure) => failure.shown(),
+        ServerError::CodeRefused(_) => {
+            ApiError::new(ErrorCode::Unauthenticated, CODE_REFUSED_MESSAGE)
+        }
         ServerError::Agent(refusal) => refusal.shown(),
         ServerError::Meta(_) | ServerError::Internal(_) => {
             ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE)
@@ -102,6 +109,14 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
 
 /// The text of a record type a caller may not see, whether or not it exists.
 const NO_SUCH_RECORD_TYPE_MESSAGE: &str = "No such record type.";
+
+/// The text of a start for a tenant without a sign-in provider, or for no tenant at all.
+const NO_SIGN_IN_PROVIDER_MESSAGE: &str =
+    "This tenant has no sign-in provider. Check its name, or sign in with a password.";
+
+/// The text of every refused one-time code, whatever was wrong with it.
+const CODE_REFUSED_MESSAGE: &str =
+    "This sign-in has expired or was already used. Start signing in again.";
 
 /// What the client sees when the caller's rights could not be read: unavailable when the
 /// database can't be reached, internal otherwise.
@@ -246,6 +261,16 @@ fn auth_error(error: &AuthError) -> ApiError {
             "Another user of this tenant already has this email. Use another, or find that user.",
         ),
         AuthError::NotFound => record_error(&RecordError::NotFound),
+        AuthError::ProviderAccountNotLinked => ApiError::new(
+            ErrorCode::Forbidden,
+            "This account is not linked to a user here. Ask an administrator to open linking for \
+             you.",
+        ),
+        AuthError::LastLocalAdministrator => ApiError::new(
+            ErrorCode::Conflict,
+            "This is the last local administrator while signing in with a password is off. Add \
+             another one first.",
+        ),
         AuthError::Database(error) => database_error(error),
         _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
     }
@@ -288,6 +313,7 @@ mod tests {
     use erpcraft_core::permissions::Refusal;
 
     use super::*;
+    use crate::auth::ProviderFailure;
 
     fn code(error: &ServerError) -> (ErrorCode, u16) {
         let code = api_error(error).code;
@@ -308,6 +334,15 @@ mod tests {
             (ServerError::Timeout, ErrorCode::Unavailable, 503),
             (ServerError::NotReady("x"), ErrorCode::Unavailable, 503),
             (ServerError::Internal("x"), ErrorCode::Internal, 500),
+            (ServerError::NoSignInProvider, ErrorCode::NotFound, 404),
+            (ServerError::CodeRefused(TokenRefusal::Reused), ErrorCode::Unauthenticated, 401),
+            (
+                ServerError::SignInProvider(ProviderFailure::NoPublicUrl),
+                ErrorCode::Unavailable,
+                503,
+            ),
+            (ServerError::Auth(AuthError::ProviderAccountNotLinked), ErrorCode::Forbidden, 403),
+            (ServerError::Auth(AuthError::LastLocalAdministrator), ErrorCode::Conflict, 409),
             (ServerError::Database(sqlx::Error::PoolTimedOut), ErrorCode::Unavailable, 503),
             (ServerError::Database(sqlx::Error::RowNotFound), ErrorCode::Internal, 500),
         ];

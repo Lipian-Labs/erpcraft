@@ -4,8 +4,8 @@
 
 use axum::extract::rejection::BytesRejection;
 use erpcraft_audit::AuditLogError;
-use erpcraft_auth::AuthError;
 use erpcraft_auth::clock::Timestamp;
+use erpcraft_auth::{AuthError, TokenRefusal};
 use erpcraft_files::FileError;
 use erpcraft_meta::MetaError;
 use erpcraft_permissions::PermissionError;
@@ -13,6 +13,7 @@ use erpcraft_records::RecordError;
 use thiserror::Error;
 
 use super::agent::AgentRefusal;
+use crate::auth::ProviderFailure;
 use crate::db::is_serialization_failure;
 
 /// Microseconds in a second, for turning a sign-in lock's end into `Retry-After` seconds.
@@ -123,6 +124,15 @@ pub(crate) enum ServerError {
     /// No content store is configured, so attachments are off.
     #[error("no content store is configured")]
     AttachmentsNotConfigured,
+    /// The tenant has no sign-in provider, or there is no such tenant: answered alike.
+    #[error("the tenant has no sign-in provider, or there is no such tenant")]
+    NoSignInProvider,
+    /// The tenant's sign-in provider could not be used (`crate::auth`).
+    #[error("signing in through the tenant's provider failed")]
+    SignInProvider(#[source] ProviderFailure),
+    /// The one-time code that ends a sign-in through a provider was refused.
+    #[error("the one-time code was refused: {0:?}")]
+    CodeRefused(TokenRefusal),
     /// An agent was refused before any record route was asked (`crate::mcp`).
     #[error("the agent was refused")]
     Agent(#[source] AgentRefusal),
