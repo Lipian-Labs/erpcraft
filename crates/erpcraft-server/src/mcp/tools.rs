@@ -226,7 +226,8 @@ mod tests {
     #[test]
     fn the_limit_is_the_apis_own() {
         for tool in [ToolKind::ListRecords, ToolKind::RecordHistory] {
-            let limit = &schema(tool)["properties"]["limit"];
+            let schema = schema(tool);
+            let limit = &schema["properties"]["limit"];
             assert_eq!(limit["minimum"], json!(1), "{tool:?}");
             assert_eq!(limit["maximum"], json!(MAX_LIMIT), "{tool:?}");
         }
