@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Decides whether a pull request needs CI's heavy checks (tests, Postgres, Lean, Verus, Kani, the
-# blueprint), from the paths it changes. Reads one path per line on stdin and prints `heavy=true`
-# or `heavy=false`.
+# Decides from the paths a pull request changes which parts of CI it needs. Reads one path per line
+# on stdin and prints two lines:
+# - `heavy=true` or `heavy=false`: the heavy checks (tests, Postgres, Lean, Verus, Kani, the
+#   blueprint).
+# - `ui=true` or `ui=false`: the pictures of the screens.
 #
-# The rule leans towards running: a pull request is light only when every path it changes is on
+# The heavy rule leans towards running: a pull request is light only when every path it changes is on
 # the short list below of files that no heavy check reads. Anything else, an empty list, or a path
 # this script does not know makes it heavy. develop always runs everything, whatever was skipped
 # on the pull request.
+#
+# The pictures are needed when a path can change what the screens look like, or how the target that
+# draws them builds and runs. Prose in the UI crates' folders does not count, the same as for the
+# heavy checks: no code reads it, so the pictures would come out the same.
 set -euo pipefail
 
 heavy=false
+ui=false
 count=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
@@ -27,8 +34,20 @@ while IFS= read -r path; do
     .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE* | .github/FUNDING.yml) ;;
     *) heavy=true ;;
   esac
+  case "$path" in
+    *.md) ;;
+    # The views, the screen model they draw, and the field kinds that pick each field's input.
+    crates/erpcraft-ui/* | crates/erpcraft-ui-model/* | crates/erpcraft-api/*) ui=true ;;
+    # What the target is built with. clippy.toml too: only the pictures job lints that target.
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | .cargo/*) ui=true ;;
+    .github/workflows/ci.yml | scripts/ci-areas.sh) ui=true ;;
+  esac
 done
 
 # No path at all means the list could not be read: run everything.
-[ "$count" -gt 0 ] || heavy=true
+if [ "$count" -eq 0 ]; then
+  heavy=true
+  ui=true
+fi
 echo "heavy=$heavy"
+echo "ui=$ui"

@@ -11,4 +11,6 @@
 mod fields;
 mod forms;
 mod lists;
+#[path = "../snapshots/mod.rs"]
+mod snapshots;
 mod support;

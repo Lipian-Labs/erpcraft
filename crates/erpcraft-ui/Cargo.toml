@@ -24,5 +24,13 @@ serde_json = "1"
 # Headless windows for the views' tests: `#[gpui_kit::test]`, clicks, typing and element queries.
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 
+# Draws each screen to a PNG (README, "Pictures of the screens"). Opt-in: `cargo test --workspace`
+# leaves it out, since it needs a headless renderer, which Windows does not have.
+[[test]]
+name = "pictures"
+path = "tests/pictures/main.rs"
+test = false
+harness = false
+
 [lints]
 workspace = true

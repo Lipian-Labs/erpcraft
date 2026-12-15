@@ -10,6 +10,10 @@ name: CI
 # - A pull request that only changes files no heavy check reads (prose, the brand files; the list is
 #   scripts/ci-areas.sh) skips the heavy checks and `ci` turns green on the fast ones, still only
 #   with ci-approved. A push to develop or main always runs everything.
+# - The `pictures` job draws the desktop screens and keeps them as the run's `screen-pictures`
+#   artifact. It runs with the fast checks, without ci-approved, because the pictures help the owner
+#   decide on that label; a pull request that cannot change the screens skips it (the same script
+#   decides). It fails when a screen cannot be drawn, never because pixels differ.
 # - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
 #   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
 #   about every failed run, and waiting for a review is not a failure.
@@ -61,9 +65,10 @@ jobs:
             -f description="Checks are running" -f target_url="$RUN_URL" > /dev/null
 
   areas:
-    # Works out whether this run needs the heavy checks. A pull request that only changes prose
-    # and the like (scripts/ci-areas.sh has the list) skips them; a push and a run started by
-    # hand always run everything.
+    # Works out whether this run needs the heavy checks and the pictures of the screens. A pull
+    # request that only changes prose and the like skips the heavy checks, and one that cannot
+    # change the screens skips the pictures (scripts/ci-areas.sh has both lists); a push and a run
+    # started by hand always run everything.
     name: What changed
     if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
     runs-on: ubuntu-latest
@@ -73,6 +78,7 @@ jobs:
       pull-requests: read
     outputs:
       heavy: ${{ steps.decide.outputs.heavy }}
+      ui: ${{ steps.decide.outputs.ui }}
     steps:
       # The rule comes from the base branch, so a pull request cannot loosen the rule it is
       # judged by.
@@ -90,6 +96,7 @@ jobs:
           EXPECTED: ${{ github.event.pull_request.changed_files }}
         run: |
           heavy=true
+          ui=true
           if [ "$EVENT" = pull_request ] && [ -f scripts/ci-areas.sh ]; then
             # Both names of a renamed file count.
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
@@ -97,15 +104,29 @@ jobs:
             files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' | wc -l)"
             # The list is only trusted when it is whole: GitHub stops at 3000 files.
             if [ "$files" -eq "$EXPECTED" ]; then
-              heavy="$(bash scripts/ci-areas.sh < paths.txt | sed -n 's/^heavy=//p')"
+              # A script that fails prints nothing, and then everything runs.
+              areas="$(bash scripts/ci-areas.sh < paths.txt || true)"
+              heavy="$(sed -n 's/^heavy=//p' <<<"$areas")"
+              ui="$(sed -n 's/^ui=//p' <<<"$areas")"
             fi
           fi
+          # Anything but an explicit "false" runs, also when the base branch's script is older and
+          # does not print the line.
           [ "$heavy" = false ] || heavy=true
+          [ "$ui" = false ] || ui=true
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "ui=$ui" >> "$GITHUB_OUTPUT"
           if [ "$heavy" = true ]; then
             echo "The heavy checks run." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Only files that no heavy check reads changed: the heavy checks are skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # A blank line between the two, so they show as two paragraphs.
+          echo >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ui" = true ]; then
+            echo "The screens are drawn: see the screen-pictures artifact." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Nothing that can change the screens changed: their pictures are skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   checks:
@@ -126,6 +147,47 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets
+
+  pictures:
+    # Draws each screen in the light and the dark theme, without a display, and keeps the images
+    # as an artifact to look at. Not a golden-image check: nothing compares pixels.
+    name: Pictures of the screens
+    needs: areas
+    if: ${{ needs.areas.outputs.ui != 'false' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # mesa-vulkan-drivers has lavapipe, a Vulkan adapter in software: the runner has no GPU.
+      # fonts-dejavu-core gives the text a font to be drawn with.
+      - name: Install the UI libraries, the software Vulkan adapter and a font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libssl-dev pkg-config mesa-vulkan-drivers fonts-dejavu-core
+      - uses: Swatinem/rust-cache@v2
+      # The target is opt-in (`test = false`), so the workspace's clippy and tests leave it out.
+      - name: Clippy (the pictures target)
+        run: cargo clippy -p erpcraft-ui --test pictures
+      - name: Draw the screens
+        id: draw
+        env:
+          ERPCRAFT_PICTURES_DIR: ${{ runner.temp }}/screen-pictures
+        run: |
+          mkdir -p "$ERPCRAFT_PICTURES_DIR"
+          cargo test -p erpcraft-ui --test pictures
+      # Also when drawing failed part-way: the pictures that were made show how far it got, and the
+      # failed step above still fails the job. Not when drawing never started: there is nothing to
+      # keep, and a second error would hide the first.
+      - name: Keep the pictures
+        if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-pictures
+          path: ${{ runner.temp }}/screen-pictures/*.png
+          if-no-files-found: error
+          retention-days: 30
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -498,7 +560,7 @@ jobs:
   gate:
     # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
     name: CI gate
-    needs: [start, areas, checks, licences, rust, postgres, lean, verus, kani, blueprint]
+    needs: [start, areas, checks, pictures, licences, rust, postgres, lean, verus, kani, blueprint]
     # Not on a cancelled run (a newer push or ci-approved replaced it), so it can't overwrite the
     # newer run's status; not on a run another label started.
     if: ${{ !cancelled() && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
@@ -514,6 +576,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           APPROVED: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) }}
           HEAVY: ${{ needs.areas.outputs.heavy }}
+          UI: ${{ needs.areas.outputs.ui }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -528,6 +591,12 @@ jobs:
           for job in start areas checks licences; do
             [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
           done
+          # The pictures don't wait for ci-approved, so they count on every path below. A skip is
+          # right only when `areas` said an explicit "false".
+          pictures="$(result pictures)"
+          if [ "$pictures" != success ] && ! { [ "$UI" = false ] && [ "$pictures" = skipped ]; }; then
+            failed="$failed pictures=$pictures"
+          fi
           # Anything but an explicit "false" counts as heavy.
           if [ "$APPROVED" = true ] && [ "$HEAVY" != false ]; then
             for job in rust postgres lean verus kani blueprint; do

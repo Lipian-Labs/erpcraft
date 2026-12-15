@@ -74,7 +74,7 @@ Every pull request gets the fast checks at once; the heavy ones wait until the o
 
 ```mermaid
 flowchart TD
-    open["Pull request ready for review, or pushed"] --> fast["Fast checks: format, clippy, licences"]
+    open["Pull request ready for review, or pushed"] --> fast["Fast checks: format, clippy, licences, pictures of the screens"]
     open --> review["CodeRabbit reviews"]
     fast --> gate{"ci-approved label?"}
     gate -- "no" --> wait["ci: pending, waiting for ci-approved"]
@@ -87,7 +87,7 @@ flowchart TD
     merge -- "yes" --> done["GitHub squash-merges and deletes the branch"]
 ```
 
-1. Open the pull request. The fast checks run (format, clippy on Linux, licences and SPDX headers) and CodeRabbit reviews it. `ci` stays pending (yellow) with "the heavy checks wait for the ci-approved label" even when the fast checks pass. That is waiting, not failing: the run is green, so no failure email goes out.
+1. Open the pull request. The fast checks run (format, clippy on Linux, licences and SPDX headers, and the pictures of the screens when the change can alter them) and CodeRabbit reviews it. `ci` stays pending (yellow) with "the heavy checks wait for the ci-approved label" even when the fast checks pass. That is waiting, not failing: the run is green, so no failure email goes out.
 2. Once the review is in and handled, the owner adds the `ci-approved` label. The heavy checks run (tests on Linux and Windows, Postgres, Lean, Verus, the blueprint) and `ci` turns green when every job passed. Every later push runs them all again while the label stays. Removing the label reruns the fast checks and puts `ci` back to pending.
 3. The owner adds the `merge-approved` label. GitHub squash-merges the pull request on its own as soon as `ci` is green and every review thread is resolved, then deletes the branch. Removing the label before then cancels the merge.
 

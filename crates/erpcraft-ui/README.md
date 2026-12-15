@@ -22,6 +22,24 @@ ERPCraft's screens drawn with GPUI, through GPUI Kit (`gpui-kit = "=0.13.0"`; `d
 
 `tests/screens/` opens `Screens` in a headless window (`#[gpui_kit::test]`, `gpui-kit`'s `test-support`) with a scripted model, which gives a fixed snapshot and records the commands and events it gets, and a scripted backend, which records the effects it is handed and answers at once. They check that a form's title, fields, checkbox and actions are drawn (a disabled action disabled), that a field of every kind, a secret one included, is named by its label, and a required text input, select or checkbox as required, that a field that turns secret is masked (the accessible name the headless window reads from the element GPUI builds for the platform's accessibility layer; the platform adapter itself is not exercised), that typing sends `SetField` with text or a number, one per edit with that edit's text, that a number typed with a leading zero is not overwritten, that Discard puts back what the model holds, that a sent sign-in form empties the password, that a checkbox asks for the other value, that an action's effect is run and its outcome handed back with its request id, that Retry appears once a save's outcome is not known and runs the retry effect (its `retry_of` naming the first attempt) through the backend, that a disabled action sends nothing, that rows are drawn and a click opens one, that a table with no rows says it is empty only once a load finished with none (not while loading, not after a failure, whose error is shown), that a table says there are more rows only when the model says so, that a refusal is shown, that Enter on the sign-in form signs in, that a busy screen disables its inputs, and that the notice and a field's error are shown. The text conversions have unit tests in `src/text.rs`.
 
+## Pictures of the screens
+
+`tests/pictures/` draws the sign-in, home, list and form screens in the light and the dark theme, without a display, and saves each as a PNG to look at: `<screen>-<theme>.png` (`sign-in`, `home`, `list`, `form`; `light`, `dark`), eight files. Each is the real `Screens` view on a fixed snapshot, in a window of 1024 by 768 logical pixels drawn at twice that size, so a file is 2048 by 1536 pixels.
+
+```sh
+cargo test -p erpcraft-ui --test pictures
+```
+
+- **Where they go:** the folder named by `ERPCRAFT_PICTURES_DIR`, made if it is missing; without it, `pictures` in Cargo's folder for test files (`target/tmp/pictures`). Give an absolute path: Cargo runs the program in this crate's folder, so a relative one starts there, not where you typed the command.
+- **Opt-in:** the target is declared with `test = false`, so `cargo test --workspace` leaves it out.
+- **What fails it:** no headless renderer, a screen that cannot be drawn, captured or saved, or a blank picture (every pixel the same colour). It never compares pixels with stored images: what a screen looks like is for a person to judge.
+- **On Windows it stops with an error**, since GPUI has no headless renderer there: run it in WSL.
+- **On Linux or in WSL** it needs the libraries the UI crates build against, a software Vulkan adapter (Mesa's lavapipe) and a font:
+
+```sh
+sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libssl-dev pkg-config mesa-vulkan-drivers fonts-dejavu-core
+```
+
 ## Files
 
 | File | What it holds |
@@ -36,10 +54,15 @@ ERPCraft's screens drawn with GPUI, through GPUI Kit (`gpui-kit = "=0.13.0"`; `d
 | `src/model.rs` | `ScreenModel`, implemented for `Shell` |
 | `src/ids.rs` | The element ids the screens are drawn with |
 | `tests/screens/main.rs` | The views' tests in a headless window: the test crate's root |
-| `tests/screens/support.rs` | The scripted model and backend, opening the screens on them, and the hand-written snapshots |
+| `tests/screens/support.rs` | The scripted model and backend, and opening the screens on them |
 | `tests/screens/fields.rs` | A field's input beyond its kind: required fields named as required, and a field that turns secret masked |
 | `tests/screens/forms.rs` | Forms and the sign-in form: fields and their names, typing, checkboxes, actions, refusals, busy, notices, Discard, the password, Retry |
 | `tests/screens/lists.rs` | Lists: rows and opening one, a table with no rows while loading, once empty, and after a failed load, and a table with more rows |
+| `tests/snapshots/mod.rs` | The hand-written snapshots (a company's form, the list of companies, the sign-in form) and their helpers, included by `tests/screens` and `tests/pictures` |
+| `tests/pictures/main.rs` | The pictures' program: the folder, drawing each screen in each theme, the blank check, saving |
+| `tests/pictures/screens.rs` | The four screens pictured, as the screen model would give them |
+| `tests/pictures/fixed.rs` | The model that shows one snapshot and the backend that is never asked |
+| `tests/pictures/error.rs` | `PictureError`: why the pictures could not be made, worded to be read |
 
 ## Decisions
 

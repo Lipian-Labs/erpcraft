@@ -7,7 +7,8 @@ use erpcraft_ui_model::{Command, Notice, NoticeLevel, Snapshot, TableContent};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Role, TestAppContext};
 
-use crate::support::{Script, company_list, open};
+use crate::snapshots::company_list;
+use crate::support::{Script, open};
 
 /// The list of companies with no rows, its table in `content`.
 fn without_rows(content: TableContent) -> Snapshot {
