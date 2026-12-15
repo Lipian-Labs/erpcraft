@@ -8,8 +8,15 @@
 //!
 //! Attempts on one email are serialised with a transaction-scoped advisory lock, so parallel
 //! guesses can't all pass the lockout check before any of them is recorded.
+//!
+//! A sign-in through a directory (`crate::directory`) is keyed the same way, by the name typed, in
+//! the same key space as emails, so the two ways in share one limit. It asks the directory with no
+//! transaction held, so from the check of its limits until the directory answers it is a row in
+//! `directory_sign_ins`, and every count here counts those rows of the last minute as failures:
+//! parallel guesses can't all pass the check while the directory is asked.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use sqlx::PgConnection;
 
@@ -17,6 +24,10 @@ use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::TenantId;
 use crate::limits::{ACCOUNT_LOCKOUT, ADDRESS_RATE_LIMIT, FailureLimit, RecentFailures};
+
+/// How long a directory sign-in under way counts as a failure; one older than this was never
+/// finished (the directory's own time limit is 15 seconds), and is deleted by the next one.
+pub(crate) const DIRECTORY_SIGN_IN_COUNTS_FOR: Duration = Duration::from_mins(1);
 
 /// One sign-in attempt, before its outcome is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,48 +140,71 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Failures from the attempt's address inside `limit`'s window.
+/// Failures from the attempt's address inside `limit`'s window, with the directory sign-ins from
+/// it under way.
 async fn address_failures(
     conn: &mut PgConnection,
     attempt: &Attempt<'_>,
     limit: FailureLimit,
 ) -> Result<RecentFailures, AuthError> {
     let row: (i64, Option<i64>) = sqlx::query_as(
-        "SELECT count(*), (extract(epoch FROM min(attempted_at)) * 1000000)::bigint \
-           FROM sign_in_attempts \
-          WHERE tenant_id = $1 AND client_address = $2::inet AND outcome = 'failed' \
-            AND attempted_at > 'epoch'::timestamptz + $3::bigint * interval '1 microsecond'",
+        "SELECT count(*), (extract(epoch FROM min(f.at)) * 1000000)::bigint \
+           FROM (SELECT a.attempted_at AS at FROM sign_in_attempts AS a \
+                  WHERE a.tenant_id = $1 AND a.client_address = $2::inet \
+                    AND a.outcome = 'failed' \
+                    AND a.attempted_at > \
+                        'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
+                 UNION ALL \
+                 SELECT d.started_at FROM directory_sign_ins AS d \
+                  WHERE d.tenant_id = $1 AND d.client_address = $2::inet \
+                    AND d.started_at > \
+                        'epoch'::timestamptz + $4::bigint * interval '1 microsecond') AS f",
     )
     .bind(attempt.tenant.0)
     .bind(attempt.client_address.to_string())
     .bind(window_start(limit, attempt.now).unix_micros())
+    .bind(under_way_since(attempt.now).unix_micros())
     .fetch_one(conn)
     .await?;
     Ok(recent_failures(row))
 }
 
-/// Failures for `email` inside `limit`'s window and after its last successful sign-in.
+/// Failures for `email` inside `limit`'s window and after its last successful sign-in, with the
+/// directory sign-ins with that name under way.
 async fn account_failures(
     conn: &mut PgConnection,
     (tenant, email, now): (TenantId, &str, Timestamp),
     limit: FailureLimit,
 ) -> Result<RecentFailures, AuthError> {
     let row: (i64, Option<i64>) = sqlx::query_as(
-        "SELECT count(*), (extract(epoch FROM min(f.attempted_at)) * 1000000)::bigint \
-           FROM sign_in_attempts AS f \
-          WHERE f.tenant_id = $1 AND f.email = $2 AND f.outcome = 'failed' \
-            AND f.attempted_at > 'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
-            AND f.attempted_at > coalesce( \
-                    (SELECT max(s.attempted_at) FROM sign_in_attempts AS s \
-                      WHERE s.tenant_id = $1 AND s.email = $2 AND s.outcome = 'succeeded'), \
-                    '-infinity'::timestamptz)",
+        "SELECT count(*), (extract(epoch FROM min(f.at)) * 1000000)::bigint \
+           FROM (SELECT a.attempted_at AS at FROM sign_in_attempts AS a \
+                  WHERE a.tenant_id = $1 AND a.email = $2 AND a.outcome = 'failed' \
+                    AND a.attempted_at > \
+                        'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
+                    AND a.attempted_at > coalesce( \
+                            (SELECT max(s.attempted_at) FROM sign_in_attempts AS s \
+                              WHERE s.tenant_id = $1 AND s.email = $2 \
+                                AND s.outcome = 'succeeded'), \
+                            '-infinity'::timestamptz) \
+                 UNION ALL \
+                 SELECT d.started_at FROM directory_sign_ins AS d \
+                  WHERE d.tenant_id = $1 AND d.user_name = $2 \
+                    AND d.started_at > \
+                        'epoch'::timestamptz + $4::bigint * interval '1 microsecond') AS f",
     )
     .bind(tenant.0)
     .bind(email)
     .bind(window_start(limit, now).unix_micros())
+    .bind(under_way_since(now).unix_micros())
     .fetch_one(conn)
     .await?;
     Ok(recent_failures(row))
+}
+
+/// Directory sign-ins under way that started after this time count at `now`.
+pub(crate) fn under_way_since(now: Timestamp) -> Timestamp {
+    now.checked_sub(DIRECTORY_SIGN_IN_COUNTS_FOR).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// The start of `limit`'s window at `now`; the epoch if the window reaches before any time

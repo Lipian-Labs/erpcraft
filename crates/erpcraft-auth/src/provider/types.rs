@@ -6,6 +6,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crate::clock::Timestamp;
+use crate::directory::DirectorySettings;
 use crate::ids::TenantId;
 
 /// The claim of the provider's ID token that names an account for good.
@@ -34,21 +35,55 @@ impl SubjectClaim {
     }
 }
 
-/// A tenant's provider.
+/// A tenant's provider: an OpenID Connect provider or an LDAP directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInProviderSettings {
-    /// The provider's issuer URL, exactly as its ID tokens carry it.
+    /// What ties account links to the provider: an OpenID Connect provider's issuer URL, exactly as
+    /// its ID tokens carry it, or `ldap:` and a directory's base DN in lower case.
     pub issuer: String,
-    /// ERPCraft's registration at the provider.
-    pub client_id: String,
-    /// The name the server looks the client secret up by; never the secret.
+    /// The name the server looks the secret up by (the client secret, or the directory's service
+    /// account password); never the secret.
     pub secret_name: String,
     /// What people call the provider.
     pub label: String,
-    /// The claim that names an account.
-    pub subject_claim: SubjectClaim,
     /// Whether everybody may sign in with a password, or only the local administrators.
     pub password_sign_in: bool,
+    /// Which kind of provider it is, with the settings only that kind has.
+    pub kind: ProviderKind,
+}
+
+/// Which kind of provider a tenant has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// An OpenID Connect provider: the person signs in at it in their browser.
+    OpenIdConnect {
+        /// ERPCraft's registration at the provider.
+        client_id: String,
+        /// The claim that names an account.
+        subject_claim: SubjectClaim,
+    },
+    /// An LDAP directory: the person types their directory name and password into ERPCraft.
+    Directory(DirectorySettings),
+}
+
+impl ProviderKind {
+    /// The `sign_in_providers.kind` column's value.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::OpenIdConnect { .. } => "oidc",
+            Self::Directory(_) => "ldap",
+        }
+    }
+
+    /// The claim that names an account, for an OpenID Connect provider.
+    #[must_use]
+    pub const fn subject_claim(&self) -> Option<SubjectClaim> {
+        match self {
+            Self::OpenIdConnect { subject_claim, .. } => Some(*subject_claim),
+            Self::Directory(_) => None,
+        }
+    }
 }
 
 /// What a sign-in through the provider starts from: the client's side of it, and the provider's

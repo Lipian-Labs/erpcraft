@@ -4,9 +4,10 @@
 //! Refusals are told apart for the caller (to log, and for tests), but what a client is shown is
 //! the [`std::fmt::Display`] text, which never says more than it should:
 //!
-//! - a wrong email, a wrong password, a disabled user and a right password its tenant no longer
-//!   takes all read "invalid credentials", so nobody can learn which emails have accounts
-//!   ([`CredentialRefusal`] says which, for the log);
+//! - a wrong email, a wrong password, a disabled user, a right password its tenant no longer takes
+//!   and a name or password the tenant's directory refused all read "invalid credentials", so
+//!   nobody can learn which emails or names have accounts ([`CredentialRefusal`] says which, for
+//!   the log);
 //! - every refused token reads "invalid or expired token" ([`TokenRefusal`] says why).
 //!
 //! No message holds a password, a hash, a token or an email.
@@ -32,6 +33,12 @@ pub enum CredentialRefusal {
     /// The password is right, but the tenant lets only its local administrators use one, and the
     /// user is not one of them.
     PasswordSignInOff,
+    /// The tenant's directory refused the name and password: no such name, a wrong password, or an
+    /// account ended there. The server logs the directory's own reason.
+    DirectoryRefused,
+    /// The directory name typed is one no directory could have (empty, too long, a control
+    /// character), so the directory was not asked.
+    UnusableName,
 }
 
 /// Why a token, API key, agent key, or a provider sign-in's state or code was refused. Every
@@ -110,6 +117,10 @@ pub enum AuthError {
     /// linked to one now.
     #[error("no user is linked to this account")]
     ProviderAccountNotLinked,
+    /// The tenant's directory could not be asked, or is set up wrongly; nothing was recorded
+    /// against the person.
+    #[error("the directory could not be asked")]
+    DirectoryUnavailable,
     /// The user is linked to an account at the provider already.
     #[error("the user is linked to an account at the provider already")]
     ProviderAccountLinked,

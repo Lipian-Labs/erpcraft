@@ -13,6 +13,8 @@
 //! - The link's security event is written here, by the same transaction: the user's own sign-in
 //!   makes the link, and nobody else is there to write it. (erpcraft-audit, which writes the other
 //!   events, depends on this crate.)
+//! - A sign-in through a directory (`crate::directory`) finds its user by the same
+//!   [`resolve_account`], with the directory's stable id as the subject and its mail as the email.
 
 use sqlx::PgConnection;
 
@@ -84,32 +86,57 @@ impl AuthService {
         pending: &PendingProviderSignIn,
         identity: &ProviderIdentity,
     ) -> Result<IssuedToken, AuthError> {
-        let email = identity.verified_email.as_deref().and_then(|text| Email::parse(text).ok());
-        let account = Account { tenant: pending.tenant, identity, email };
-        let now = self.now();
+        if identity.issuer != pending.issuer {
+            return Err(AuthError::NoSignInProvider);
+        }
         let mut tx = self.pool().begin().await?;
-        let found = match find_candidate(&mut tx, &account).await? {
+        let (user, now) = self.resolve_account(&mut tx, (pending.tenant, identity)).await?;
+        let challenge = &pending.client_challenge;
+        let code = issue_code(&mut tx, (pending.tenant, user, now), challenge).await?;
+        tx.commit().await?;
+        Ok(code)
+    }
+}
+
+impl AuthService {
+    /// The user of `tenant` that `identity` is, linked to it now if their account has no link and
+    /// may have one (see the module documentation), with their row and the provider's locked
+    /// until the caller's transaction ends, and the time read once both locks are held: what a
+    /// sign-in through an OpenID Connect provider and one through a directory both come to once
+    /// the account is verified. The time is read after the locks, so a window that ended while
+    /// this waited for them links nobody; use it for whatever follows. Writes nothing but the link
+    /// and its event.
+    ///
+    /// # Errors
+    /// [`AuthError::ProviderAccountNotLinked`] when no user goes with the account,
+    /// [`AuthError::NoSignInProvider`] when the tenant's issuer is not the identity's,
+    /// [`AuthError::InvalidCredentials`] (`UserDisabled`), or [`AuthError::Database`].
+    pub(crate) async fn resolve_account(
+        &self,
+        conn: &mut PgConnection,
+        (tenant, identity): (TenantId, &ProviderIdentity),
+    ) -> Result<(UserId, Timestamp), AuthError> {
+        let email = identity.verified_email.as_deref().and_then(|text| Email::parse(text).ok());
+        let account = Account { tenant, identity, email };
+        let found = match find_candidate(&mut *conn, &account).await? {
             Some(user) => {
-                let principal = Principal { tenant_id: account.tenant, user_id: user };
-                lock_user(&mut tx, principal).await?.map(|is_enabled| (user, is_enabled))
+                let principal = Principal { tenant_id: tenant, user_id: user };
+                lock_user(&mut *conn, principal).await?.map(|is_enabled| (user, is_enabled))
             }
             None => None,
         };
         // Looked at even with no user found: a provider that changed is refused as that.
-        let provider = lock_provider(&mut tx, account.tenant).await?;
-        let issuer = provider.map(|provider| provider.issuer);
-        if issuer.as_ref() != Some(&pending.issuer) || issuer.as_ref() != Some(&identity.issuer) {
+        let provider = lock_provider(&mut *conn, tenant).await?;
+        if provider.is_none_or(|provider| provider.issuer != identity.issuer) {
             return Err(AuthError::NoSignInProvider);
         }
+        let now = self.now();
         let (user, is_enabled) = found.ok_or(AuthError::ProviderAccountNotLinked)?;
         if !is_enabled {
             return Err(AuthError::InvalidCredentials(CredentialRefusal::UserDisabled));
         }
-        ensure_linked(&mut tx, &account, (user, now)).await?;
-        let code =
-            issue_code(&mut tx, (account.tenant, user, now), &pending.client_challenge).await?;
-        tx.commit().await?;
-        Ok(code)
+        ensure_linked(conn, &account, (user, now)).await?;
+        Ok((user, now))
     }
 }
 

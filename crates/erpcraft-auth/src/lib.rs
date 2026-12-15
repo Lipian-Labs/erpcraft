@@ -15,13 +15,19 @@
 //! - Signing in through an organisation's OpenID Connect provider (#102, `provider`): a tenant's
 //!   settings, its local administrators, the links between accounts and users, and the steps of a
 //!   sign-in. What talks to the provider is erpcraft-server.
+//! - Signing in through an organisation's LDAP directory (#103, `directory`): a tenant's provider
+//!   may be a directory instead, whose settings are kept beside the provider's; a sign-in checks
+//!   the limits and counts as under way while erpcraft-server asks the directory, then starts a
+//!   session as a provider's does. A refresh of such a session stops for the server to ask the
+//!   directory whether the account is still there.
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
 //! tenant's token is refused as unknown. The tables, and the grants that keep the application
 //! role away from password hashes, are in `erpcraft-db`'s
 //! `migrations/20261213100000_users_and_sign_in.sql`, and the agent keys' in
-//! `migrations/20261224090000_agent_keys.sql`, and the providers' in
-//! `migrations/20261225090000_sign_in_providers.sql`. Passwords, hashes and tokens never appear
+//! `migrations/20261224090000_agent_keys.sql`, the providers' in
+//! `migrations/20261225090000_sign_in_providers.sql`, and the directories' in
+//! `migrations/20261226090000_sign_in_directories.sql`. Passwords, hashes and tokens never appear
 //! in `Debug` output or error messages, and a wrong email, a wrong password and a disabled user
 //! all read "invalid credentials".
 
@@ -35,6 +41,7 @@ pub mod user;
 
 mod agent_key;
 mod api_key;
+mod directory;
 mod provider;
 mod service;
 mod session;
@@ -42,11 +49,15 @@ mod sign_in;
 
 pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, StoredAgentKey};
 pub use api_key::NewApiKey;
+pub use directory::{
+    BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome, DirectorySecurity,
+    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep,
+};
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
 pub use provider::{
     BeginProviderSignIn, FinishProvider, LocalAdministrator, MAX_LINK_WINDOW, NewSignInProvider,
-    PendingProviderSignIn, ProviderChange, ProviderFieldError, ProviderIdentity,
+    PendingProviderSignIn, ProviderChange, ProviderFieldError, ProviderIdentity, ProviderKind,
     ProviderLinkRemoved, ProviderRemoved, ProviderSet, SignInProviderSettings,
     StartedProviderSignIn, SubjectClaim,
 };

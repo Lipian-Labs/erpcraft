@@ -3,7 +3,7 @@
 
 use super::field_error::ProviderFieldError;
 use super::issuer::{check_issuer, default_label};
-use super::types::SignInProviderSettings;
+use super::types::{ProviderKind, SignInProviderSettings};
 
 /// The longest client id `sign_in_providers.client_id` holds.
 const MAX_CLIENT_ID_CHARS: usize = 255;
@@ -55,11 +55,13 @@ impl NewSignInProvider<'_> {
         }
         Ok(SignInProviderSettings {
             issuer: self.issuer.to_owned(),
-            client_id: self.client_id.to_owned(),
             secret_name: self.secret_name.to_owned(),
             label,
-            subject_claim,
             password_sign_in: old.is_none_or(|old| old.password_sign_in),
+            kind: ProviderKind::OpenIdConnect {
+                client_id: self.client_id.to_owned(),
+                subject_claim,
+            },
         })
     }
 }
@@ -69,12 +71,12 @@ fn is_client_id(text: &str) -> bool {
         && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn is_secret_name(text: &str) -> bool {
+pub(crate) fn is_secret_name(text: &str) -> bool {
     (1..=MAX_SECRET_NAME_CHARS).contains(&text.len())
         && text.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
-fn is_label(trimmed: &str) -> bool {
+pub(crate) fn is_label(trimmed: &str) -> bool {
     (1..=MAX_LABEL_CHARS).contains(&trimmed.chars().count())
         && !trimmed.chars().any(char::is_control)
 }
@@ -95,7 +97,7 @@ mod tests {
     fn a_provider_keeps_what_was_typed_and_a_trimmed_label() {
         let settings = NEW.check(None).unwrap();
         assert_eq!((settings.label.as_str(), settings.password_sign_in), ("Acme account", true));
-        assert_eq!(settings.subject_claim, SubjectClaim::Sub);
+        assert_eq!(settings.kind.subject_claim(), Some(SubjectClaim::Sub));
     }
 
     #[test]

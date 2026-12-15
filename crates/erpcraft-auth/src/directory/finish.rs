@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The last step of a directory sign-in, once the directory has answered: the row under way goes,
+//! and what the directory said is recorded and acted on, in one transaction, so the sign-in counts
+//! as under way or as its outcome, never as neither.
+//!
+//! - `Refused` is a failure, as a wrong password is, and reads the same.
+//! - `Unavailable` records nothing: a directory that is down must not lock anybody out.
+//! - `Verified` finds the user by their link, or links them under the same rules and locks as an
+//!   OpenID Connect sign-in (`provider/accept.rs`), and starts a session that ends 12 hours later.
+//!   Whatever was true before the directory was asked is looked at again under the user's and the
+//!   provider's locks: the user is enabled, the tenant's issuer is the identity's, and the
+//!   directory's settings are still the ones it was asked with (another base, kind, server list,
+//!   service account, secret or CA refuses the sign-in, which counts as nobody's guess). The time
+//!   of the link, the record and the session is read once those locks are held. A right password
+//!   whose account goes with no user records a failure: otherwise it could be tried without end,
+//!   by somebody who learnt the password but not the user.
+
+use sqlx::{PgConnection, Postgres, Transaction};
+
+use super::types::{DirectoryAttempt, DirectoryOutcome};
+use crate::error::{AuthError, CredentialRefusal};
+use crate::ids::Principal;
+use crate::provider::{ProviderIdentity, SignInProviderSettings};
+use crate::service::{AuthService, later};
+use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
+use crate::sign_in::{Attempt, Outcome, record};
+use crate::token::PROVIDER_SESSION_LIFETIME;
+
+const DELETE_UNDER_WAY: &str = "DELETE FROM directory_sign_ins WHERE tenant_id = $1 AND id = $2";
+
+impl AuthService {
+    /// Ends the directory sign-in `attempt` with what the directory said.
+    ///
+    /// # Errors
+    /// [`AuthError::InvalidCredentials`] for `Refused` (`DirectoryRefused`) or a disabled user
+    /// (`UserDisabled`), [`AuthError::ProviderAccountNotLinked`] when no user goes with the account,
+    /// [`AuthError::NoSignInProvider`] when the tenant's directory is no longer the one asked,
+    /// [`AuthError::DirectoryUnavailable`] for `Unavailable`, or [`AuthError::Database`],
+    /// [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
+    pub async fn finish_directory_sign_in(
+        &self,
+        attempt: DirectoryAttempt,
+        outcome: DirectoryOutcome<'_>,
+    ) -> Result<SessionTokens, AuthError> {
+        let mut tx = self.pool().begin().await?;
+        delete_under_way(&mut tx, &attempt).await?;
+        match outcome {
+            DirectoryOutcome::Unavailable => {
+                tx.commit().await?;
+                Err(AuthError::DirectoryUnavailable)
+            }
+            DirectoryOutcome::Refused => {
+                let refusal = AuthError::InvalidCredentials(CredentialRefusal::DirectoryRefused);
+                let recorded = recorded(&attempt, self);
+                refuse(tx, &recorded, refusal).await
+            }
+            DirectoryOutcome::Verified(identity) => self.verified(tx, &attempt, identity).await,
+        }
+    }
+
+    /// The session of the user `identity` is, or the refusal, recorded.
+    async fn verified(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        attempt: &DirectoryAttempt,
+        identity: &ProviderIdentity,
+    ) -> Result<SessionTokens, AuthError> {
+        let tenant = attempt.tenant;
+        let (user_id, now) = match self.resolve_account(&mut tx, (tenant, identity)).await {
+            Ok(found) => found,
+            Err(error) if counts_as_failure(&error) => {
+                return refuse(tx, &recorded(attempt, self), error).await;
+            }
+            Err(error @ AuthError::NoSignInProvider) => return not_counted(tx, error).await,
+            Err(error) => return Err(error),
+        };
+        // The provider's row is share-locked now, so what is read here holds until the commit.
+        let current = self.sign_in_provider_on(&mut tx, tenant).await?;
+        if !current.as_ref().is_some_and(|current| asks_the_same(current, &attempt.settings)) {
+            return not_counted(tx, AuthError::NoSignInProvider).await;
+        }
+        let recorded = Attempt { now, ..recorded(attempt, self) };
+        record(&mut tx, &recorded, Outcome::Succeeded).await?;
+        let started = StartedWith::Provider { ends_at: later(now, PROVIDER_SESSION_LIFETIME)? };
+        let principal = Principal { tenant_id: tenant, user_id };
+        let client_address = attempt.client_address;
+        let start = SessionStart { principal, client_address, now, started };
+        let tokens = start_session(&mut tx, start).await?;
+        tx.commit().await?;
+        Ok(tokens)
+    }
+}
+
+/// The record of `attempt`, at the time read now.
+fn recorded<'a>(attempt: &'a DirectoryAttempt, service: &AuthService) -> Attempt<'a> {
+    Attempt {
+        tenant: attempt.tenant,
+        email: Some(&attempt.user_name),
+        client_address: attempt.client_address,
+        now: service.now(),
+    }
+}
+
+/// Whether the provider `current` would ask the directory what `asked` did: the same issuer,
+/// secret and directory settings. Its label and password rule play no part.
+fn asks_the_same(current: &SignInProviderSettings, asked: &SignInProviderSettings) -> bool {
+    current.issuer == asked.issuer
+        && current.secret_name == asked.secret_name
+        && current.kind == asked.kind
+}
+
+/// Whether `error`, from finding the user of a verified account, is counted as a failed sign-in.
+fn counts_as_failure(error: &AuthError) -> bool {
+    matches!(error, AuthError::ProviderAccountNotLinked | AuthError::InvalidCredentials(_))
+}
+
+/// Records `recorded` as a failure, commits, and gives `refusal`.
+async fn refuse(
+    mut tx: Transaction<'static, Postgres>,
+    recorded: &Attempt<'_>,
+    refusal: AuthError,
+) -> Result<SessionTokens, AuthError> {
+    record(&mut tx, recorded, Outcome::Failed).await?;
+    tx.commit().await?;
+    Err(refusal)
+}
+
+/// Commits the removal of the row under way, recording nothing: the directory was changed by an
+/// administrator meanwhile, which is nobody's guess.
+async fn not_counted(
+    tx: Transaction<'static, Postgres>,
+    refusal: AuthError,
+) -> Result<SessionTokens, AuthError> {
+    tx.commit().await?;
+    Err(refusal)
+}
+
+async fn delete_under_way(
+    conn: &mut PgConnection,
+    attempt: &DirectoryAttempt,
+) -> Result<(), AuthError> {
+    sqlx::query(DELETE_UNDER_WAY).bind(attempt.tenant.0).bind(attempt.id).execute(conn).await?;
+    Ok(())
+}
