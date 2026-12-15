@@ -26,7 +26,7 @@ pub const PROGRAM: &str = "erpcraft_admin";
 /// The environment variables that name the account, in the order they are tried.
 pub const OS_USER_VARS: [&str; 3] = ["USER", "LOGNAME", "USERNAME"];
 
-/// What a tenant or user command works with: the database, and who runs the program.
+/// What a tenant, user or agent key command works with: the database, and who runs the program.
 #[derive(Debug, Clone)]
 pub struct Admin {
     /// The pool of the migration runner's connection (a handle: a clone is the same pool).

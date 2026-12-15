@@ -30,6 +30,8 @@ erpcraft-core = { path = "../erpcraft-core" }
 erpcraft-db = { path = "../erpcraft-db" }
 # The error a record-type definition is refused with (`MetaError`).
 erpcraft-meta = { path = "../erpcraft-meta" }
+# The times `agent-key list` shows, in ISO 8601, with the version and features erpcraft-server has.
+jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 # The password prompt without echo, on Linux, macOS and Windows (Apache-2.0).
 rpassword = "7.4"
 # A user's field values, as the audit log's diff takes them.
@@ -60,6 +62,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "accounts_postgres"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "agent_keys_postgres"
 required-features = ["postgres-tests"]
 
 [lints]
