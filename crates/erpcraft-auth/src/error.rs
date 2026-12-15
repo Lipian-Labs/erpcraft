@@ -29,7 +29,7 @@ pub enum CredentialRefusal {
     UserDisabled,
 }
 
-/// Why a token or API key was refused. Every reason shows the client the same text.
+/// Why a token, API key or agent key was refused. Every reason shows the client the same text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenRefusal {
     /// Not a token of this kind, or no such token in this tenant (another tenant's token lands
@@ -37,7 +37,7 @@ pub enum TokenRefusal {
     Unknown,
     /// Past its expiry.
     Expired,
-    /// Its session was signed out or ended, or the API key was revoked.
+    /// Its session was signed out or ended, or the API key or agent key was revoked.
     Revoked,
     /// A refresh token that was already exchanged: its whole session is now revoked.
     Reused,
@@ -63,7 +63,7 @@ pub enum AuthError {
         /// When the address may try again.
         retry_at: Timestamp,
     },
-    /// The access token, refresh token or API key was refused.
+    /// The access token, refresh token, API key or agent key was refused.
     #[error("invalid or expired token")]
     TokenRefused(TokenRefusal),
     /// A new password does not meet the policy.
@@ -75,10 +75,17 @@ pub enum AuthError {
     /// An API key's label is empty after trimming, or longer than the field holds.
     #[error("the API key's label is empty or too long")]
     InvalidApiKeyLabel,
+    /// An agent key's label is empty after trimming, longer than the field holds, or holds a
+    /// control character.
+    #[error(
+        "the agent key's label is not valid: give 1 to 140 characters, with no line break, tab or \
+         other control character"
+    )]
+    InvalidAgentKeyLabel,
     /// Another user of the tenant already has the email.
     #[error("another user already has this email")]
     EmailTaken,
-    /// No such user or API key in the tenant.
+    /// No such user, API key or agent key in the tenant.
     #[error("not found")]
     NotFound,
     /// The clock is so far off that an expiry can't be computed.

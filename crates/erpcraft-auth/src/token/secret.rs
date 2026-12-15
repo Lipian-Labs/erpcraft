@@ -132,6 +132,7 @@ mod tests {
         let (token, _) = IssuedToken::generate(TokenKind::Refresh).unwrap();
         assert_eq!(TokenHash::of_presented(TokenKind::Access, token.expose()), None);
         assert_eq!(TokenHash::of_presented(TokenKind::ApiKey, token.expose()), None);
+        assert_eq!(TokenHash::of_presented(TokenKind::AgentKey, token.expose()), None);
     }
 
     #[test]
@@ -153,9 +154,11 @@ mod tests {
 
     #[test]
     fn debug_never_shows_the_token() {
-        let (token, hash) = IssuedToken::generate(TokenKind::ApiKey).unwrap();
-        let printed = format!("{token:?} {hash:?}");
-        let digits = token.expose().strip_prefix("kak_").unwrap();
-        assert!(!printed.contains(digits), "{printed}");
+        for kind in [TokenKind::ApiKey, TokenKind::AgentKey] {
+            let (token, hash) = IssuedToken::generate(kind).unwrap();
+            let printed = format!("{token:?} {hash:?}");
+            let digits = token.expose().strip_prefix(kind.prefix()).unwrap();
+            assert!(!printed.contains(digits), "{printed}");
+        }
     }
 }

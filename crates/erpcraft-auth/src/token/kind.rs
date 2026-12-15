@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The three kinds of opaque token, how each is written and how long each lives.
+//! The four kinds of opaque token, how each is written and how long each lives.
 //!
 //! Every token is a prefix naming its kind and 64 lower-case hexadecimal digits (32 random
 //! bytes). The prefix lets a server, a log scrubber or a secret scanner tell an ERPCraft token at a
@@ -22,11 +22,13 @@ pub enum TokenKind {
     Refresh,
     /// Sent with each request by a station or an integration; lives until revoked.
     ApiKey,
+    /// Sent with each request by an AI agent, to the MCP endpoint only; lives until revoked.
+    AgentKey,
 }
 
 impl TokenKind {
     /// Every kind, for finding a token's kind by its prefix.
-    const ALL: [Self; 3] = [Self::Access, Self::Refresh, Self::ApiKey];
+    const ALL: [Self; 4] = [Self::Access, Self::Refresh, Self::ApiKey, Self::AgentKey];
 
     /// The text every token of this kind starts with.
     pub const fn prefix(self) -> &'static str {
@@ -34,6 +36,7 @@ impl TokenKind {
             Self::Access => "kat_",
             Self::Refresh => "krt_",
             Self::ApiKey => "kak_",
+            Self::AgentKey => "kag_",
         }
     }
 

@@ -8,11 +8,12 @@ use crate::error::TokenRefusal;
 /// What the database says about a token, its session and its user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TokenState {
-    /// When it stops being accepted; `None` for an API key, which lives until revoked.
+    /// When it stops being accepted; `None` for an API key or an agent key, which lives until
+    /// revoked.
     pub(crate) expires_at: Option<Timestamp>,
     /// A refresh token already exchanged for a new pair.
     pub(crate) rotated: bool,
-    /// Its session was signed out or ended, or the API key was revoked.
+    /// Its session was signed out or ended, or the API key or agent key was revoked.
     pub(crate) revoked: bool,
     /// Its user may sign in.
     pub(crate) user_enabled: bool,

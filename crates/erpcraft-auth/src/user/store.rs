@@ -5,8 +5,8 @@
 //! Creating users, setting their passwords, disabling them and enabling them again.
 //!
 //! - Disabling a user revokes every session they have, as Frappe's `check_enable_disable`
-//!   clears a disabled user's sessions. Their API keys are refused while they are disabled and
-//!   work again if they are enabled again; their sessions do not come back.
+//!   clears a disabled user's sessions. Their API keys and agent keys are refused while they are
+//!   disabled and work again if they are enabled again; their sessions do not come back.
 //! - Enabling a user changes only the flag: they sign in again with the password they had.
 //! - Setting a password signs the user out everywhere, as Frappe does with
 //!   `logout_all_sessions` (on by default for a password change).
