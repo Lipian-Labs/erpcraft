@@ -42,7 +42,7 @@ impl AuthService {
         let (statement, kind) = match TokenKind::of(presented) {
             Some(TokenKind::Access) => (SIGN_OUT_ACCESS, TokenKind::Access),
             Some(TokenKind::Refresh) => (SIGN_OUT_REFRESH, TokenKind::Refresh),
-            Some(TokenKind::ApiKey) | None => return Err(unknown),
+            Some(TokenKind::ApiKey | TokenKind::AgentKey) | None => return Err(unknown),
         };
         let Some(hash) = TokenHash::of_presented(kind, presented) else {
             return Err(unknown);
