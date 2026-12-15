@@ -21,6 +21,9 @@
 //!   form views with the user's rights and each field's access.
 //! - Attachments are uploaded, listed, downloaded and deleted through erpcraft-files, with
 //!   their content in a store every server reaches ([`FilesConfig`]: a shared folder or S3).
+//! - Agents are served at `/mcp` (the Model Context Protocol) when [`McpConfig`] switches it on:
+//!   nine tools, each of which makes one request to the record or meta routes in-process, under
+//!   an agent key and its user's permissions.
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
 //!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
 //!   row needs any more.
@@ -38,6 +41,7 @@ mod db;
 mod edge;
 mod health;
 mod idempotency;
+mod mcp;
 mod meta;
 mod rate_limit;
 mod records;

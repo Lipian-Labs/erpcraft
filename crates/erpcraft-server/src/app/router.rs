@@ -5,11 +5,11 @@
 //! headers), the panic catcher, the body limit; then the routes: the record routes, the user
 //! administration routes, the descriptions of record types and the attachment routes (whose
 //! uploads take the configured largest upload as their body limit instead) behind the record
-//! gate (authentication and rate limits),
-//! the sign-in routes and the change feed's WebSocket behind the address gate (the feed
-//! authenticates with its first message), and the health routes with no gate. A path no route
-//! has, and a method a path does not take, get Axum's bare 404 and 405, which the edge layer
-//! turns into envelopes.
+//! gate (authentication and rate limits), the sign-in routes and the change feed's WebSocket
+//! behind the address gate (the feed authenticates with its first message), the agents' endpoint
+//! behind a gate of its own when it is switched on, and the health routes with no gate. A path no
+//! route has, and a method a path does not take, get Axum's bare 404 and 405, which the edge
+//! layer turns into envelopes.
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -22,6 +22,7 @@ use crate::auth::auth_routes;
 use crate::changes::change_routes;
 use crate::edge::{edge, panic_response};
 use crate::health::health_routes;
+use crate::mcp::mcp_routes;
 use crate::meta::meta_routes;
 use crate::rate_limit::{address_gate, record_gate};
 use crate::records::record_routes;
@@ -38,10 +39,12 @@ pub fn app(state: AppState) -> Router {
         .route_layer(from_fn_with_state(state.clone(), record_gate));
     let auth = auth_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
     let changes = change_routes().route_layer(from_fn_with_state(state.clone(), address_gate));
+    let agents = if state.config().mcp.enabled { mcp_routes(&state) } else { Router::new() };
     Router::new()
         .merge(records)
         .merge(auth)
         .merge(changes)
+        .merge(agents)
         .merge(health_routes())
         .layer(DefaultBodyLimit::max(state.config().body_limit))
         .layer(CatchPanicLayer::custom(panic_response))

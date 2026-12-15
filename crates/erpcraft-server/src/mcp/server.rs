@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! [`AgentServer`]: the MCP server. It lists the tools, and answers a call by making the one API
+//! request the call stands for on the inner router, as the user whose agent key came with it.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use erpcraft_auth::{AgentKey, Principal};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use tower::ServiceExt;
+
+use super::answer::tool_result;
+use super::call::{ToolCall, get};
+use super::target::description_path;
+use super::tools::ToolKind;
+use crate::app::AppState;
+use crate::edge::{RequestId, as_envelope};
+use crate::respond::{AgentRefusal, ServerError, error_response};
+
+/// The server's name, as an agent's host shows it.
+const SERVER_NAME: &str = "erpcraft";
+
+/// The server's title, for people.
+const SERVER_TITLE: &str = "ERPCraft";
+
+/// What an agent is told when it connects.
+const INSTRUCTIONS: &str = "ERPCraft's records: companies, users, currencies and the rest. You act \
+     as the user your key belongs to, with that user's rights. Start with list_record_types, then \
+     describe_record_type for the fields. To change a record, read it first and send the version \
+     it came with; if the change is refused with PRECONDITION_FAILED, someone changed the record \
+     since, so read it again. Give each change its own idempotency_key and send the same key when \
+     you retry it. A refusal says why in its message, and names the fields at fault in details.";
+
+/// The MCP server: the app's state, for the route table, and the inner router the tools call.
+/// Cheap to clone; the library takes one per request.
+#[derive(Clone)]
+pub(super) struct AgentServer {
+    state: AppState,
+    router: Router,
+}
+
+/// The agent a tool call came from, as the outer gate authenticated it.
+struct Caller {
+    principal: Principal,
+    key: AgentKey,
+    request_id: RequestId,
+}
+
+impl Caller {
+    /// The caller of `context`, from the HTTP request it came with.
+    fn of(context: &RequestContext<RoleServer>) -> Option<Self> {
+        let parts = context.extensions.get::<Parts>()?;
+        Some(Self {
+            principal: parts.extensions.get::<Principal>().copied()?,
+            key: parts.extensions.get::<AgentKey>().copied()?,
+            request_id: RequestId::of(&parts.extensions),
+        })
+    }
+}
+
+impl AgentServer {
+    /// The server that answers tool calls through `router`.
+    pub(super) fn new(state: AppState, router: Router) -> Self {
+        Self { state, router }
+    }
+
+    /// Answers one call of `request`'s tool. A write by a key that may only read is refused
+    /// before its arguments are looked at, so the answer says nothing about what they name; the
+    /// inner gate would refuse it again.
+    async fn answer(
+        &self,
+        request: CallToolRequestParams,
+        caller: &Caller,
+    ) -> Result<CallToolResult, ErrorData> {
+        let Some(tool) = ToolKind::named(&request.name) else {
+            return Err(ErrorData::invalid_params("There is no tool with this name.", None));
+        };
+        if tool.is_write() && !caller.key.may_write {
+            let refusal = ServerError::Agent(AgentRefusal::ReadOnlyKey);
+            let response = error_response(&refusal, &caller.request_id);
+            return tool_result(response, &caller.request_id).await;
+        }
+        let call =
+            ToolCall::read(tool, request.arguments.unwrap_or_default()).map_err(|error| {
+                ErrorData::invalid_params(format!("{}: {error}", tool.name()), None)
+            })?;
+        tool_result(self.run(call, caller).await, &caller.request_id).await
+    }
+
+    /// Makes `call`'s request. A record type the user has no right on reads as one that does not
+    /// exist, whatever the call was refused for, as it does in the descriptions: a refusal is
+    /// only passed on once the API says the user may see the record type.
+    async fn run(&self, call: ToolCall, caller: &Caller) -> Response {
+        let record_type = call.record_type().map(str::to_owned);
+        let response = self.send(call.request(self.state.routes()), caller).await;
+        match record_type {
+            Some(record_type) if may_tell_a_type_exists(&response) => {
+                let description = description_path(&record_type).and_then(|path| get(&path));
+                let described = self.send(description, caller).await;
+                if described.status().is_success() { response } else { described }
+            }
+            _ => response,
+        }
+    }
+
+    /// `request`'s answer from the inner router, as `caller`; always an envelope or an empty
+    /// success.
+    async fn send(&self, request: Result<Request<Body>, ServerError>, caller: &Caller) -> Response {
+        let mut request = match request {
+            Ok(request) => request,
+            Err(error) => return error_response(&error, &caller.request_id),
+        };
+        let extensions = request.extensions_mut();
+        extensions.insert(caller.principal);
+        extensions.insert(caller.key);
+        extensions.insert(caller.request_id.clone());
+        // A router never fails, it answers: its error type has no values.
+        let Ok(response) = self.router.clone().oneshot(request).await;
+        as_envelope(response, &caller.request_id)
+    }
+}
+
+/// `true` for a refusal that could differ between a record type the user may not see and one
+/// that does not exist. Over the limit and a failing server read the same for both.
+fn may_tell_a_type_exists(response: &Response) -> bool {
+    let status = response.status();
+    status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS
+}
+
+impl ServerHandler for AgentServer {
+    fn get_info(&self) -> ServerConfig {
+        let server = Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION"));
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(server.with_title(SERVER_TITLE))
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let tools: Result<Vec<Tool>, String> =
+            ToolKind::ALL.into_iter().map(ToolKind::definition).collect();
+        tools.map(ListToolsResult::with_all_items).map_err(|error| {
+            tracing::error!(%error, "a tool's input schema could not be made");
+            ErrorData::internal_error("The server failed to describe its tools.", None)
+        })
+    }
+
+    /// Answers a tool call. The library runs this on a task of its own and only cancels the
+    /// context when the HTTP request is dropped (the request timeout, a client gone), so the
+    /// work is dropped here then, as it is for every other route.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let Some(caller) = Caller::of(&context) else {
+            tracing::error!("a tool call came without the agent its gate authenticated");
+            return Err(ErrorData::internal_error("The server failed to read the caller.", None));
+        };
+        tokio::select! {
+            () = context.ct.cancelled() => {
+                Err(ErrorData::internal_error("The request was stopped.", None))
+            }
+            answered = self.answer(request, &caller) => answered.map(CallToolResponse::from),
+        }
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        ToolKind::named(name)?.definition().ok()
+    }
+}
