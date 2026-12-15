@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Reading the command line by hand: eleven commands and a handful of options do not need a
-//! parser crate. `agent-key`'s are read in `parse/agent_key.rs`. Options are `--name value` or
+//! Reading the command line by hand: some twenty commands and a handful of options do not need a
+//! parser crate. `agent-key`'s are read in `parse/agent_key.rs`, and those about how a tenant's
+//! users sign in in `parse/sign_in.rs`. Options are `--name value` or
 //! `--name=value`. An error repeats only the names of known commands and options, never a word
 //! that was typed (a word in the wrong place could be a password). Help is `-h` or `--help` where
 //! a command, subcommand or option is expected; as an option's value it is just the value.
@@ -13,6 +14,7 @@ use super::command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
 use crate::migrate::LockWait;
 
 mod agent_key;
+mod sign_in;
 
 /// `migrate`'s switch.
 const STATUS: &str = "--status";
@@ -22,7 +24,7 @@ const LOCK_TIMEOUT: &str = "--lock-timeout";
 const MIGRATE_STATUS: &str = "migrate --status";
 /// `tenant create`'s one option.
 const NAME: &str = "--name";
-/// The options every `user` command names its user by; `agent-key` uses them too.
+/// The options every `user` command names its user by; the other commands use them too.
 const TENANT: &str = "--tenant";
 const EMAIL: &str = "--email";
 /// `user create`'s option.
@@ -34,7 +36,8 @@ const PASSWORD_PREFIX: &str = "--password";
 /// The words that ask for help.
 const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
-const COMMANDS: &str = "migrate, tenant, user, agent-key, help, --version";
+const COMMANDS: &str = "migrate, tenant, user, agent-key, sign-in-provider, password-sign-in, \
+                        local-admin, sign-in-link, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
@@ -49,13 +52,13 @@ pub enum UsageError {
     /// A first word that is no command.
     #[error("unknown command; the commands are {commands}", commands = COMMANDS)]
     UnknownCommand,
-    /// `tenant`, `user` or `agent-key` without what to do.
+    /// A command that takes a subcommand, such as `tenant`, without one.
     #[error("`{0}` needs a subcommand")]
     MissingSubcommand(&'static str),
-    /// `tenant`, `user` or `agent-key` followed by a word that is not one of theirs.
+    /// Such a command followed by a word that is not one of its subcommands.
     #[error("unknown subcommand of `{command}`; it takes {takes}")]
     UnknownSubcommand {
-        /// `tenant`, `user` or `agent-key`.
+        /// The command.
         command: &'static str,
         /// Its subcommands.
         takes: &'static str,
@@ -94,6 +97,17 @@ pub enum UsageError {
     /// An option that takes an id, given something else.
     #[error("{0} takes an id: a whole number above 0")]
     NotAnId(&'static str),
+    /// An option that takes days, given something else.
+    #[error("{0} takes a whole number of days, from 1 to 90")]
+    NotDays(&'static str),
+    /// None, or both, of two options of which the command needs one.
+    #[error("`{command}` needs either {options}")]
+    OneOf {
+        /// The command.
+        command: &'static str,
+        /// The two options.
+        options: &'static str,
+    },
     /// An attempt to pass a password as an argument.
     #[error(
         "the password is never taken as an argument: it is asked for at the terminal, or read \
@@ -177,6 +191,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         "tenant" => parse_tenant(rest),
         "user" => parse_user(rest),
         "agent-key" => agent_key::parse(rest),
+        sign_in::PROVIDER => sign_in::parse_provider(rest),
+        sign_in::PASSWORDS => sign_in::parse_passwords(rest),
+        sign_in::LOCAL_ADMIN => sign_in::parse_local_admin(rest),
+        sign_in::LINK => sign_in::parse_link(rest),
         _ => Err(UsageError::UnknownCommand),
     }
 }

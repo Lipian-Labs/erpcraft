@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-admin"
-description = "ERPCraft's set-up program: runs the migrations, creates tenants and their first users."
+description = "ERPCraft's set-up program: runs the migrations, creates tenants and their first users, and sets how they sign in."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -53,6 +53,8 @@ tokio = { version = "1.54.1", features = ["macros", "rt"] }
 zeroize = "1.8.2"
 
 [dev-dependencies]
+# The code challenge of the sign-ins the tests make through a provider.
+erpcraft-api = { path = "../erpcraft-api" }
 # The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 
@@ -66,6 +68,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "agent_keys_postgres"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "sign_in_postgres"
 required-features = ["postgres-tests"]
 
 [lints]
