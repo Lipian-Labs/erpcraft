@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-server"
-description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, and the change feed (WebSocket)."
+description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

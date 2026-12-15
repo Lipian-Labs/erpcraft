@@ -18,6 +18,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 - **The change feed** (`src/changes/`) is described in its own section below.
 - **Attachments** (`src/attachments/`) go through erpcraft-files; see "Attachments" below.
 - **Descriptions of record types** (`src/meta/`) are described in their own section below.
+- **Agents** (`src/mcp/`) are served at `/mcp` when it is switched on; see "Agents" below.
 - **Limits on everything:** the request timeout (30 s; the request's work is dropped, and whether a write was kept is unknown, since the timeout may fire while `COMMIT`'s reply is awaited: the caller retries it with the same idempotency key, which is safe because the change and its stored response commit together), the body limit (1 MiB, `PAYLOAD_TOO_LARGE`), the pool's acquire timeout (5 s), Postgres's `statement_timeout` (20 s) and `idle_in_transaction_session_timeout` (60 s).
 
 ## Routes
@@ -44,6 +45,7 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 | `POST /api/v1/users` | Create a user through erpcraft-auth (`NewUserRequest`: email, full name, language, time zone, user type, and an optional first password); `201` with `Location` and the user as `GET /api/v1/users/{name}` reads them; needs Create on User; see "User administration" |
 | `PUT /api/v1/users/{name}/password` | Set a user's password (`PasswordRequest`); revokes their sessions; `204`; the user themself with `current_password`, or Write on that user (no current password needed) |
 | `POST /api/v1/users/{name}/disable` | Disable a user; revokes their sessions; `204`, again `204` for a disabled user; needs Write on that user |
+| `POST /mcp` | The agents' endpoint (Model Context Protocol, streamable HTTP), only with `ERPCRAFT_MCP=on`; see "Agents" |
 | `GET /healthz` | The process is up; never touches the database |
 | `GET /readyz` | `SELECT` within 2 s of the newest applied migration, at least the newest this binary embeds; `503 UNAVAILABLE` otherwise |
 
@@ -103,6 +105,21 @@ A WebSocket at `/api/v1/changes` (#14). The client and server speak `erpcraft_ap
 - **No gaps, no repeats.** Each subscription keeps the last position it dealt with and is never sent a row at or before it. A connection takes its receiver before it reads the feed's position, and the reader publishes a position before it sends the row, so a subscription from the current position misses nothing after it. A connection whose receiver fell behind (1024 rows kept) catches each subscription up from the audit log. A check or read that fails ends the subscriptions it was for with an `error` naming each (`UNAVAILABLE` or `INTERNAL`); the client subscribes again from its last cursor. A subscription without `after` starts at the feed's released position, which can be a moment behind the newest commit (a row waits until every older transaction has ended), so it may be sent a change committed just before it subscribed; it never misses one made after `subscribed`.
 - **Limits and hygiene.** Text frames only, 16 KiB each (the library refuses over twice that outright): a larger or binary frame is answered with an error and the connection closed. A text frame that is not a message is `BAD_REQUEST` (before `auth`: refused and closed). Pings are answered by the library; the server pings every 30 s and closes a connection silent for two intervals. Each connection's outgoing queue holds 256 messages; a client that lets it fill is closed. On shutdown every connection gets a close frame ("going away"), also one opened as shutdown began and one whose handler is waiting on the database (the handler is dropped where it waits), and new ones are refused; the binary waits up to 10 s for them to close. Logs carry the upgrade's request id, never a token.
 
+## Agents
+
+An MCP (Model Context Protocol) server at `/mcp` (#98), so an agent can read and change records as a user. It is off unless `ERPCRAFT_MCP=on`; off, the path is an ordinary 404. The protocol is spoken by `rmcp`, the official Rust SDK.
+
+- **No rules of its own.** Each tool call becomes one request to the record or meta routes, run in-process on an inner router of the same handlers (`src/mcp/mount.rs`), so permissions, versions, idempotency, the audit log and the texts of refusals are the API's own code. The user routes, which take passwords, and the attachment routes are not on the inner router: no tool call can reach one.
+- **Nine tools**, whatever record types a tenant has: `list_record_types`, `describe_record_type`, `list_records`, `read_record`, `create_record`, `update_record`, `replace_record`, `delete_record` and `record_history`. Their descriptions and argument descriptions (`src/mcp/tools.rs`, `src/mcp/arguments.rs`) are what the agent reads. They carry the protocol's hints (read-only, destructive, idempotent), by which the agent's host decides whether to ask its user first; the server asks for no confirmation.
+- **Agent keys only.** An agent sends `Authorization: Bearer <key>` and `x-tenant` as any API client does, but `/mcp` takes only an agent key (`kag_…`), and no other route or the change feed takes one. A refused credential is `401` with `WWW-Authenticate: Bearer` and counts against the client address. The key is taken out of the request before the SDK sees it, and no tool takes or returns a credential.
+- **Two gates** (`src/mcp/gate.rs`), made of the same functions as the record gate. The outer one counts every request against the key's user, the inner one counts a write against that user's writes: an agent shares its user's limits. A key that may only read has its writes refused (`403 FORBIDDEN`, "This agent key may only read") before the arguments are looked at, and again by the inner gate.
+- **Results.** A success is structured content: `data`, `version` (the record's, from `ETag`), `cursor`, `has_more` and `request_id`, each `null` where it has no meaning. A refusal is a tool error with `error` (the API's code, message and details), `retry_after_secs` and `request_id`. Only a malformed call (an unknown tool, a missing or misspelt argument) is a protocol error.
+- **Versions and retries.** A change or a delete must give the record's `version`, sent as `If-Match`. An `idempotency_key` is optional: without one the server makes a fresh one, so each call is a change of its own, and the descriptions tell the agent to give one and repeat it when it retries.
+- **Names cannot become paths.** A name is sent as one path segment with every byte but ASCII letters and digits percent-encoded (`src/mcp/target.rs`), so `a/b`, `..` and `by-id` each name a record and never another route.
+- **A hidden record type reads as unknown.** After a refusal the server asks for the record type's description as the same user, and passes the refusal on only if the user may see the record type; otherwise the answer is "No such record type.", as for a name that does not exist.
+- **Stateless.** No protocol session is kept and answers are plain JSON, so any server may answer any request. `GET` (a stream the server would push on) is `405`. The SDK's own answers below 500 pass the edge layer as they are, with the request id and security headers added; its 5xx are rewritten, as their text names internals. The request timeout and the body limit hold as everywhere.
+- **No host check, no browsers.** The SDK accepts only loopback hosts by default, against DNS rebinding; every request here needs a key no browser holds, so that check is off, and any request with an `Origin` is refused (`403`).
+
 ## Configuration
 
 The binary reads the environment. The database URL holds a password: it is never logged, and `Settings`' `Debug` hides it.
@@ -133,6 +150,7 @@ The binary reads the environment. The database URL holds a password: it is never
 | `ERPCRAFT_S3_PREFIX` | none | A path every content key starts with, to share a bucket |
 | `ERPCRAFT_S3_PATH_STYLE` | `true` | `true` or `1` for path-style addressing (most S3-compatible services), `false` or `0` for virtual-hosted (AWS's preference) |
 | `ERPCRAFT_FILES_SWEEP` | `off` | `on` to remove from the store the content no attachment row names any more, `off` to keep it (it only takes space; switched on later, the sweep removes what was queued). On risks one case until the store fences its deletes: a store delete that lands after its lock is gone (a database session lost during it, or a delete the store applies after reporting an error or a time-out) plus an upload of identical content before it lands loses that upload's content (see "Attachments") |
+| `ERPCRAFT_MCP` | `off` | `on` to serve agents at `/mcp`, `off` to leave the path a 404 |
 
 The server refuses to start when `ERPCRAFT_DATABASE_URL` would leave this machine without naming its `sslmode` (`sslmode=verify-full`, or a weaker mode on purpose): sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the server's password and every row in clear. It is erpcraft-admin's rule for its own URL, the same function (erpcraft-db's `check_tls`, called through `database_options` in `src/db/url.rs`), so the details are in erpcraft-db's README: a Unix socket, `localhost` and a loopback address need no mode; a `hostaddr` parameter, or a `PGHOSTADDR` inherited from the environment, that points at another machine needs one whatever the host says; a mode only in `PGSSLMODE` or after a `#` does not count. The error names what leaves the machine, never the URL.
 
@@ -164,6 +182,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/config/mod.rs` | Re-exports the configuration |
 | `src/config/limits.rs` | `RateLimits`, `RetryPolicy` and their defaults |
 | `src/config/settings.rs` | `Config`, `PoolSettings` and their defaults |
+| `src/config/mcp.rs` | `McpConfig`: whether agents are served at `/mcp`, and `ERPCRAFT_MCP` |
 | `src/config/env.rs` | `Settings` from the environment, `SettingsError` |
 | `src/edge/mod.rs` | Re-exports the edge layer |
 | `src/edge/layer.rs` | The edge layer: request id, timeout, envelopes for bare responses, response headers; the panic response |
@@ -171,6 +190,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/edge/request_id.rs` | `RequestId` and the visible-key rule shared with idempotency keys |
 | `src/respond/mod.rs` | Re-exports the response builders |
 | `src/respond/error.rs` | `ServerError`, with its causes |
+| `src/respond/agent.rs` | `AgentRefusal`: what only an agent is refused (no agent key, a key that may only read, an operation its tools do not offer), and its texts |
 | `src/respond/map.rs` | `api_error`: the one mapping from every error to what the client sees |
 | `src/respond/reply.rs` | Envelope responses, error responses and their logging, and a record's version in `ETag` |
 | `src/db/mod.rs` | Re-exports the database helpers |
@@ -179,13 +199,13 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/db/transaction.rs` | Serializable and read-only transactions, the retry wait |
 | `src/db/sqlstate.rs` | Serialization failures and unavailability by SQLSTATE |
 | `src/auth/mod.rs` | Re-exports authentication |
-| `src/auth/bearer.rs` | The bearer token, verified through erpcraft-auth |
+| `src/auth/bearer.rs` | The bearer token, verified through erpcraft-auth: access tokens and API keys for the API, agent keys only for `/mcp` |
 | `src/auth/tenant.rs` | The tenant a request names in `erpcraft_api::TENANT_HEADER`, percent-decoded and looked up by name |
 | `src/auth/routes.rs` | Sign-in, refresh and sign-out |
 | `src/auth/time.rs` | ISO 8601 times from erpcraft-auth's timestamps |
 | `src/rate_limit/mod.rs` | Re-exports the gates |
 | `src/rate_limit/counter.rs` | Buckets, the counter statement, `RateStatus` and its headers |
-| `src/rate_limit/gate.rs` | The record gate (authentication and the principal's limits) and the address gate |
+| `src/rate_limit/gate.rs` | The record gate (authentication and the principal's limits), the address gate, and the counting and refusing they share with the agents' gates |
 | `src/idempotency/mod.rs` | Re-exports idempotency |
 | `src/idempotency/key.rs` | `IdempotencyKey` and the request hash |
 | `src/idempotency/store.rs` | Claiming a key, saving and replaying its response, `REPLAYED_HEADER`, and `is_answered`, a read-only look at whether a key has a stored response to the same request (key and request hash) |
@@ -247,9 +267,19 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/meta/routes.rs` | `meta_routes`: the list of record types and one record type's description, the caller's rights read in one read-only transaction, an unknown, child or forbidden name answered alike |
 | `src/meta/describe.rs` | The wire descriptions from the schema and the caller's rights: `RecordTypeSummary`, `RecordTypeDescription`, each field's access, the route segment of each record type |
 | `src/meta/views.rs` | erpcraft-meta's list and form views as erpcraft-api's copies, with the test that both write the same JSON |
+| `src/mcp/mod.rs` | Declares the agents' endpoint and re-exports its route |
+| `src/mcp/mount.rs` | `mcp_routes`: the SDK's HTTP service and its settings, and the inner router the tools call |
+| `src/mcp/gate.rs` | The outer gate (agent key, the user's limit) and the inner one (a read-only key's writes, the user's writes) |
+| `src/mcp/server.rs` | `AgentServer`: the tool list, a call run as one request on the inner router, hidden record types read as unknown, the work dropped with its request |
+| `src/mcp/tools.rs` | `ToolKind`: the nine tools, their descriptions, schemas and hints |
+| `src/mcp/arguments.rs` | What each tool takes, with the descriptions an agent reads |
+| `src/mcp/call.rs` | `ToolCall`: a call's arguments read and turned into its API request |
+| `src/mcp/target.rs` | The path of a collection, a record, a history or a description, from the route table, with names percent-encoded |
+| `src/mcp/answer.rs` | An API response turned into a tool result |
 | `src/health/mod.rs` | Re-exports the health routes |
 | `src/health/handlers.rs` | `/healthz` and `/readyz` |
-| `tests/common/mod.rs` | The fixture: a migrated database (erpcraft-db's helper, included unchanged), the app as the application role, users with roles and API keys, requests through the router in-process |
+| `tests/common/mod.rs` | The fixture: a migrated database (erpcraft-db's helper, included unchanged), the app as the application role, users with roles, API keys and agent keys, requests through the router in-process |
+| `tests/common/mcp.rs` | An agent for the tests: the SDK's client against the served app, and raw requests to `/mcp` |
 | `tests/records_api.rs` | Every operation end to end on Company, Currency and Tenant Settings, a refused request for each kind of default rule, refused writes answered as missing records (no read) or 403 (read allowed), and a create or change linking to a record the user permissions refuse answered byte for byte as one linking to no record |
 | `tests/versions_api.rs` | Versions: `ETag` on reads (by name, by id, single), creates, replaces and updates and not on lists; a matching `If-Match` writes and answers the new version; a stale one is `412` and changes nothing (by name, by id, single, delete); a malformed one is `400`; a record the caller may not read is still `404`, and so is a stale version to a caller with Write and Delete but no Read; a replay answers its first `ETag`; a body sent back with its `_links` after a linked record's rename links to the record it was read with |
 | `tests/writes_api.rs` | Idempotency: no key, a replayed retry, a reused key, concurrent requests (sent together, and a second held waiting on the first's uncommitted key by a table lock, which then replays), a failed write, a replayed delete, keys per user |
@@ -265,6 +295,8 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/attachments_api.rs` | Attachments with an in-memory store shared with the test: an upload listed by name and by id, its metadata and download (bytes, type, length, disposition, `nosniff`), a kind not allowed and a bad name (422 naming `file_name`), a body over the limit (413) and one at it, no right on the record answered as missing, a reader who may download but not upload or delete (403), a delete then 404 (and the generic route still refusing it), a replayed upload stored once, a record's delete sweeping its file's content, content two files share surviving one's delete, a deleted file's content kept in the store and in the queue with sweeping off (the default; the other tests switch it on), and every route `503` without a store; expected digests and media types are literals, and each test waits on `attachment_sweeps_settled` (no timer) before it looks at the queue or the store |
 | `tests/meta_api.rs` | The descriptions of record types: what a System Manager lists and what a user with rights on one record type lists, Company's list columns and form section against literals from its definition, a single record type without a list, an unknown, child, rule-less and forbidden record type answered alike, no token answered 401, and rights and field access that differ between two users |
 | `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, the client address behind a trusted proxy (and with none), health and readiness |
+| `tests/mcp_api.rs` | The agents' tools through the SDK's client: what each returns, a missing right and a stale version refused in the API's words, a record type the user may not see read as unknown by every tool, users never created or given a password, a retried write applied once, names that look like paths, the agent key (or `null`) in a history, malformed calls |
+| `tests/mcp_access.rs` | Who gets in at `/mcp`: only a live agent key with its tenant, and agent keys refused by the HTTP API and the change feed; a read-only key writes nothing with any tool; the user's write limit and the address's limit; the endpoint absent when off; an `Origin` refused; the protocol's own answers with the server's headers; the body limit; the protocol with and without its handshake |
 
 ## Running the tests
 
@@ -303,12 +335,14 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 - **A record's history reads as the record does.** Its history is shown to exactly the users who may read the record (erpcraft-audit asks the same permission check), and a refusal is answered as a missing record (404 `NOT_FOUND`, "No such record."), as a read is. Read is decided on the record as it is now, so `changes` could hold an older link value the reader's user permissions would not let them read today (a record moved from one company to another); erpcraft-audit hides each such value as `null` and names its field in the row's `hidden`, by the rule a read applies to the record's links, without dropping the row (#45); a name whose record now was created after the row was recorded is hidden too, as it cannot be the record the row meant (the erpcraft-audit README says what a rename onto the name leaves open). The history read runs in the read-only `REPEATABLE READ` transaction, so the read check and the hiding see one snapshot. Apart from that, the values in `changes` are the ones a reader of the record already sees: the record store has no field-level read rules yet (`permlevel`), and when it gets them the history must hide the same fields.
 - **Replays do not check permissions again.** A replay returns the stored response even if the user has lost read access since the write. It stays that way: a replay is only for the same tenant and user, with a byte-identical request, within the key's 24-hour life, and it hands back what that user was already sent.
 - **User administration goes through erpcraft-auth, on the server's transaction.** erpcraft-auth's user writes each ran their own transaction, so the server could not claim an idempotency key and audit in the same one; erpcraft-auth now has `_on` variants that take the caller's transaction (a `Transaction`, not a bare connection, so a caller cannot run them in autocommit), and its own methods call them; the user routes pass their write's transaction down (`src/users/write.rs`). The generic create of users is left out of the route table (`src/users/paths.rs`, read by `RouteTable::build`) so the user route can take `POST` on the same path; replace and update stay mounted and refused by the record store, which says why.
+- **An agent's tool call goes through the routes, not past them.** Calling the record store from the tools would save building a request, and would make a second place where permissions, versions, idempotency and the audit row have to be right. The price is one request built and one envelope read per call, and one more read of the user's rights after a refusal.
 
 ## Not yet
 
 - CORS: the browser UI decides its origins; the browser test of the client settles the headers (issue #48).
 - A test that connects to Postgres over TLS: `sslmode=require` and `verify-full` build but nothing connects that way yet (issue #47).
 - Attachments: calls in `erpcraft-client`; a paged list of a record's files (all of them come at once); an `ERPCRAFT_S3_ALLOW_HTTP` for a local S3 service without TLS; the largest upload from the environment (`FilesConfig::max_upload_size` is set in code); uploads streamed to the store instead of held in memory (the body limit bounds them).
+- Agents: filters on `list_records` (the list API has none yet) and attachments.
 - Background jobs beyond the clean-up and its attachment sweep.
 - The history of a deleted record (erpcraft-audit refuses it as missing).
 - Change feed: filters on a record type's subscription (the list API has none yet), a user's own notifications (no notification record type exists yet), and submit and cancel beyond passing the audit log's operation through. Users restricted by user permissions do not see deletes (see Decisions). A catch-up checks each row's permission on its own (up to the catch-up limit per subscription), and reads past other tenants' rows in the audit log's order.
