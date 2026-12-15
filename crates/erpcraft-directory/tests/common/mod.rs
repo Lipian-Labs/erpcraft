@@ -161,13 +161,13 @@ impl FakeDirectory {
     /// A directory without TLS: it refuses StartTLS, and answers binds and searches on a plain
     /// connection, so a test can show that none reach it.
     pub async fn start_plain() -> Self {
-        Self::listen(FakeKind::OpenLdap, (false, false), None, Vec::new()).await
+        Self::listen(FakeKind::OpenLdap, (false, false), None, certs::untrusted_ca_pem()).await
     }
 
     /// A directory without TLS that answers StartTLS with success all the same and goes on in
     /// plain, so a test can show the client does not.
     pub async fn start_plain_lying() -> Self {
-        Self::listen(FakeKind::OpenLdap, (false, true), None, Vec::new()).await
+        Self::listen(FakeKind::OpenLdap, (false, true), None, certs::untrusted_ca_pem()).await
     }
 
     async fn listen(
@@ -180,15 +180,20 @@ impl FakeDirectory {
         let address = listener.local_addr().expect("the bound address");
         let state = Mutex::new(State::default());
         let shared = Arc::new(Shared { kind, has_tls, lies_about_tls, state });
-        let accepting = Arc::clone(&shared);
-        let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let task =
-                    tokio::spawn(session::serve(stream, Arc::clone(&accepting), acceptor.clone()));
-                accepting.lock().tasks.push(task);
-            }
-        });
-        shared.lock().tasks.push(task);
+        // `localhost` is tried as `::1` first where there is IPv6, and Windows takes two seconds
+        // to say that nobody listens there.
+        let over_ipv6 = TcpListener::bind(("::1", address.port())).await.ok();
+        for listener in [Some(listener), over_ipv6].into_iter().flatten() {
+            let (accepting, acceptor) = (Arc::clone(&shared), acceptor.clone());
+            let task = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let session = session::serve(stream, Arc::clone(&accepting), acceptor.clone());
+                    let task = tokio::spawn(session);
+                    accepting.lock().tasks.push(task);
+                }
+            });
+            shared.lock().tasks.push(task);
+        }
         Self { address, shared, ca_pem }
     }
 
@@ -202,7 +207,8 @@ impl FakeDirectory {
         format!("127.0.0.1:{}", self.address.port())
     }
 
-    /// The CA certificate (PEM) that signed this fake's certificate; empty without TLS.
+    /// The CA certificate (PEM) that signed this fake's certificate; without TLS, one that
+    /// signed nothing.
     pub fn ca_pem(&self) -> Vec<u8> {
         self.ca_pem.clone()
     }

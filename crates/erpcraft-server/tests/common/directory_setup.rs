@@ -155,7 +155,8 @@ impl DirectoryStage {
     pub async fn open_linking(&self, user: &User) {
         sqlx::query(
             "INSERT INTO provider_link_windows (tenant_id, user_id, opened_at, expires_at) \
-             VALUES ($1, $2, now(), now() + interval '7 days')",
+             VALUES ($1, $2, now(), now() + interval '7 days') \
+             ON CONFLICT (tenant_id, user_id) DO UPDATE SET expires_at = EXCLUDED.expires_at",
         )
         .bind(user.principal.tenant_id.0)
         .bind(user.principal.user_id.0)

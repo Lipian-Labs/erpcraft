@@ -37,8 +37,7 @@ fn enter_on(snapshot: Snapshot, cx: &mut TestAppContext) -> Vec<Command> {
         window.press("enter", cx);
     })
     .unwrap();
-    let commands = log.borrow().commands.clone();
-    commands
+    log.borrow().commands.clone()
 }
 
 #[gpui_kit::test]

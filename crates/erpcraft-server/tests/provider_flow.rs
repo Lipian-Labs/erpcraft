@@ -53,7 +53,8 @@ fn assert_expired(page: &Page, secrets: &[&str]) {
 async fn the_whole_flow_ends_in_a_session_that_opens_the_api() {
     let (stage, user) = linked_stage().await;
     let methods = stage.methods(TENANT_NAME).await;
-    assert_eq!(methods.body["data"], json!({ "password": true, "provider": { "label": LABEL } }));
+    let provider = json!({ "kind": "browser", "label": LABEL });
+    assert_eq!(methods.body["data"], json!({ "password": true, "provider": provider }));
 
     let client = Client::new('a');
     let asked = stage.at_provider(TENANT_NAME, &client).await;

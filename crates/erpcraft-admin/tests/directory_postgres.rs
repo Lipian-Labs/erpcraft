@@ -100,12 +100,8 @@ impl Fixture {
 
 /// How many rows the security events and the audit log hold.
 async fn rows(pool: &PgPool) -> (i64, i64) {
-    let count = |table: &'static str| async move {
-        let sql = format!("SELECT count(*) FROM {table}");
-        let (count,): (i64,) = sqlx::query_as(&sql).fetch_one(pool).await.unwrap();
-        count
-    };
-    (count("security_events").await, count("audit_log").await)
+    let sql = "SELECT (SELECT count(*) FROM security_events), (SELECT count(*) FROM audit_log)";
+    sqlx::query_as(sql).fetch_one(pool).await.unwrap()
 }
 
 /// The provider events, by the operator, in order.

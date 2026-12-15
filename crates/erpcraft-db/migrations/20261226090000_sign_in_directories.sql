@@ -94,17 +94,18 @@ CREATE TABLE sign_in_directories (
         CHECK (kind IN ('active-directory', 'openldap', 'freeipa', '389ds')),
     -- Encrypted only: there is no word for plain LDAP.
     CONSTRAINT sign_in_directories_security CHECK (security IN ('ldaps', 'starttls')),
-    -- 1 to 5 of `host` or `host:port`: a DNS name or IPv4 address, or an IPv6 one in brackets.
+    -- 1 to 5 of `host` or `host:port`: a DNS name or an IPv4 address.
     -- `array_to_string` leaves NULLs out, so they are refused first.
     CONSTRAINT sign_in_directories_servers
         CHECK (array_ndims(servers) = 1
                AND cardinality(servers) BETWEEN 1 AND 5
                AND array_position(servers, NULL) IS NULL
+               -- No space inside a name: the pattern below reads them joined by one.
+               AND cardinality(string_to_array(array_to_string(servers, ' '), ' ')) =
+                   cardinality(servers)
                AND array_to_string(servers, ' ') ~
-                   ('^(([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])'
-                    '(:[0-9]{1,5})?)'
-                    '( ([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])'
-                    '(:[0-9]{1,5})?)*$')),
+                   ('^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?'
+                    '( [A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?)*$')),
     CONSTRAINT sign_in_directories_base_dn_shape
         CHECK (base_dn ~ '^\S(.*\S)?$' AND base_dn ~ '=' AND base_dn !~ '[[:cntrl:]]'),
     CONSTRAINT sign_in_directories_bind_dn_shape

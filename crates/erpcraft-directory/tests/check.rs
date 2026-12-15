@@ -32,7 +32,12 @@ async fn each_server_says_what_is_wrong_with_it() {
         report.servers.iter().map(|server| server.problem.clone()).collect();
     assert_eq!(problems[0], None);
     assert_eq!(problems[1], Some(Problem::StartTlsRefused(2)));
-    assert!(matches!(problems[2], Some(Problem::Unreachable(_))), "{problems:?}");
+    // Windows may take longer than the limit to say that nobody listens.
+    let is_down = matches!(
+        problems[2],
+        Some(Problem::Unreachable(_) | Problem::TimedOut(erpcraft_directory::Step::Connect))
+    );
+    assert!(is_down, "{problems:?}");
     assert_eq!(problems[3], Some(Problem::BadServer));
     assert!(report.can_sign_in());
     // Nothing but the service account bound.

@@ -4,8 +4,6 @@
 //! The issuer is not made here: it is `ldap:` and the base DN through Postgres's `lower()`, which
 //! the table checks it against, so Rust's idea of lower case can never disagree with it.
 
-use std::net::Ipv6Addr;
-
 use super::types::{DirectoryKind, DirectorySecurity, DirectorySettings};
 use crate::provider::{
     ProviderFieldError, ProviderKind, SignInProviderSettings, is_label, is_secret_name,
@@ -17,8 +15,8 @@ const MAX_SERVERS: usize = 5;
 const MAX_DN_CHARS: usize = 250;
 /// The longest host name: DNS's limit.
 const MAX_HOST_CHARS: usize = 253;
-/// The longest text in brackets an IPv6 address can be.
-const MAX_IPV6_CHARS: usize = 45;
+/// The longest part of one between two dots.
+const MAX_HOST_LABEL_CHARS: usize = 63;
 /// The longest port, in digits.
 const MAX_PORT_DIGITS: usize = 5;
 
@@ -118,30 +116,13 @@ fn is_dn(text: &str) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-/// Whether `text` is `host` or `host:port`: a DNS name or IPv4 address, or an IPv6 address in
-/// brackets, and a port from 1 to 65535.
+/// Whether `text` is `host` or `host:port`: a DNS name or IPv4 address, and a port from 1 to
+/// 65535. No IPv6 address: erpcraft-directory takes none, since the certificate is checked against
+/// the name.
 fn is_server(text: &str) -> bool {
-    let (host, port) = split_port(text);
-    port.is_none_or(is_port) && is_host(host)
-}
-
-/// The host and the port of `text`, if it names one.
-fn split_port(text: &str) -> (&str, Option<&str>) {
-    if text.starts_with('[') {
-        let after_bracket = text.find(']').and_then(|end| end.checked_add(1));
-        let Some((host, rest)) = after_bracket.and_then(|at| text.split_at_checked(at)) else {
-            return (text, None);
-        };
-        return match rest.strip_prefix(':') {
-            Some(port) => (host, Some(port)),
-            None if rest.is_empty() => (host, None),
-            // Something after the brackets that is no port: the whole is no host either.
-            None => (text, None),
-        };
-    }
-    match text.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (text, None),
+    match text.split_once(':') {
+        Some((host, port)) => is_host(host) && is_port(port),
+        None => is_host(text),
     }
 }
 
@@ -152,16 +133,13 @@ fn is_port(text: &str) -> bool {
 }
 
 fn is_host(text: &str) -> bool {
-    if let Some(inner) = text.strip_prefix('[') {
-        let address = inner.strip_suffix(']').unwrap_or("");
-        return address.len() <= MAX_IPV6_CHARS && address.parse::<Ipv6Addr>().is_ok();
-    }
-    let ends_alphanumeric =
-        |byte: Option<u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric());
-    (1..=MAX_HOST_CHARS).contains(&text.len())
-        && ends_alphanumeric(text.bytes().next())
-        && ends_alphanumeric(text.bytes().last())
-        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    let is_part = |part: &str| {
+        (1..=MAX_HOST_LABEL_CHARS).contains(&part.len())
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    text.len() <= MAX_HOST_CHARS && text.split('.').all(is_part)
 }
 
 #[cfg(test)]
@@ -226,9 +204,10 @@ mod tests {
             "dc1.contoso.com:",
             "dc1_contoso.com",
             "::1",
-            "[::1",
-            "[not-an-address]:636",
-            "[::1]x",
+            "[::1]",
+            "[fd00::5]:3269",
+            "dc1..contoso.com",
+            "dc1-.contoso.com",
             &"a".repeat(254),
         ] {
             let typed = [server.to_owned()];
@@ -241,8 +220,8 @@ mod tests {
     }
 
     #[test]
-    fn hosts_ipv4_and_ipv6_with_or_without_a_port_are_taken() {
-        for server in ["dc1", "10.0.0.5", "10.0.0.5:636", "[::1]", "[fd00::5]:3269", "a-b.c-d.e"] {
+    fn names_and_ipv4_addresses_with_or_without_a_port_are_taken() {
+        for server in ["dc1", "10.0.0.5", "10.0.0.5:636", "a-b.c-d.e"] {
             assert!(is_server(server), "{server}");
         }
     }
