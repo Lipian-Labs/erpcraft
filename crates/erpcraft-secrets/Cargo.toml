@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-secrets"
+description = "Secrets kept by reference: a file of the secret's name in the configured folder, read each time it is needed, and certificates read the same way."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+# The file is read on tokio's blocking threads.
+tokio = { version = "1.54.1", features = ["rt"] }
+# A secret is wiped from memory when dropped.
+zeroize = "1.8.2"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
