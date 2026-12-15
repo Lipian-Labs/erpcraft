@@ -43,7 +43,9 @@ permissions:
 
 concurrency:
   # A new push or ci-approved replaces a pull request's running CI; another label's run is alone.
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
+  # A push to a branch and a run started by hand on it share a group and run one after the other, so
+  # each decides about publishing the docs site after the one before has published.
+  group: ci-${{ github.event_name == 'pull_request' && 'pull-request' || 'branch' }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -161,18 +163,18 @@ jobs:
           }
           # Compared with what is live, not with the push before: a publish that failed, or a run
           # that was replaced, is then made up for by the next one. When the live commit cannot be
-          # found or read, the list stays empty and the script says to publish.
+          # found or compared with, it publishes.
           publish=true
           if [ "$BY_HAND" != true ]; then
             from="$(live || true)"
-            : > paths.txt
-            if [ -n "$from" ] && git fetch --quiet --depth=1 origin "$from"; then
-              if [ "$from" = "$GITHUB_SHA" ]; then
-                publish=false
-              else
-                git diff --name-only --no-renames "$from" "$GITHUB_SHA" > paths.txt
-                areas="$(bash scripts/ci-areas.sh < paths.txt || true)"
+            # -z gives the paths as they are; without it git puts one with an accent in quotes.
+            if [ -n "$from" ] && git fetch --quiet --depth=1 origin "$from" &&
+              git diff -z --name-only --no-renames "$from" "$GITHUB_SHA" > paths.bin; then
+              if [ -s paths.bin ]; then
+                areas="$(tr '\0' '\n' < paths.bin | bash scripts/ci-areas.sh || true)"
                 publish="$(sed -n 's/^site=//p' <<<"$areas")"
+              else
+                publish=false
               fi
             fi
           fi
@@ -588,9 +590,10 @@ jobs:
     name: Publish the docs site
     # The blueprint, the run report and the docs go to GitHub Pages from develop only (a push, or
     # a run started by hand on develop, which is how after-merge.yml starts it), never from a
-    # pull request, and only when the `areas` job says the site changed. It publishes a site that was put together whole even when a proof layer
-    # failed: the report then says so, which is what a reader should see. Not part of the `ci`
-    # status: a failed upload must not turn a good commit red.
+    # pull request, and only when the `areas` job says the site changed. It publishes a site that
+    # was put together whole even when a proof layer failed: the report then says so, which is what
+    # a reader should see. Not part of the `ci` status: a failed upload must not turn a good commit
+    # red.
     needs: [areas, blueprint]
     if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && github.repository == 'lipian-labs/erpcraft' && needs.areas.outputs.publish == 'true' && needs.blueprint.outputs.site == 'success' }}
     runs-on: ubuntu-latest
