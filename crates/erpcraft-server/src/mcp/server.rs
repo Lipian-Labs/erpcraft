@@ -20,6 +20,7 @@ use tower::ServiceExt;
 use super::answer::tool_result;
 use super::call::{ToolCall, get};
 use super::gate::{WriteCount, count_write};
+use super::retry::keep_apart;
 use super::target::{description_path, stored_record_path};
 use super::tools::ToolKind;
 use crate::app::AppState;
@@ -149,10 +150,15 @@ impl AgentServer {
         self.send(path.and_then(|path| get(&path)), caller).await
     }
 
-    /// `request`'s answer from the inner router, as `caller`; always an envelope or an empty
+    /// `request`'s answer from the inner router, as `caller`, its idempotency key made the agent
+    /// key's own (`retry.rs`); always an envelope or an empty
     /// success.
     async fn send(&self, request: Result<Request<Body>, ServerError>, caller: &Caller) -> Response {
-        let mut request = match request {
+        let own = request.and_then(|mut request| {
+            keep_apart(request.headers_mut(), caller.key.id)?;
+            Ok(request)
+        });
+        let mut request = match own {
             Ok(request) => request,
             Err(error) => return error_response(&error, &caller.request_id),
         };
