@@ -282,6 +282,23 @@ async fn a_retried_write_with_the_same_key_is_applied_once() {
 }
 
 #[tokio::test]
+async fn a_stored_answer_is_hidden_once_the_user_may_not_see_the_record_type() {
+    let (fixture, manager) = managed().await;
+    let agent = Agent::connect(&fixture, &manager, true).await;
+    let arguments = json!({
+        "record_type": "company", "fields": company("Once Ltd", "OL"),
+        "idempotency_key": "create-once",
+    });
+    agent.done("create_record", arguments.clone()).await;
+    fixture.remove_roles(&manager).await;
+    let again = agent.call("create_record", arguments).await;
+    assert_eq!(again.code(), Some("NOT_FOUND"), "{again:?}");
+    assert_eq!(again.content["error"]["message"], json!("No such record type."));
+    assert!(!format!("{again:?}").contains("Once Ltd"), "{again:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn names_that_look_like_paths_reach_their_own_record_and_no_other_route() {
     let (fixture, manager) = managed().await;
     let agent = Agent::connect(&fixture, &manager, true).await;

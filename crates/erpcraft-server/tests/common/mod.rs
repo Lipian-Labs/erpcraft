@@ -197,6 +197,16 @@ impl Fixture {
         }
     }
 
+    /// Takes every role from `user`.
+    pub async fn remove_roles(&self, user: &User) {
+        sqlx::query("DELETE FROM user__roles WHERE tenant_id = $1 AND parent = $2")
+            .bind(TENANT)
+            .bind(user.principal.user_id.0)
+            .execute(&self.db.pool)
+            .await
+            .expect("take the roles");
+    }
+
     /// The sign-in service on the database owner's pool, which alone may write agent keys, as the
     /// set-up program does.
     fn owner_auth(&self) -> AuthService {

@@ -196,6 +196,69 @@ async fn an_agents_writes_count_against_its_users_limit() {
     panic!("every try straddled a minute boundary");
 }
 
+/// Calls `tool` as `key`, raw: the HTTP response's remaining requests, and the refusal's code.
+async fn call_raw(fixture: &Fixture, key: &str, call: (&str, Value)) -> (String, Value) {
+    let (tool, arguments) = call;
+    let message = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    });
+    let reply = send_raw(fixture, raw(Method::POST, Some(key), &message)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{reply:?}");
+    let remaining = reply.header("x-ratelimit-remaining").expect("the limit's headers").to_owned();
+    (remaining, reply.json()["result"]["structuredContent"]["error"]["code"].clone())
+}
+
+#[tokio::test]
+async fn the_write_limit_tells_nothing_of_a_hidden_record_type() {
+    let rate_limits = RateLimits { writes_per_minute: 2, ..RateLimits::default() };
+    let fixture = Fixture::with_config(Config { rate_limits, ..mcp_config() }).await;
+    let (not_found, limited) = (json!("NOT_FOUND"), json!("RATE_LIMITED"));
+    // `user` exists and the clerk has no right on it. Each has a user of its own, so both start
+    // with every write left.
+    let mut seen = Vec::new();
+    for record_type in ["user", "no_such_type"] {
+        for attempt in 0..WINDOW_TRIES {
+            let email = format!("{record_type}{attempt}@example.com");
+            let clerk = fixture.user(&email, &["Accounts User"]).await;
+            let (_, key) = fixture.agent_key(&clerk, true).await;
+            let change = json!({
+                "record_type": record_type, "name": "x", "version": "1", "fields": {},
+            });
+            let mut answers = Vec::new();
+            for tool in ["update_record", "replace_record", "update_record"] {
+                answers.push(call_raw(&fixture, &key, (tool, change.clone())).await);
+            }
+            if answers.last().is_some_and(|(_, code)| *code == limited) {
+                seen.push(answers);
+                break; // No new minute began between the three writes.
+            }
+        }
+    }
+    let expected = vec![
+        ("1".to_owned(), not_found.clone()),
+        ("0".to_owned(), not_found),
+        ("0".to_owned(), limited),
+    ];
+    assert_eq!(seen, [expected.clone(), expected]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_read_leaves_the_users_writes_alone() {
+    let rate_limits = RateLimits { writes_per_minute: 1, ..RateLimits::default() };
+    let fixture = Fixture::with_config(Config { rate_limits, ..mcp_config() }).await;
+    let user = manager(&fixture).await;
+    let (_, key) = fixture.agent_key(&user, true).await;
+    let read = json!({ "record_type": "company", "name": "Test Co" });
+    for _ in 0..2 {
+        let (remaining, code) = call_raw(&fixture, &key, ("read_record", read.clone())).await;
+        assert_eq!(code, Value::Null);
+        assert!(remaining.parse::<u32>().unwrap() > 1, "the user's own limit: {remaining}");
+    }
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn refused_keys_count_against_the_client_address() {
     let rate_limits = RateLimits { unauthenticated_per_minute: 1, ..RateLimits::default() };

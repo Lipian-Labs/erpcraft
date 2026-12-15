@@ -4,8 +4,8 @@
 
 use axum::Router;
 use axum::body::Body;
+use axum::http::Request;
 use axum::http::request::Parts;
-use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use erpcraft_auth::{AgentKey, Principal};
 use rmcp::model::{
@@ -18,10 +18,12 @@ use tower::ServiceExt;
 
 use super::answer::tool_result;
 use super::call::{ToolCall, get};
+use super::gate::{WriteCount, count_write};
 use super::target::description_path;
 use super::tools::ToolKind;
 use crate::app::AppState;
 use crate::edge::{RequestId, as_envelope};
+use crate::idempotency::REPLAYED_HEADER;
 use crate::respond::{AgentRefusal, ServerError, error_response};
 
 /// The server's name, as an agent's host shows it.
@@ -50,6 +52,7 @@ pub(super) struct AgentServer {
 struct Caller {
     principal: Principal,
     key: AgentKey,
+    writes: WriteCount,
     request_id: RequestId,
 }
 
@@ -60,6 +63,7 @@ impl Caller {
         Some(Self {
             principal: parts.extensions.get::<Principal>().copied()?,
             key: parts.extensions.get::<AgentKey>().copied()?,
+            writes: parts.extensions.get::<WriteCount>().cloned()?,
             request_id: RequestId::of(&parts.extensions),
         })
     }
@@ -73,7 +77,7 @@ impl AgentServer {
 
     /// Answers one call of `request`'s tool. A write by a key that may only read is refused
     /// before its arguments are looked at, so the answer says nothing about what they name; the
-    /// inner gate would refuse it again.
+    /// inner gate would refuse it again. Any other write is counted here, whatever it names.
     async fn answer(
         &self,
         request: CallToolRequestParams,
@@ -91,12 +95,20 @@ impl AgentServer {
             ToolCall::read(tool, request.arguments.unwrap_or_default()).map_err(|error| {
                 ErrorData::invalid_params(format!("{}: {error}", tool.name()), None)
             })?;
+        if tool.is_write() {
+            let agent = (caller.principal, &caller.writes);
+            if let Err(refusal) = count_write(&self.state, agent, &caller.request_id).await {
+                return tool_result(*refusal, &caller.request_id).await;
+            }
+        }
         tool_result(self.run(call, caller).await, &caller.request_id).await
     }
 
     /// Makes `call`'s request. A record type the user has no right on reads as one that does not
     /// exist, whatever the call was refused for, as it does in the descriptions: a refusal is
-    /// only passed on once the API says the user may see the record type.
+    /// only passed on once the API says the user may see the record type. So is the stored answer
+    /// to a write sent again, as the user may have lost the right since the write was made; the
+    /// answer stays stored, and is given again if the right comes back.
     async fn run(&self, call: ToolCall, caller: &Caller) -> Response {
         let record_type = call.record_type().map(str::to_owned);
         let response = self.send(call.request(self.state.routes()), caller).await;
@@ -128,10 +140,10 @@ impl AgentServer {
 }
 
 /// `true` for a refusal that could differ between a record type the user may not see and one
-/// that does not exist. Over the limit and a failing server read the same for both.
+/// that does not exist, and for a stored answer, which no right was checked for. A failing
+/// server reads the same for both.
 fn may_tell_a_type_exists(response: &Response) -> bool {
-    let status = response.status();
-    status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS
+    response.status().is_client_error() || response.headers().contains_key(REPLAYED_HEADER)
 }
 
 impl ServerHandler for AgentServer {
