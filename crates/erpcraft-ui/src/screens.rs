@@ -63,10 +63,22 @@ impl Screens {
         }
     }
 
+    /// The user left the field `name` (its input lost the focus): sent as `LeaveField`, whose
+    /// effects are run (the sign-in form asks which ways the tenant signs in). A refusal is not
+    /// shown: leaving a field is not something the user asked for, so it is no error of theirs,
+    /// and a refusal changes nothing in the model. What the inputs hold is kept.
+    pub(crate) fn leave_field(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Ok(effects) = self.model.dispatch(Command::LeaveField { name }) {
+            self.run(effects, cx);
+            cx.notify();
+        }
+    }
+
     /// Sends `command` to the model and runs its effects; shows a refusal. True when the model
-    /// took it. Any command taken other than an edit consumes or drops what secret inputs hold.
+    /// took it. Any command taken other than an edit or leaving a field consumes or drops what
+    /// secret inputs hold.
     fn take(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
-        let is_edit = matches!(command, Command::SetField { .. });
+        let is_edit = matches!(command, Command::SetField { .. } | Command::LeaveField { .. });
         let taken = match self.model.dispatch(command) {
             Ok(effects) => {
                 self.refusal = None;

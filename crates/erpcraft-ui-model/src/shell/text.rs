@@ -2,7 +2,7 @@
 //! Every text the screens show that does not come from the server or a record type, in one
 //! place, so a translation later has one file to replace.
 
-use crate::Action;
+use crate::{Action, ProviderSignInError};
 
 use super::value_check::Issue;
 
@@ -64,6 +64,38 @@ pub(super) const SINGLE_CHANGED_ON_SERVER: &str = "This record was changed on th
 /// An open form's record was deleted by someone else.
 pub(super) const DELETED_ON_SERVER: &str = "This record was deleted on the server.";
 
+/// The browser was opened for a sign-in through the provider, and the form waits for it.
+pub(super) const PROVIDER_WAITING: &str = "Your browser has opened your organisation's sign-in page. Sign in there, then come back to this window. Cancel stops waiting.";
+/// The system browser could not be opened for a sign-in through the provider.
+pub(super) const BROWSER_NOT_OPENED: &str = "Your browser could not be opened. Check that a web browser is installed and set as the default, then try again.";
+/// The password action's label when the tenant also has a provider, to tell the two apart.
+pub(super) const SIGN_IN_WITH_PASSWORD: &str = "Sign in with password";
+/// The first part of the provider action's label, before the provider's name.
+const SIGN_IN_WITH: &str = "Sign in with";
+
+/// The provider action's label: "Sign in with" and the provider's name.
+pub(super) fn sign_in_with(provider: &str) -> String {
+    format!("{SIGN_IN_WITH} {provider}")
+}
+
+/// What the form says when the browser came back without a code, and what to do next.
+pub(super) fn provider_error(error: ProviderSignInError) -> &'static str {
+    match error {
+        ProviderSignInError::Refused => {
+            "Your organisation's sign-in page did not let you in. Try again, and ask your administrator if it keeps refusing."
+        }
+        ProviderSignInError::NotLinked => {
+            "You signed in at your organisation, but that account is not linked to a user here. Ask an administrator to link your account, then sign in again."
+        }
+        ProviderSignInError::Expired => {
+            "The sign-in took too long and was given up. Start it again."
+        }
+        ProviderSignInError::Unavailable => {
+            "Your organisation's sign-in service could not be reached or did not answer as it should. Try again later; a local administrator can still sign in with a password."
+        }
+    }
+}
+
 /// An action's label, as a button shows it.
 pub(super) fn action_label(action: Action) -> &'static str {
     match action {
@@ -77,6 +109,8 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::Discard => "Discard",
         Action::Delete => "Delete",
         Action::Retry => "Try again",
+        Action::SignInWithProvider => "Sign in with your organisation",
+        Action::Cancel => "Cancel",
     }
 }
 

@@ -11,6 +11,7 @@ mod feed;
 mod form;
 mod links;
 mod navigation;
+mod provider;
 mod recovery;
 mod sign_in;
 mod support;

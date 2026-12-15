@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Snapshots written out by hand: a company's form, the list of companies and the sign-in form,
-//! with the helpers they are built from. The views' tests (`tests/screens`) and the pictures
-//! (`tests/pictures`) both include this module, so each of them must use every function here,
-//! itself or through another one: an unused one is a warning in that crate.
+//! Snapshots written out by hand: a company's form, the list of companies, the sign-in form, and
+//! the sign-in form with a provider and while it waits for the browser, with the helpers they
+//! are built from. The views' tests (`tests/screens`) and the pictures (`tests/pictures`) both
+//! include this module, so each of them must use every function here, itself or through
+//! another one: an unused one is a warning in that crate.
 
 use erpcraft_api::FieldKind;
 use erpcraft_ui_model::{
-    Action, ActionState, ColumnState, FieldState, Route, RowState, SectionState, Snapshot,
-    TableContent, TableState,
+    Action, ActionState, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState,
+    SectionState, Snapshot, TableContent, TableState,
 };
 use serde_json::{Value, json};
 
@@ -116,4 +117,33 @@ pub fn sign_in_form() -> Snapshot {
         table: None,
         actions: vec![action(Action::SignIn, "Sign in", true)],
     }
+}
+
+/// The sign-in form for a tenant whose provider, Contoso, comes before the password (passwords
+/// are off but for local administrators).
+pub fn sign_in_with_provider() -> Snapshot {
+    let mut snapshot = sign_in_form();
+    if let Some(tenant) = snapshot.sections[0].fields.first_mut() {
+        tenant.value = json!("acme");
+    }
+    snapshot.actions = vec![
+        action(Action::SignInWithProvider, "Sign in with Contoso", true),
+        action(Action::SignIn, "Sign in with password", false),
+    ];
+    snapshot
+}
+
+/// The same form while the browser is out: busy, saying so, and offering Cancel.
+pub fn waiting_for_browser() -> Snapshot {
+    let mut snapshot = sign_in_with_provider();
+    snapshot.busy = true;
+    snapshot.notice = Some(Notice {
+        level: NoticeLevel::Info,
+        text: "Your browser has opened your organisation's sign-in page. Sign in there, then come back to this window. Cancel stops waiting.".to_owned(),
+    });
+    for state in &mut snapshot.actions {
+        state.enabled = false;
+    }
+    snapshot.actions.push(action(Action::Cancel, "Cancel", true));
+    snapshot
 }

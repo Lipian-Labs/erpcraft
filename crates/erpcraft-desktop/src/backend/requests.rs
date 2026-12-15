@@ -23,6 +23,14 @@ pub(super) async fn sign_in(client: &Client, credentials: &Credentials) -> Outco
     }
 }
 
+/// Asks which ways `tenant` signs in. A failure changes nothing on the form, which drops it.
+pub(super) async fn sign_in_methods(client: &Client, tenant: &str) -> Outcome {
+    match client.sign_in_methods(tenant).await {
+        Ok(methods) => Ok(Answer::SignInMethods(methods)),
+        Err(error) => Err(sign_in_failure(&error)),
+    }
+}
+
 /// Signs out. The client forgets the session here whatever the server says, so this always
 /// ends in [`Answer::SessionEnded`]; `revoked` is whether the server confirmed it ended the
 /// session. When it did not ([`ClientError::SignOutIncomplete`]: not sent, not answered, a
@@ -37,8 +45,12 @@ pub(super) async fn sign_out(client: &Client) -> Answer {
 pub(super) async fn call(client: &BoundClient, request: &Request) -> Result<Answer, ClientError> {
     match request {
         // Never handed to a bound client (`ClientBackend::run` sends them through the plain
-        // one); were one to come, nothing is sent.
-        Request::SignIn(_) | Request::SignOut => Err(ClientError::SessionChanged),
+        // one, or answers a cancel itself); were one to come, nothing is sent.
+        Request::SignIn(_)
+        | Request::SignOut
+        | Request::SignInMethods { .. }
+        | Request::ProviderSignIn { .. }
+        | Request::CancelProviderSignIn { .. } => Err(ClientError::SessionChanged),
         Request::RecordTypes => client.record_types().await.map(Answer::RecordTypes),
         Request::Describe { record_type } => {
             let description = client.record_type(record_type).await?;

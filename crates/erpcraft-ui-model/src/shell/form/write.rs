@@ -265,6 +265,13 @@ pub(in super::super) fn leaves_unknown(outcome: &Result<Answer, Failure>) -> boo
     match outcome {
         Err(Failure::Unreachable | Failure::CannotRetry) => true,
         Err(Failure::Refused(error)) => error.code == ErrorCode::RateLimited,
-        Ok(_) | Err(Failure::SignedOut | Failure::OutcomeUnknown) => false,
+        // The provider's failures answer only a sign-in, never a retry.
+        Ok(_)
+        | Err(
+            Failure::SignedOut
+            | Failure::OutcomeUnknown
+            | Failure::Provider(_)
+            | Failure::BrowserNotOpened,
+        ) => false,
     }
 }

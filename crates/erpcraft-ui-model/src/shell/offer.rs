@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! How a screen lists its actions, and the rule every screen shares: while a request is out,
-//! only Back and Sign out can be used.
+//! only Back, Sign out and Cancel can be used.
 
 use erpcraft_api::Rights;
 
@@ -10,7 +10,7 @@ use super::text;
 
 /// Whether `action` may be used while a request is out.
 pub(super) fn usable_while_busy(action: Action) -> bool {
-    matches!(action, Action::Back | Action::SignOut)
+    matches!(action, Action::Back | Action::SignOut | Action::Cancel)
 }
 
 /// `action` as listed: enabled when the screen is `ready` for it and no request it cannot

@@ -11,6 +11,8 @@ use super::text;
 pub(super) enum Purpose {
     /// The sign-in form was sent.
     SignIn,
+    /// A sign-in through the provider, waiting for the browser.
+    ProviderSignIn,
     /// The session is being ended.
     SignOut,
     /// The home screen's record types.
@@ -133,6 +135,8 @@ impl Status {
             Failure::Unreachable => self.error(text::UNREACHABLE),
             Failure::OutcomeUnknown => self.error(text::OUTCOME_UNKNOWN),
             Failure::CannotRetry => self.error(text::CANNOT_RETRY),
+            Failure::Provider(error) => self.error(text::provider_error(*error)),
+            Failure::BrowserNotOpened => self.error(text::BROWSER_NOT_OPENED),
         }
     }
 

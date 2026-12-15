@@ -20,6 +20,9 @@
 //! machine itself lives in the modules beside it.
 
 use erpcraft_api::{ApiError, FieldKind, RecordTypeDescription, RecordTypeSummary};
+/// How a tenant signs in, and why a sign-in through its provider came back without a code.
+/// Re-exported from `erpcraft-api`.
+pub use erpcraft_api::{ProviderSignInError, SignInMethods, SignInProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -213,6 +216,11 @@ pub enum Action {
     /// Send again a save or delete whose outcome is not known ([`Failure::OutcomeUnknown`]):
     /// the same request, marked as a repeat of the first attempt ([`Effect::retry_of`]).
     Retry,
+    /// Sign in through the tenant's provider, in the system browser. Its label names the
+    /// provider ("Sign in with Contoso").
+    SignInWithProvider,
+    /// Stop waiting for the browser: the sign-in through the provider is given up.
+    Cancel,
 }
 
 /// What a user, or anything standing in for one, can do.
@@ -241,6 +249,13 @@ pub enum Command {
         /// The row's key.
         key: String,
     },
+    /// The user left the field `name` (its input lost the focus). Leaving the sign-in form's
+    /// tenant field asks which ways that tenant signs in; nothing else does anything yet. Never
+    /// refused for a busy screen, and it never makes one busy.
+    LeaveField {
+        /// The field.
+        name: String,
+    },
 }
 
 impl std::fmt::Debug for Command {
@@ -253,6 +268,9 @@ impl std::fmt::Debug for Command {
                 formatter.debug_struct("Invoke").field("action", action).finish()
             }
             Self::OpenRow { key } => formatter.debug_struct("OpenRow").field("key", key).finish(),
+            Self::LeaveField { name } => {
+                formatter.debug_struct("LeaveField").field("name", name).finish()
+            }
         }
     }
 }
@@ -345,6 +363,26 @@ pub enum RecordTarget {
 pub enum Request {
     /// Sign in. The password is in the request and nowhere else in the shell afterwards.
     SignIn(Credentials),
+    /// Which ways a tenant signs in: answered with [`Answer::SignInMethods`]. Asked while the
+    /// user goes on typing; the screen does not wait for it.
+    SignInMethods {
+        /// The tenant's name, as the sign-in form would send it.
+        tenant: String,
+    },
+    /// The whole sign-in through the tenant's provider: start it, open the system browser,
+    /// wait for the browser to come back, exchange its code for a session. Answered with
+    /// [`Answer::SignedIn`], or [`Failure::Provider`] with the word the browser brought back.
+    ProviderSignIn {
+        /// The tenant's name.
+        tenant: String,
+    },
+    /// Give up the [`Request::ProviderSignIn`] numbered `sign_in`: stop waiting for the
+    /// browser, exchange no code, and end a session its exchange may already have made. The
+    /// screen has stopped waiting for it already, so its answer, and this one's, are dropped.
+    CancelProviderSignIn {
+        /// The number of the sign-in to give up.
+        sign_in: RequestId,
+    },
     /// End the session.
     SignOut,
     /// The record types the user may see.
@@ -443,8 +481,11 @@ pub enum Event {
 /// What a successful request gave, one variant per [`Request`] that gives something.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// [`Request::SignIn`] worked. The tokens stay with the client: the shell never sees them.
+    /// [`Request::SignIn`] or [`Request::ProviderSignIn`] worked. The tokens stay with the
+    /// client: the shell never sees them.
     SignedIn,
+    /// [`Request::SignInMethods`].
+    SignInMethods(SignInMethods),
     /// [`Request::Delete`]: done, nothing to show.
     Done,
     /// [`Request::SignOut`]: the session is forgotten here; `revoked` says whether the server
@@ -494,6 +535,11 @@ pub enum Failure {
     /// replay window), so it was not sent. The write's outcome stays not known; the form stops
     /// offering Retry and tells the user to check whether the change is there.
     CannotRetry,
+    /// [`Request::ProviderSignIn`]: the browser came back without a code, for this reason; or
+    /// the sign-in was given up after too long ([`ProviderSignInError::Expired`]).
+    Provider(ProviderSignInError),
+    /// [`Request::ProviderSignIn`]: the system browser could not be opened.
+    BrowserNotOpened,
 }
 
 /// What a change-feed event says happened to a record.

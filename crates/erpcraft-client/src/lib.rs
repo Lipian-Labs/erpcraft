@@ -25,6 +25,12 @@
 //!   [`Client::refresh`] exchanges them, [`Client::sign_out`] ends them. [`Client::with_api_key`]
 //!   signs with an API key instead. Every signed call carries `Authorization: Bearer …` and the
 //!   tenant's name in the tenant header, percent-encoded so any name can be sent.
+//! - **Signing in through a provider.** [`Client::sign_in_methods`] says how a tenant signs in;
+//!   [`Client::start_provider_sign_in`] starts a sign-in at its OpenID Connect provider with a
+//!   [`ProviderSecrets`] (a random code verifier and state), and
+//!   [`Client::finish_provider_sign_in`] exchanges the one-time code the browser brought back
+//!   for a session, kept as [`Client::sign_in`] keeps one. The listener the browser comes back
+//!   to is the program's own.
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.
@@ -72,6 +78,7 @@ mod links;
 mod loopback;
 mod meta;
 mod path;
+mod provider;
 mod records;
 mod retry;
 mod session;
@@ -91,6 +98,7 @@ pub use erpcraft_api::{
 pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;
 pub use path::RecordRef;
+pub use provider::ProviderSecrets;
 pub use records::{Page, Written};
 pub use retry::{DEFAULT_MAX_ELAPSED, RetryPolicy};
 pub use session::Revocation;
