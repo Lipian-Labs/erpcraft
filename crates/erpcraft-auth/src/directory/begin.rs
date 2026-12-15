@@ -48,7 +48,8 @@ impl AuthService {
     ) -> Result<DirectoryAttempt, AuthError> {
         let key = limit_key(begin.user_name);
         let client_address = begin.client_address;
-        let mut attempt = Attempt { tenant, email: key.as_deref(), client_address, now: self.now() };
+        let email = key.as_deref();
+        let mut attempt = Attempt { tenant, email, client_address, now: self.now() };
         let mut tx = self.pool().begin().await?;
         let settings = self.sign_in_provider_on(&mut tx, tenant).await?;
         let Some(settings) = settings.filter(|settings| is_directory(settings)) else {

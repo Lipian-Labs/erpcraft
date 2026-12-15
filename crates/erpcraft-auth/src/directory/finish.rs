@@ -33,9 +33,9 @@ impl AuthService {
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] for `Refused` (`DirectoryRefused`) or a disabled user
-    /// (`UserDisabled`), [`AuthError::ProviderAccountNotLinked`] when no user goes with the account,
-    /// [`AuthError::NoSignInProvider`] when the tenant's directory is no longer the one asked,
-    /// [`AuthError::DirectoryUnavailable`] for `Unavailable`, or [`AuthError::Database`],
+    /// (`UserDisabled`), [`AuthError::ProviderAccountNotLinked`] when no user goes with the
+    /// account, [`AuthError::NoSignInProvider`] when the tenant's directory is no longer the one
+    /// asked, [`AuthError::DirectoryUnavailable`] for `Unavailable`, or [`AuthError::Database`],
     /// [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
     pub async fn finish_directory_sign_in(
         &self,
