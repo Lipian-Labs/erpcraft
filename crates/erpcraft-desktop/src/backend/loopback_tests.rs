@@ -27,6 +27,7 @@ use super::keys::{Clock, FakeClock, WriteKeys};
 
 const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
 const SIGN_OUT: &str = "POST /api/v1/auth/sign-out";
+const DIRECTORY: &str = "POST /api/v1/auth/directory/sign-in";
 const REFRESH: &str = "POST /api/v1/auth/refresh";
 const LIST: &str = "GET /api/v1/companies";
 const READ_BY_ID: &str = "GET /api/v1/companies/by-id/7";
@@ -64,6 +65,12 @@ const STALE: &str = concat!(
     r#"{"data":null,"error":{"code":"PRECONDITION_FAILED","#,
     r#""message":"The record has changed since it was read.","details":[]},"#,
     r#""meta":{"request_id":"r4","cursor":null,"has_more":null}}"#,
+);
+
+/// The directory's account goes with no user of the tenant.
+const NOT_LINKED: &str = concat!(
+    r#"{"data":null,"error":{"code":"FORBIDDEN","message":"Not linked.","details":[]},"#,
+    r#""meta":{"request_id":"r7","cursor":null,"has_more":null}}"#,
 );
 
 /// The server failing for a moment.
@@ -550,4 +557,23 @@ fn a_write_submitted_before_a_sign_out_is_not_sent_after_it() {
     let outcomes = harness.runtime.block_on(async { (created.await, ended.await) });
     assert_eq!(outcomes, (Err(Failure::SignedOut), Ok(Answer::SessionEnded { revoked: true })));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, SIGN_OUT]);
+}
+
+#[test]
+fn a_directory_sign_in_starts_a_session_and_its_refusal_keeps_its_code() {
+    let harness = Harness::signed_in(|target, before| match (target, before) {
+        (DIRECTORY, 0) => Reply::Answer { status: "200 OK", etag: None, body: SESSION },
+        (DIRECTORY, _) => Reply::Answer { status: "403 Forbidden", etag: None, body: NOT_LINKED },
+        _ => Reply::Answer { status: "200 OK", etag: None, body: RECORD },
+    });
+    let list = Request::List { path: "companies".to_owned(), cursor: None };
+    // Asked under the first session; the directory's sign-in replaces it before it is sent.
+    let pending = harness.backend.run(first_attempt(2, list));
+    let signed_in = harness.run(first_attempt(3, Request::DirectorySignIn(credentials())));
+    assert_eq!(signed_in, Ok(Answer::SignedIn));
+    assert_eq!(harness.runtime.block_on(pending), Err(Failure::SignedOut));
+    let refused = harness.run(first_attempt(4, Request::DirectorySignIn(credentials())));
+    let Err(Failure::Refused(error)) = refused else { panic!("{refused:?}") };
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, DIRECTORY, DIRECTORY]);
 }

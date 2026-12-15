@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Each request the screens ask for as one call of `erpcraft-client`, and its answer as the
-//! model's [`Answer`]. Sign-in and sign-out go through the plain client; every other request
+//! model's [`Answer`]. Sign-in (with a password or the directory) and sign-out go through the
+//! plain client; every other request
 //! through a [`BoundClient`], bound to the session it was asked for under.
 
-use erpcraft_api::{ListQuery, Record, SignInRequest};
+use erpcraft_api::{DirectorySignInRequest, ListQuery, Record, SignInRequest};
 use erpcraft_client::{BoundClient, Client, ClientError, RecordRef, Versioned, Written};
 use erpcraft_ui::Outcome;
 use erpcraft_ui_model::{Answer, Credentials, RecordTarget, Request};
@@ -18,6 +19,21 @@ pub(super) async fn sign_in(client: &Client, credentials: &Credentials) -> Outco
         password: credentials.password.clone(),
     };
     match client.sign_in(body).await {
+        Ok(_session) => Ok(Answer::SignedIn),
+        Err(error) => Err(sign_in_failure(&error)),
+    }
+}
+
+/// Signs in with the tenant's directory: `credentials.email` holds what was typed in the form's
+/// second field, a directory user name or an email. The request owns its copy of the password,
+/// which `erpcraft-client` consumes.
+pub(super) async fn directory_sign_in(client: &Client, credentials: &Credentials) -> Outcome {
+    let body = DirectorySignInRequest {
+        tenant: credentials.tenant.clone(),
+        user_name: credentials.email.clone(),
+        password: credentials.password.clone(),
+    };
+    match client.directory_sign_in(body).await {
         Ok(_session) => Ok(Answer::SignedIn),
         Err(error) => Err(sign_in_failure(&error)),
     }
@@ -47,6 +63,7 @@ pub(super) async fn call(client: &BoundClient, request: &Request) -> Result<Answ
         // Never handed to a bound client (`ClientBackend::run` sends them through the plain
         // one, or answers a cancel itself); were one to come, nothing is sent.
         Request::SignIn(_)
+        | Request::DirectorySignIn(_)
         | Request::SignOut
         | Request::SignInMethods { .. }
         | Request::ProviderSignIn { .. }

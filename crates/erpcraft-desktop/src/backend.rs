@@ -71,7 +71,7 @@ use tokio::runtime::Handle;
 use self::failures::{Kind, call_failure, needs_refresh, refresh_failure};
 use self::keys::{PrepareError, WriteAttempt, WriteKey, WriteKeys};
 use self::provider::{ProviderFlows, ProviderJob, ProviderSettings};
-use self::requests::{call, sign_in, sign_in_methods, sign_out};
+use self::requests::{call, directory_sign_in, sign_in, sign_in_methods, sign_out};
 
 /// The backend's sign-in turn: held by whatever changes the client's session.
 type SignInTurn = Arc<tokio::sync::Mutex<()>>;
@@ -120,12 +120,15 @@ impl ClientBackend {
     }
 
     /// The attempt for a request that needs no session: sign-in, sign-out, the methods, a
-    /// sign-in through the provider. Any other request is given back.
+    /// sign-in through the provider or with the directory. Any other request is given back.
     fn unbound(&self, id: RequestId, request: Request) -> Result<Attempt, Box<Request>> {
         let client = self.client.clone();
         let turn = Arc::clone(&self.sign_ins);
         match request {
             Request::SignIn(credentials) => Ok(Attempt::SignIn { client, credentials, turn }),
+            Request::DirectorySignIn(credentials) => {
+                Ok(Attempt::DirectorySignIn { client, credentials, turn })
+            }
             Request::SignOut => Ok(Attempt::SignOut { client, turn }),
             Request::SignInMethods { tenant } => Ok(Attempt::Methods { client, tenant }),
             Request::ProviderSignIn { tenant } => {
@@ -190,7 +193,10 @@ impl Backend for ClientBackend {
         }
         let starts_session = matches!(
             effect.request,
-            Request::SignIn(_) | Request::SignOut | Request::ProviderSignIn { .. }
+            Request::SignIn(_)
+                | Request::DirectorySignIn(_)
+                | Request::SignOut
+                | Request::ProviderSignIn { .. }
         );
         if starts_session {
             // Now, before any task runs: every request submitted before this one sends nothing
@@ -223,6 +229,8 @@ impl Backend for ClientBackend {
 enum Attempt {
     /// A sign-in, through the plain client, holding the sign-in turn.
     SignIn { client: Client, credentials: Credentials, turn: SignInTurn },
+    /// A sign-in with the directory, through the plain client, holding the sign-in turn.
+    DirectorySignIn { client: Client, credentials: Credentials, turn: SignInTurn },
     /// A sign-out, through the plain client, holding the sign-in turn.
     SignOut { client: Client, turn: SignInTurn },
     /// The tenant's sign-in methods, through the plain client.
@@ -241,6 +249,10 @@ impl Attempt {
             Self::SignIn { client, credentials, turn } => {
                 let _turn = turn.lock().await;
                 sign_in(client, credentials).await
+            }
+            Self::DirectorySignIn { client, credentials, turn } => {
+                let _turn = turn.lock().await;
+                directory_sign_in(client, credentials).await
             }
             Self::SignOut { client, turn } => {
                 let _turn = turn.lock().await;

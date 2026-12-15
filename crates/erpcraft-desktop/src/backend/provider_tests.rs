@@ -20,6 +20,7 @@ use erpcraft_client::{Client, RetryPolicy};
 use erpcraft_ui::{Backend, Outcome, PendingOutcome};
 use erpcraft_ui_model::{
     Answer, Credentials, Effect, Failure, Request, RequestId, SignInMethods, SignInProvider,
+    SignInProviderKind,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
@@ -502,7 +503,8 @@ fn the_methods_need_no_session_and_leave_the_session_count_alone() {
     let harness = Harness::start(Setup::new(|_, _| Vec::new()));
     let before = harness.backend.sessions.load(Ordering::SeqCst);
     let outcome = harness.run(effect(1, Request::SignInMethods { tenant: "acme".to_owned() }));
-    let provider = Some(SignInProvider { label: "Contoso".to_owned() });
+    let provider =
+        Some(SignInProvider { label: "Contoso".to_owned(), kind: SignInProviderKind::Browser });
     assert_eq!(outcome, Ok(Answer::SignInMethods(SignInMethods { password: false, provider })));
     assert_eq!(harness.backend.sessions.load(Ordering::SeqCst), before);
     let seen = harness.requests();
