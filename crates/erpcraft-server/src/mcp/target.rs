@@ -186,8 +186,8 @@ mod tests {
         let table = table();
         let company = stored_record_path(&table, "company", Some(7)).unwrap();
         assert_eq!(company, "/api/v1/companies/by-id/7");
-        let single = record_path(&table, SINGLE, Operation::Read).unwrap();
-        assert_eq!(stored_record_path(&table, "tenant_settings", Some(7)).unwrap(), single);
+        let single = stored_record_path(&table, "tenant_settings", Some(7)).unwrap();
+        assert_eq!(single, "/api/v1/tenant-settings");
         assert!(stored_record_path(&table, "company", None).is_err());
     }
 

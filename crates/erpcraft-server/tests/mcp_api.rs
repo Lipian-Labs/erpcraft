@@ -329,6 +329,29 @@ async fn a_stored_answer_is_hidden_once_the_user_may_not_read_its_record() {
 }
 
 #[tokio::test]
+async fn a_write_sent_again_is_answered_with_the_record_as_it_is_now() {
+    let (fixture, manager) = managed().await;
+    let agent = Agent::connect(&fixture, &manager, true).await;
+    let version = create(&agent, ("Once Ltd", "OL")).await.version().to_owned();
+    let change = |version: &str, tax_id: &str, key: &str| {
+        json!({
+            "record_type": "company", "name": "Once Ltd", "version": version,
+            "fields": { "tax_id": tax_id }, "idempotency_key": key,
+        })
+    };
+    let first = change(&version, "T-OLD", "first");
+    let written = agent.done("update_record", first.clone()).await;
+    let second = change(written.version(), "T-NEW", "second");
+    let newest = agent.done("update_record", second).await;
+
+    let again = agent.done("update_record", first).await;
+    assert_eq!(again.content["data"]["tax_id"], json!("T-NEW"));
+    assert_eq!(again.version(), newest.version());
+    assert!(!format!("{again:?}").contains("T-OLD"), "{again:?}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn a_delete_sent_again_is_still_done() {
     let (fixture, manager) = managed().await;
     let agent = Agent::connect(&fixture, &manager, true).await;

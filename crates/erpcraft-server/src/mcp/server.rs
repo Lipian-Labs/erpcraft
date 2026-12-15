@@ -107,9 +107,8 @@ impl AgentServer {
 
     /// Makes `call`'s request. A record type the user has no right on reads as one that does not
     /// exist, whatever the call was refused for, as it does in the descriptions: a refusal is
-    /// only passed on once the API says the user may see the record type. So is the stored answer
-    /// to a write sent again, and only while the user may read the record it holds
-    /// ([`Self::release`]).
+    /// only passed on once the API says the user may see the record type. A write sent again is
+    /// answered with the record as it is now ([`Self::answer_again`]).
     async fn run(&self, call: ToolCall, caller: &Caller) -> Response {
         let record_type = call.record_type().map(str::to_owned);
         let response = self.send(call.request(self.state.routes()), caller).await;
@@ -121,7 +120,7 @@ impl AgentServer {
                     return described;
                 }
                 if is_stored(&response) {
-                    return self.release(response, &record_type, caller).await;
+                    return self.answer_again(response, &record_type, caller).await;
                 }
                 response
             }
@@ -129,28 +128,25 @@ impl AgentServer {
         }
     }
 
-    /// `stored`, the stored answer to a write sent again, if the user may read the record it
-    /// holds now; otherwise what reading that record answers, the same for one out of the user's
-    /// reach and one deleted since. The right may have been lost since the write was made. The
-    /// answer stays stored, so it is given again if the right comes back. A delete's holds no
-    /// record.
-    async fn release(&self, stored: Response, record_type: &str, caller: &Caller) -> Response {
+    /// The answer to a write sent again, whose stored answer is `stored`: the record it wrote,
+    /// found by its id and read now as the user. So the agent gets the record with the version
+    /// it has today, or what reading it answers when it is out of the user's reach or deleted
+    /// since, and never a copy from before, with values the user may have lost the right to. The
+    /// stored answer stays as it is. A delete's holds no record and is passed on.
+    async fn answer_again(&self, stored: Response, record_type: &str, caller: &Caller) -> Response {
         let (parts, body) = stored.into_parts();
         // The inner router's own answer, whole in memory already.
         let Ok(bytes) = to_bytes(body, usize::MAX).await else {
             let error = ServerError::Internal("a stored answer could not be read");
             return error_response(&error, &caller.request_id);
         };
-        if !bytes.is_empty() {
-            let envelope = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
-            let id = envelope.pointer("/data/id").and_then(Value::as_i64);
-            let path = stored_record_path(self.state.routes(), record_type, id);
-            let read = self.send(path.and_then(|path| get(&path)), caller).await;
-            if !read.status().is_success() {
-                return read;
-            }
+        if bytes.is_empty() {
+            return Response::from_parts(parts, Body::empty());
         }
-        Response::from_parts(parts, Body::from(bytes))
+        let envelope = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+        let id = envelope.pointer("/data/id").and_then(Value::as_i64);
+        let path = stored_record_path(self.state.routes(), record_type, id);
+        self.send(path.and_then(|path| get(&path)), caller).await
     }
 
     /// `request`'s answer from the inner router, as `caller`; always an envelope or an empty
