@@ -15,4 +15,4 @@ What changes for the people who run and use ERPCraft, newest first, in the form 
 
 ### Upgrading
 
-- Run `erpcraft-admin migrate` before starting the new server: there is one new migration, `20261224090000_agent_keys`.
+- Run `erpcraft-admin migrate` before starting the new server: there are two new migrations, `20261224090000_agent_keys` and `20261225090000_sign_in_providers`.
