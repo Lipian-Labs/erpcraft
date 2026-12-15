@@ -266,8 +266,8 @@ impl Shell {
         self.ask(Some(Ask::new(Purpose::SignOut, Request::SignOut)))
     }
 
-    /// The user left the field `name`. On the sign-in form, leaving the tenant field asks which
-    /// ways the tenant signs in, without making the form wait: the user goes on typing, and the
+    /// The user left the field `name`. On the sign-in form that asks which ways the tenant signs
+    /// in, if it is not known yet, without making the form wait: the user goes on typing, and the
     /// answer is matched by its own number (`SignInScreen::is_lookup`) before any waited-for
     /// one. Never refused for a busy screen. Elsewhere it asks for nothing yet.
     fn leave_field(&mut self, name: &str) -> Result<Vec<Effect>, CommandError> {

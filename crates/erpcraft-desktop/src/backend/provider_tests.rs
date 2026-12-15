@@ -6,7 +6,8 @@
 //! sign-in with another, and a sign-out with nothing. The fake browser plays its script against
 //! the client's listener from a thread of its own, as a real browser would, and hands back the
 //! answers it read. The runtime is a current-thread one, so the backend's tasks run only while
-//! the test waits on something. No wall-clock timing: a limit a test needs to pass is zero.
+//! the test waits on something. No wall-clock timing: a limit a test needs to pass is zero, and
+//! one it must never reach is only there so that a fault fails the test instead of hanging it.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -27,6 +28,7 @@ use tokio::sync::oneshot;
 use super::ClientBackend;
 use super::browser::Browser;
 use super::provider::ProviderSettings;
+use super::race::{Either, race};
 
 const START: &str = "POST /api/v1/auth/provider/start";
 const FINISH: &str = "POST /api/v1/auth/provider/finish";
@@ -395,14 +397,18 @@ fn a_second_request_after_the_answer_finds_no_listener() {
 
 #[test]
 fn a_slow_connection_does_not_hold_up_the_answer() {
-    let mut harness = Harness::start(Setup::new(|port, state| {
+    // The slow request outlasts the sign-in: answered one after the other, the sign-in expires.
+    let request_time = Duration::from_secs(600);
+    let timeout = Duration::from_secs(20);
+    let setup = Setup::new(|port, state| {
         // Half a request, and the connection kept open while the real answer comes.
         let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         slow.write_all(b"GET /signed-in?sta").unwrap();
         let answer = come_back(port, state);
         drop(slow);
         vec![answer]
-    }));
+    });
+    let mut harness = Harness::start(Setup { request_time, timeout, ..setup });
     assert_eq!(harness.run(provider_sign_in(1)), Ok(Answer::SignedIn));
     assert!(harness.browsed()[0].starts_with("HTTP/1.1 200 OK"));
     assert_eq!(targets(&harness.requests()), [START, FINISH]);
@@ -447,6 +453,16 @@ fn a_cancel_before_the_browser_comes_back_exchanges_nothing_and_closes_the_liste
     assert_eq!(targets(&harness.requests()), [START]);
 }
 
+/// A sign-in with a password, as request `id`.
+fn password_sign_in(id: u64) -> Effect {
+    let credentials = Credentials {
+        tenant: "acme".to_owned(),
+        email: "admin@acme.test".to_owned(),
+        password: "secret".to_owned(),
+    };
+    effect(id, Request::SignIn(credentials))
+}
+
 #[test]
 fn a_cancel_while_the_exchange_is_on_the_wire_ends_its_session_and_not_a_newer_one() {
     let (arrived, finish_arrived) = oneshot::channel();
@@ -456,18 +472,22 @@ fn a_cancel_while_the_exchange_is_on_the_wire_ends_its_session_and_not_a_newer_o
         ..Setup::new(|port, state| vec![come_back(port, state)])
     };
     let harness = Harness::start(setup);
-    let pending = harness.submit(provider_sign_in(1));
-    harness.runtime.block_on(finish_arrived).unwrap();
-    assert_eq!(harness.run(cancel(2, 1)), Ok(Answer::Done));
-    // A password sign-in sent after the cancel, while the exchange is still out.
-    let credentials = Credentials {
-        tenant: "acme".to_owned(),
-        email: "admin@acme.test".to_owned(),
-        password: "secret".to_owned(),
+    let mut pending = harness.submit(provider_sign_in(1));
+    let exchanging = async {
+        let first = race(finish_arrived, &mut pending);
+        tokio::time::timeout(Duration::from_secs(30), first).await
     };
-    let password = harness.submit(effect(3, Request::SignIn(credentials)));
+    match harness.runtime.block_on(exchanging) {
+        Ok(Either::Left(arrived)) => arrived.unwrap(),
+        Ok(Either::Right(outcome)) => panic!("ended before the exchange: {outcome:?}"),
+        Err(_elapsed) => panic!("the exchange was never sent"),
+    }
+    let cancelled = harness.submit(cancel(2, 1));
+    // A password sign-in sent after the cancel, while the exchange is still out.
+    let password = harness.submit(password_sign_in(3));
     go.send(()).unwrap();
     assert_eq!(harness.wait(pending), Err(Failure::Unreachable));
+    assert_eq!(harness.wait(cancelled), Ok(Answer::Done));
     assert_eq!(harness.wait(password), Ok(Answer::SignedIn));
     assert!(harness.client.is_signed_in());
     let seen = harness.requests();
@@ -511,10 +531,22 @@ fn the_methods_need_no_session_and_leave_the_session_count_alone() {
 }
 
 #[test]
-fn a_cancel_of_a_sign_in_that_ended_is_harmless() {
+fn a_cancel_sent_before_the_screen_took_the_answer_ends_the_session() {
     let harness = Harness::start(Setup::new(|port, state| vec![come_back(port, state)]));
     assert_eq!(harness.run(provider_sign_in(1)), Ok(Answer::SignedIn));
     assert_eq!(harness.run(cancel(2, 1)), Ok(Answer::Done));
+    assert!(!harness.client.is_signed_in());
+    let seen = harness.requests();
+    assert_eq!(targets(&seen), [START, FINISH, SIGN_OUT]);
+    assert_eq!(seen[2].header("authorization"), Some("Bearer provider-access"));
+}
+
+#[test]
+fn a_late_cancel_leaves_a_newer_session_alone() {
+    let harness = Harness::start(Setup::new(|port, state| vec![come_back(port, state)]));
+    assert_eq!(harness.run(provider_sign_in(1)), Ok(Answer::SignedIn));
+    assert_eq!(harness.run(password_sign_in(2)), Ok(Answer::SignedIn));
+    assert_eq!(harness.run(cancel(3, 1)), Ok(Answer::Done));
     assert!(harness.client.is_signed_in());
-    assert_eq!(targets(&harness.requests()), [START, FINISH]);
+    assert_eq!(targets(&harness.requests()), [START, FINISH, SIGN_IN]);
 }

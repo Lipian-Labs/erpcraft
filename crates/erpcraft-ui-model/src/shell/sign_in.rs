@@ -166,12 +166,12 @@ impl SignInScreen {
         Ok(())
     }
 
-    /// The user left the field `name`: the tenant to ask about, when it is the tenant field, it
-    /// names a tenant, nothing is known or asked of that tenant yet, and no sign-in is out.
+    /// The user left the field `name`: the tenant to ask about, when the tenant field names one,
+    /// nothing is known or asked of that tenant yet, and no sign-in is out. Leaving any of the
+    /// three asks, so a question that failed is asked again as the user goes on.
     pub(super) fn leave_field(&self, name: &str) -> Result<Option<String>, CommandError> {
         match name {
-            TENANT => {}
-            EMAIL | PASSWORD => return Ok(None),
+            TENANT | EMAIL | PASSWORD => {}
             _ => return Err(CommandError::NoSuchField(name.to_owned())),
         }
         let Some(tenant) = tenant_name(&self.tenant) else { return Ok(None) };

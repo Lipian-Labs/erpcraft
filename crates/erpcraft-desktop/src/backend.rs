@@ -73,8 +73,9 @@ use self::keys::{PrepareError, WriteAttempt, WriteKey, WriteKeys};
 use self::provider::{ProviderFlows, ProviderJob, ProviderSettings};
 use self::requests::{call, sign_in, sign_in_methods, sign_out};
 
-/// The backend's sign-in turn: held by whatever changes the client's session.
-type SignInTurn = Arc<tokio::sync::Mutex<()>>;
+/// The backend's sign-in turn: held by whatever changes the client's session. It holds the number
+/// of the sign-in through the provider that made the session the client has, if one did.
+type SignInTurn = Arc<tokio::sync::Mutex<Option<RequestId>>>;
 
 /// Makes the screens' requests with `erpcraft-client` on a tokio runtime.
 pub(crate) struct ClientBackend {
@@ -130,6 +131,7 @@ impl ClientBackend {
             Request::SignInMethods { tenant } => Ok(Attempt::Methods { client, tenant }),
             Request::ProviderSignIn { tenant } => {
                 let job = ProviderJob {
+                    id,
                     client,
                     tenant,
                     settings: Arc::clone(&self.settings),
@@ -185,8 +187,15 @@ impl Backend for ClientBackend {
             Kind::Read => Failure::Unreachable,
         };
         if let Request::CancelProviderSignIn { sign_in } = effect.request {
+            // Now: a sign-in still on its way stops at its next look.
             self.flows.cancel(sign_in);
-            return Box::pin(std::future::ready(Ok(Answer::Done)));
+            let (client, turn) = (self.client.clone(), Arc::clone(&self.sign_ins));
+            let cleaned = self.runtime.spawn(end_session_of(sign_in, client, turn));
+            return Box::pin(async move {
+                // It ends early only with the runtime, and the session's keys with it.
+                let _ended = cleaned.await;
+                Ok(Answer::Done)
+            });
         }
         let starts_session = matches!(
             effect.request,
@@ -239,17 +248,34 @@ impl Attempt {
     async fn perform(&self) -> Outcome {
         match self {
             Self::SignIn { client, credentials, turn } => {
-                let _turn = turn.lock().await;
-                sign_in(client, credentials).await
+                let mut made_by = turn.lock().await;
+                let outcome = sign_in(client, credentials).await;
+                if outcome.is_ok() {
+                    *made_by = None;
+                }
+                outcome
             }
             Self::SignOut { client, turn } => {
-                let _turn = turn.lock().await;
+                let mut made_by = turn.lock().await;
+                *made_by = None;
                 Ok(sign_out(client).await)
             }
             Self::Methods { client, tenant } => sign_in_methods(client, tenant).await,
             Self::Provider { job, .. } => job.run().await,
             Self::Bound { client, request, guard } => renewing(client, request, guard).await,
         }
+    }
+}
+
+/// Ends the session sign-in `id` through the provider made, if the client still has that one: the
+/// sign-in was given up after its last look at the switch, while its answer was on its way to the
+/// screen. Waits for the turn, so a newer session is never touched.
+async fn end_session_of(id: RequestId, client: Client, turn: SignInTurn) {
+    let mut made_by = turn.lock().await;
+    if *made_by == Some(id) {
+        *made_by = None;
+        // The client forgets the session whatever the server answers.
+        let _confirmed = sign_out(&client).await;
     }
 }
 
