@@ -4,13 +4,19 @@
 //! moves into the request, and it is never in a snapshot or in `Debug` output. The tenant's name
 //! is sent without white space at either end: the server names a tenant by its exact bytes, and
 //! whoever runs the shell keeps the name as sent for every later request.
+//!
+//! Leaving the tenant field asks which ways that tenant signs in (#102). The form does not wait
+//! for the answer: it keeps taking typing, and the answer counts only if the tenant field still
+//! names the tenant it was asked for. With a provider, the form offers "Sign in with <provider>"
+//! beside the password, first when the tenant has turned passwords off (a local administrator
+//! still signs in with one). That sign-in waits for the browser, and Cancel gives it up.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
 
 use crate::{
-    Action, ActionState, Answer, CommandError, Credentials, Failure, FieldState, Request, Route,
-    SectionState, Snapshot,
+    Action, ActionState, Answer, CommandError, Credentials, Failure, FieldState, Request,
+    RequestId, Route, SectionState, SignInMethods, SignInProvider, Snapshot,
 };
 
 use super::home::HomeScreen;
@@ -57,12 +63,35 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// The sign-in form's state: each field exactly as last sent (`null` until then).
+/// How a tenant signs in, as the server said.
+#[derive(Debug)]
+struct Known {
+    /// The tenant asked about.
+    tenant: String,
+    /// Its answer.
+    methods: SignInMethods,
+}
+
+/// A question about a tenant's sign-in methods still out.
+#[derive(Debug)]
+struct Lookup {
+    /// The request's number.
+    id: RequestId,
+    /// The tenant asked about.
+    tenant: String,
+}
+
+/// The sign-in form's state: each field exactly as last sent (`null` until then), and what is
+/// known of the tenant's sign-in methods.
 #[derive(Debug, Default)]
 pub(super) struct SignInScreen {
     tenant: Value,
     email: Value,
     password: Secret,
+    /// The last answer about a tenant's sign-in methods, for the tenant it was asked about.
+    known: Option<Known>,
+    /// The question still out, if any; the screen is not busy for it.
+    lookup: Option<Lookup>,
     pub(super) status: Status,
 }
 
@@ -96,9 +125,32 @@ impl SignInScreen {
         }
     }
 
-    /// Sign in, enabled once all three fields hold text that fits.
+    /// Sign in, enabled once all three fields hold text that fits. With a provider known for
+    /// the tenant in the field, also "Sign in with <provider>", first when only local
+    /// administrators may use a password. Cancel while the browser is out.
     pub(super) fn actions(&self) -> Vec<ActionState> {
-        vec![offer(Action::SignIn, self.credentials().is_some(), self.status.busy())]
+        let busy = self.status.busy();
+        let password = offer(Action::SignIn, self.credentials().is_some(), busy);
+        let mut actions = match self.provider() {
+            None => vec![password],
+            Some((methods, provider)) => {
+                let password =
+                    ActionState { label: text::SIGN_IN_WITH_PASSWORD.to_owned(), ..password };
+                let with_provider = ActionState {
+                    label: text::sign_in_with(&provider.label),
+                    ..offer(Action::SignInWithProvider, true, busy)
+                };
+                if methods.password {
+                    vec![password, with_provider]
+                } else {
+                    vec![with_provider, password]
+                }
+            }
+        };
+        if self.waiting_for_browser() {
+            actions.push(offer(Action::Cancel, true, busy));
+        }
+        actions
     }
 
     /// Keeps `value` as one of the three fields, whatever it is (the shell has already refused a
@@ -114,21 +166,80 @@ impl SignInScreen {
         Ok(())
     }
 
-    /// Sends the form. The password leaves the shell with the request.
-    pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
-        let credentials = self
-            .credentials()
-            .filter(|_| action == Action::SignIn)
-            .ok_or(CommandError::NotAvailable(action))?;
-        self.status.notice = None;
-        self.password.0 = Value::Null;
-        Ok(Next::Stay(Some(Ask::new(Purpose::SignIn, Request::SignIn(credentials)))))
+    /// The user left the field `name`: the tenant to ask about, when it is the tenant field, it
+    /// names a tenant, nothing is known or asked of that tenant yet, and no sign-in is out.
+    pub(super) fn leave_field(&self, name: &str) -> Result<Option<String>, CommandError> {
+        match name {
+            TENANT => {}
+            EMAIL | PASSWORD => return Ok(None),
+            _ => return Err(CommandError::NoSuchField(name.to_owned())),
+        }
+        let Some(tenant) = tenant_name(&self.tenant) else { return Ok(None) };
+        let known = self.known.as_ref().is_some_and(|known| known.tenant == tenant);
+        let asked = self.lookup.as_ref().is_some_and(|lookup| lookup.tenant == tenant);
+        let ask = !known && !asked && !self.status.busy();
+        Ok(ask.then_some(tenant))
     }
 
-    /// Reads the answer to the sign-in or the sign-out.
+    /// Notes that request `id` asks about `tenant`'s sign-in methods; an earlier question's
+    /// answer is dropped from now on.
+    pub(super) fn looking_up(&mut self, id: RequestId, tenant: String) {
+        self.lookup = Some(Lookup { id, tenant });
+    }
+
+    /// Whether `id` is the question about sign-in methods still out.
+    pub(super) fn is_lookup(&self, id: RequestId) -> bool {
+        self.lookup.as_ref().is_some_and(|lookup| lookup.id == id)
+    }
+
+    /// Takes the answer to the question still out. It counts only while the tenant field names
+    /// the tenant asked about; a failure, or an answer of another kind, changes nothing.
+    pub(super) fn methods_answer(&mut self, outcome: Result<Answer, Failure>) {
+        let Some(lookup) = self.lookup.take() else { return };
+        let Ok(Answer::SignInMethods(methods)) = outcome else { return };
+        if tenant_name(&self.tenant).as_deref() == Some(lookup.tenant.as_str()) {
+            self.known = Some(Known { tenant: lookup.tenant, methods });
+        }
+    }
+
+    /// Sends the form, with the password or through the provider. The password leaves the
+    /// shell with the request, or is dropped (as the view drops it) for the provider.
+    pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
+        let ask = match action {
+            Action::SignIn => {
+                let credentials = self.credentials().ok_or(CommandError::NotAvailable(action))?;
+                self.status.notice = None;
+                Ask::new(Purpose::SignIn, Request::SignIn(credentials))
+            }
+            Action::SignInWithProvider => {
+                let tenant = self
+                    .provider()
+                    .and_then(|_| tenant_name(&self.tenant))
+                    .ok_or(CommandError::NotAvailable(action))?;
+                self.status.info(text::PROVIDER_WAITING);
+                Ask::new(Purpose::ProviderSignIn, Request::ProviderSignIn { tenant })
+            }
+            _ => return Err(CommandError::NotAvailable(action)),
+        };
+        self.password.0 = Value::Null;
+        Ok(Next::Stay(Some(ask)))
+    }
+
+    /// Gives up the sign-in through the provider the form waits for: the form stops waiting, so
+    /// its answer is dropped. The number of the request given up, if one was out.
+    pub(super) fn cancel(&mut self) -> Option<RequestId> {
+        if !self.waiting_for_browser() {
+            return None;
+        }
+        let waiting = self.status.waiting.take()?;
+        self.status.notice = None;
+        Some(waiting.id)
+    }
+
+    /// Reads the answer to a sign-in or the sign-out.
     pub(super) fn answer(&mut self, purpose: Purpose, outcome: Result<Answer, Failure>) -> Next {
         match (purpose, outcome) {
-            (Purpose::SignIn, Ok(Answer::SignedIn)) => {
+            (Purpose::SignIn | Purpose::ProviderSignIn, Ok(Answer::SignedIn)) => {
                 let ask = Ask::new(Purpose::RecordTypes, Request::RecordTypes);
                 Next::Replace(Screen::Home(HomeScreen::default()), Some(ask))
             }
@@ -159,6 +270,23 @@ impl SignInScreen {
             email: filled_text(&self.email, EMAIL_MAX_LENGTH)?,
             password: filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?,
         })
+    }
+
+    /// The provider of the tenant the field names now, with that tenant's methods, if the
+    /// server said it has one.
+    fn provider(&self) -> Option<(&SignInMethods, &SignInProvider)> {
+        let known = self.known.as_ref()?;
+        let named = tenant_name(&self.tenant)?;
+        if known.tenant != named {
+            return None;
+        }
+        let provider = known.methods.provider.as_ref()?;
+        Some((&known.methods, provider))
+    }
+
+    /// Whether the form waits for the browser to come back.
+    fn waiting_for_browser(&self) -> bool {
+        self.status.waiting.is_some_and(|waiting| waiting.purpose == Purpose::ProviderSignIn)
     }
 }
 

@@ -107,6 +107,7 @@ impl Shell {
                 let next = self.screen.open_row(&key)?;
                 Ok(self.follow(next))
             }
+            Command::LeaveField { name } => self.leave_field(&name),
         }
     }
 
@@ -116,6 +117,12 @@ impl Shell {
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Answered { id, outcome } => {
+                if let Screen::SignIn(form) = &mut self.screen
+                    && form.is_lookup(id)
+                {
+                    form.methods_answer(outcome);
+                    return Vec::new();
+                }
                 let Some(purpose) = self.screen.status_mut().take_answer(id) else {
                     return self.late_answer(id, &outcome);
                 };
@@ -194,6 +201,7 @@ impl Shell {
         match action {
             Action::Back => Ok(self.back(Arrival::default())),
             Action::SignOut => Ok(self.sign_out()),
+            Action::Cancel => Ok(self.cancel()),
             _ => {
                 let next = self.screen.invoke(action)?;
                 Ok(self.follow(next))
@@ -258,6 +266,30 @@ impl Shell {
         self.ask(Some(Ask::new(Purpose::SignOut, Request::SignOut)))
     }
 
+    /// The user left the field `name`. On the sign-in form, leaving the tenant field asks which
+    /// ways the tenant signs in, without making the form wait: the user goes on typing, and the
+    /// answer is matched by its own number (`SignInScreen::is_lookup`) before any waited-for
+    /// one. Never refused for a busy screen. Elsewhere it asks for nothing yet.
+    fn leave_field(&mut self, name: &str) -> Result<Vec<Effect>, CommandError> {
+        let Screen::SignIn(form) = &self.screen else { return Ok(Vec::new()) };
+        let Some(tenant) = form.leave_field(name)? else { return Ok(Vec::new()) };
+        let id = self.next_request();
+        if let Screen::SignIn(form) = &mut self.screen {
+            form.looking_up(id, tenant.clone());
+        }
+        Ok(vec![Effect { id, request: Request::SignInMethods { tenant }, retry_of: None }])
+    }
+
+    /// Gives up the sign-in through the provider the sign-in form waits for: the form stops
+    /// waiting at once (so its answer, whatever it is, is dropped as a late one), and the runner
+    /// is asked to stop it and to end any session it made. Nothing waits for that request.
+    fn cancel(&mut self) -> Vec<Effect> {
+        let Screen::SignIn(form) = &mut self.screen else { return Vec::new() };
+        let Some(sign_in) = form.cancel() else { return Vec::new() };
+        let id = self.next_request();
+        vec![Effect { id, request: Request::CancelProviderSignIn { sign_in }, retry_of: None }]
+    }
+
     /// Lists behind the open screen show `record_type` out of date: they load again when Back
     /// returns to them.
     fn mark_lists_behind(&mut self, record_type: &str) {
@@ -273,10 +305,15 @@ impl Shell {
     /// Numbers `ask`'s request, makes the open screen wait for it, and gives it as an effect.
     fn ask(&mut self, ask: Option<Ask>) -> Vec<Effect> {
         let Some(ask) = ask else { return Vec::new() };
-        self.last_request = self.last_request.saturating_add(1);
-        let id = RequestId(self.last_request);
+        let id = self.next_request();
         self.screen.status_mut().waiting = Some(status::Waiting { id, purpose: ask.purpose });
         vec![Effect { id, request: ask.request, retry_of: ask.retry_of }]
+    }
+
+    /// The next request's number.
+    fn next_request(&mut self) -> RequestId {
+        self.last_request = self.last_request.saturating_add(1);
+        RequestId(self.last_request)
     }
 }
 
