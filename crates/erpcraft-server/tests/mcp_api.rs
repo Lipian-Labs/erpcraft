@@ -299,6 +299,52 @@ async fn a_stored_answer_is_hidden_once_the_user_may_not_see_the_record_type() {
 }
 
 #[tokio::test]
+async fn a_stored_answer_is_hidden_once_the_user_may_not_read_its_record() {
+    let (fixture, manager) = managed().await;
+    let agent = Agent::connect(&fixture, &manager, true).await;
+    let create = json!({
+        "record_type": "company", "fields": company("Once Ltd", "OL"),
+        "idempotency_key": "create-once",
+    });
+    let created = agent.done("create_record", create.clone()).await;
+    let one = json!({ "record_type": "company", "id": created.content["data"]["id"] });
+    let update = json!({
+        "record_type": "company", "name": "Once Ltd", "version": created.version(),
+        "fields": { "tax_id": "T-1" }, "idempotency_key": "update-once",
+    });
+    let updated = agent.done("update_record", update.clone()).await;
+    assert_eq!(agent.done("update_record", update.clone()).await.version(), updated.version());
+
+    // Companies stay in reach, this one does not.
+    let test_co = fixture.company_id("Test Co").await.unwrap();
+    fixture.restrict_to_company(&manager, test_co).await;
+    let read = agent.call("read_record", one).await;
+    assert_eq!(read.code(), Some("NOT_FOUND"), "{read:?}");
+    for (tool, arguments) in [("create_record", create), ("update_record", update)] {
+        let again = agent.call(tool, arguments).await;
+        assert!(again.is_error, "{tool}: {again:?}");
+        assert_eq!(again.content["error"], read.content["error"], "{tool}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_delete_sent_again_is_still_done() {
+    let (fixture, manager) = managed().await;
+    let agent = Agent::connect(&fixture, &manager, true).await;
+    let created = create(&agent, ("Gone Ltd", "GL")).await;
+    let delete = json!({
+        "record_type": "company", "name": "Gone Ltd", "version": created.version(),
+        "idempotency_key": "delete-once",
+    });
+    for _ in 0..2 {
+        let deleted = agent.done("delete_record", delete.clone()).await;
+        assert_eq!(deleted.content["data"], Value::Null);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn names_that_look_like_paths_reach_their_own_record_and_no_other_route() {
     let (fixture, manager) = managed().await;
     let agent = Agent::connect(&fixture, &manager, true).await;
