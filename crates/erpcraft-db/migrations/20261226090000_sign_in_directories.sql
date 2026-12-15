@@ -11,8 +11,8 @@
 --   the other. `client_id` and `subject_claim` are OpenID Connect's, so they are NULL for exactly
 --   the `ldap` rows (`sign_in_providers_oidc_settings`). A directory's `issuer` is `ldap:` and its
 --   base DN in lower case (`sign_in_providers_issuer`): it ties the account links to the
---   directory as an OpenID Connect issuer does, so another base or another kind is another
---   issuer and the old links go, while other servers, another service account or another CA keep
+--   directory as an OpenID Connect issuer does, so with another base the old links
+--   go, and with another kind of directory too (each has ids of its own), while other servers, another service account or another CA keep
 --   them. `secret_name` names the service account's password; `label` is what people call the
 --   directory. The constant default fills the existing rows and is dropped again, so a new row
 --   always names its kind.

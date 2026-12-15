@@ -95,6 +95,15 @@ impl ProviderKind {
             Self::Directory(_) => None,
         }
     }
+
+    /// Whether an account's id at `self` is its id at `other` too, given the same issuer: the same
+    /// claim, or a directory of the same kind, since each kind has an id attribute of its own.
+    pub(crate) fn names_accounts_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Directory(one), Self::Directory(two)) => one.kind == two.kind,
+            _ => self.subject_claim() == other.subject_claim(),
+        }
+    }
 }
 
 /// What a sign-in through the provider starts from: the client's side of it, and the provider's

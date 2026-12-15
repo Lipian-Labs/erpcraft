@@ -98,6 +98,22 @@ async fn another_base_or_kind_removes_the_links_and_ends_the_sessions() {
     let ended = f.app.authenticate(HERE, session.access_token.expose()).await;
     assert_eq!(token_refusal(ended), TokenRefusal::Revoked);
     assert_eq!(f.db.count("provider_links").await, 0);
+
+    // Another kind at the same base: its ids are others, so an old link would lock its user out.
+    f.open_link(f.user).await;
+    let mut there = account(DIRECTORY_ID, Some(EMAIL));
+    OTHER_DIRECTORY_ISSUER.clone_into(&mut there.issuer);
+    let session = f.directory_sign_in_as(&there).await.unwrap();
+    let servers = servers();
+    let openldap = NewSignInDirectory {
+        kind: DirectoryKind::OpenLdap,
+        label: None,
+        ..directory(&servers, OTHER_BASE_DN)
+    };
+    let set = f.set_directory(&openldap).await.unwrap();
+    assert_eq!((set.unlinked, set.settings.label.as_str()), (vec![f.user], "OpenLDAP"));
+    let ended = f.app.authenticate(HERE, session.access_token.expose()).await;
+    assert_eq!(token_refusal(ended), TokenRefusal::Revoked);
     f.finish().await;
 }
 

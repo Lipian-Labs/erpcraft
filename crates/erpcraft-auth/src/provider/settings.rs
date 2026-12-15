@@ -7,7 +7,7 @@
 //! - Another issuer, or another claim, names other accounts: the links made for the old one, the
 //!   open windows and the sessions started through it go. Another client id, secret name or label
 //!   leaves them, since the accounts are the same. A directory's issuer is made from its base DN,
-//!   and the kind is part of the issuer, so the same holds for directories: another base or kind
+//!   and each kind has ids of its own, so the same holds for directories: another base or kind
 //!   loses the links, other servers, another service account or CA keep them.
 //! - Passwords can be turned off only while the tenant keeps a local administrator who could use
 //!   one; Postgres decides that (`keep_local_administrator`), under a lock on the provider's row.
@@ -116,8 +116,8 @@ impl AuthService {
 
     /// Stores `settings` as `tenant`'s provider, whose settings were `old` when its row was read
     /// locked for update, inside the caller's transaction: what setting a provider of either kind
-    /// comes to once its settings are checked. With another issuer or claim, the links, windows
-    /// and provider sessions of the old one go.
+    /// comes to once its settings are checked. With another issuer, claim or kind of directory, the
+    /// links, windows and provider sessions of the old one go.
     ///
     /// # Errors
     /// [`AuthError::Database`].
@@ -136,8 +136,8 @@ impl AuthService {
             return Ok(ProviderSet { settings, change, unlinked: Vec::new() });
         }
         write_settings(&mut *conn, (tenant, Write::Update), &settings).await?;
-        let names_same_accounts = settings.issuer == old.issuer
-            && settings.kind.subject_claim() == old.kind.subject_claim();
+        let names_same_accounts =
+            settings.issuer == old.issuer && settings.kind.names_accounts_as(&old.kind);
         let unlinked = if names_same_accounts {
             Vec::new()
         } else {

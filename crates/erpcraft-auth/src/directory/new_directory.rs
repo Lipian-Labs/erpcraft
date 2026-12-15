@@ -99,7 +99,11 @@ impl NewSignInDirectory<'_> {
     /// The label typed, trimmed; with none, the one the tenant gives the same directory already,
     /// or the kind's name.
     fn label_for(&self, old: Option<&SignInProviderSettings>, issuer: &str) -> String {
-        match (self.label, old.filter(|old| old.issuer == issuer)) {
+        let is_same = |old: &&SignInProviderSettings| {
+            let is_kind = matches!(&old.kind, ProviderKind::Directory(d) if d.kind == self.kind);
+            old.issuer == issuer && is_kind
+        };
+        match (self.label, old.filter(is_same)) {
             (Some(typed), _) => typed.trim().to_owned(),
             (None, Some(old)) => old.label.clone(),
             (None, None) => self.kind.display_name().to_owned(),

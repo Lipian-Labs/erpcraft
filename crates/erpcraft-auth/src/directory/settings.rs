@@ -16,7 +16,7 @@ impl AuthService {
     /// Sets `tenant`'s provider to the directory `new`, as the tables' owner, inside the caller's
     /// transaction. The password rule stays as it is (everybody may, for a tenant that had no
     /// provider). Its issuer is `ldap:` and the base DN in lower case: with another one (another
-    /// base, or an OpenID Connect provider before) the links, windows and provider sessions of the
+    /// base, or an OpenID Connect provider before) or another kind of directory the links, windows and provider sessions of the
     /// old one go; other servers, another service account, secret, CA or label keep them.
     ///
     /// # Errors
