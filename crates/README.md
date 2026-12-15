@@ -15,6 +15,8 @@ ERPCraft's Rust crates, one folder per crate, named `erpcraft-*` (see `docs/plan
 | `erpcraft-api` | The shapes the HTTP API puts on the wire: the response envelope, error codes, pagination and the sign-in bodies, shared by the server and the client |
 | `erpcraft-records` | Create, read, change, list and delete for any record type over Postgres, from its definition: names and links turned into ids, child rows, permissions and the audit row on every operation |
 | `erpcraft-oidc` | Sign-in through an organisation's OpenID Connect provider: its published document and keys, the code exchange, and the id token checked in full; no database and no web framework |
+| `erpcraft-secrets` | Secrets kept by reference: a file of the given name in `ERPCRAFT_SECRETS_DIR`, read each time it is needed, and the CA certificates a directory's connection trusts |
+| `erpcraft-directory` | Sign-in through an organisation's LDAP directory (Active Directory, OpenLDAP, FreeIPA, 389 DS) over LDAPS or StartTLS: the person found with a read-only service account, the password checked by a bind, the account's state read, and a check for administrators; with a fake directory for tests; no database |
 | `erpcraft-server` | The HTTP API (Axum): every record type's routes, sign-in (with a password or through a provider), request ids, idempotent writes, rate limits, health and readiness |
 | `erpcraft-admin` | The set-up program: runs the migrations, creates tenants and their first users |
 | `erpcraft-client` | The typed client of the HTTP API, for the Dashboard, station programs and the phone; native and wasm32 |
