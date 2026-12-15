@@ -40,13 +40,10 @@ pub(crate) async fn record_gate(
         }
         Err(error) => return error_response(&error, &request_id),
     };
-    let status = match principal_status(&state, principal, request.method()).await {
+    let status = match count_principal(&state, (principal, request.method()), &request_id).await {
         Ok(status) => status,
-        Err(error) => return error_response(&ServerError::Database(error), &request_id),
+        Err(refusal) => return *refusal,
     };
-    if !status.allowed() {
-        return limited(status, &request_id);
-    }
     request.extensions_mut().insert(principal);
     let mut response = next.run(request).await;
     status.write_headers(response.headers_mut());
@@ -61,50 +58,60 @@ pub(crate) async fn address_gate(
     next: Next,
 ) -> Response {
     let request_id = RequestId::of(request.extensions());
-    let limits = &state.config().rate_limits;
-    let status = match hit(state.pool(), Bucket::Address(client), limits).await {
+    let status = match count(&state, Bucket::Address(client), &request_id).await {
         Ok(status) => status,
-        Err(error) => return error_response(&ServerError::Database(error), &request_id),
+        Err(refusal) => return *refusal,
     };
-    if !status.allowed() {
-        return limited(status, &request_id);
-    }
     let mut response = next.run(request).await;
     status.write_headers(response.headers_mut());
     response
 }
 
 /// Counts a request with refused credentials against its address, and refuses it.
-async fn refuse_by_address(
+pub(crate) async fn refuse_by_address(
     state: &AppState,
     (client, request_id): (IpAddr, &RequestId),
     refusal: &ServerError,
 ) -> Response {
-    let limits = &state.config().rate_limits;
-    match hit(state.pool(), Bucket::Address(client), limits).await {
-        Ok(status) if !status.allowed() => limited(status, request_id),
+    match count(state, Bucket::Address(client), request_id).await {
         Ok(status) => {
             let mut response = error_response(refusal, request_id);
             status.write_headers(response.headers_mut());
             response
         }
-        Err(error) => error_response(&ServerError::Database(error), request_id),
+        Err(limited) => *limited,
     }
 }
 
-/// Counts a request against its principal and, for a write, against the principal's writes.
-/// Writes are not counted once the principal is over its overall limit.
-async fn principal_status(
+/// Counts one request in `bucket`: the bucket's state when the request is within its limit.
+///
+/// # Errors
+/// The response to answer with instead: `RATE_LIMITED` over the limit, or the database's failure.
+pub(crate) async fn count(
     state: &AppState,
-    principal: Principal,
-    method: &Method,
-) -> Result<RateStatus, sqlx::Error> {
-    let limits = &state.config().rate_limits;
-    let overall = hit(state.pool(), Bucket::Principal(principal), limits).await?;
-    if !overall.allowed() || !is_write(method) {
+    bucket: Bucket,
+    request_id: &RequestId,
+) -> Result<RateStatus, Box<Response>> {
+    match hit(state.pool(), bucket, &state.config().rate_limits).await {
+        Ok(status) if status.allowed() => Ok(status),
+        Ok(status) => Err(Box::new(limited(status, request_id))),
+        Err(error) => Err(Box::new(error_response(&ServerError::Database(error), request_id))),
+    }
+}
+
+/// Counts a request against its principal and, for a write, against the principal's writes; the
+/// tighter of the two states. Writes are not counted once the principal is over its overall
+/// limit.
+async fn count_principal(
+    state: &AppState,
+    (principal, method): (Principal, &Method),
+    request_id: &RequestId,
+) -> Result<RateStatus, Box<Response>> {
+    let overall = count(state, Bucket::Principal(principal), request_id).await?;
+    if !is_write(method) {
         return Ok(overall);
     }
-    let writes = hit(state.pool(), Bucket::Writes(principal), limits).await?;
+    let writes = count(state, Bucket::Writes(principal), request_id).await?;
     Ok(overall.tighter(writes))
 }
 
