@@ -8,6 +8,7 @@ mod env;
 mod feed;
 mod files;
 mod limits;
+mod mcp;
 mod proxies;
 mod settings;
 
@@ -16,5 +17,6 @@ pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
 pub use feed::FeedConfig;
 pub use files::{ContentStoreConfig, DEFAULT_S3_REGION, FilesConfig, S3StoreConfig};
 pub use limits::{RateLimits, RetryPolicy};
+pub use mcp::McpConfig;
 pub use proxies::{InvalidRange, IpRange, TrustedProxies};
 pub use settings::{Config, PoolSettings};

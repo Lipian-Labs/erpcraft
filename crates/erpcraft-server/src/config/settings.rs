@@ -8,6 +8,7 @@ use super::cleanup::CleanupConfig;
 use super::feed::FeedConfig;
 use super::files::FilesConfig;
 use super::limits::{RateLimits, RetryPolicy};
+use super::mcp::McpConfig;
 use super::proxies::TrustedProxies;
 
 /// How long one request may take, from the first byte read to the response, before it is
@@ -84,6 +85,8 @@ pub struct Config {
     /// Where attachments' content is stored, and the largest upload; no store by default
     /// (attachments off).
     pub files: FilesConfig,
+    /// Whether agents are served at `/mcp`; off by default.
+    pub mcp: McpConfig,
 }
 
 impl Default for Config {
@@ -99,6 +102,7 @@ impl Default for Config {
             cleanup: CleanupConfig::default(),
             trusted_proxies: TrustedProxies::default(),
             files: FilesConfig::default(),
+            mcp: McpConfig::default(),
         }
     }
 }

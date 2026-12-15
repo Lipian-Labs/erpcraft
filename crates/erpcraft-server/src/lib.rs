@@ -49,8 +49,8 @@ pub use auth::TENANT_HEADER;
 pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
     CleanupConfig, Config, ContentStoreConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION, FeedConfig,
-    FilesConfig, InvalidRange, IpRange, PoolSettings, RateLimits, RetryPolicy, S3StoreConfig,
-    Settings, SettingsError, TrustedProxies,
+    FilesConfig, InvalidRange, IpRange, McpConfig, PoolSettings, RateLimits, RetryPolicy,
+    S3StoreConfig, Settings, SettingsError, TrustedProxies,
 };
 pub use db::{DatabaseUrlError, connect_lazy, database_options};
 pub use idempotency::REPLAYED_HEADER;
