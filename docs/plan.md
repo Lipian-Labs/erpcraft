@@ -191,6 +191,40 @@ sequenceDiagram
 - **The provider's signatures rest on RSA or elliptic curves,** which the next section counts as exposed to a large quantum computer; providers offer nothing else yet. A recorded token is of no use later (it is good for minutes, for one sign-in), so what is at stake is a forgery made on the day, not today's traffic.
 - **Only programs that can listen on the person's own machine can sign in this way now;** a client that runs in a browser comes later.
 
+With LDAP (#103: Active Directory first, then OpenLDAP, FreeIPA and 389 Directory Server) the person types their directory user name and password into ERPCraft's own sign-in screen, and the server checks them at the directory:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as ERPCraft on the person's machine
+    participant S as ERPCraft server
+    participant D as Postgres
+    participant L as Directory
+    C->>S: tenant, user name, password
+    Note over S: the password is a secret from here on,<br/>never logged
+    S->>D: begin: the name's lock, the limits,<br/>a row under way, commit
+    S->>L: service account finds the entry (LDAPS or StartTLS)
+    S->>L: binds as the entry with the password,<br/>on a connection of its own
+    L-->>S: yes, with the stable id and the mail
+    S->>D: finish: the row taken; the user found by the id,<br/>the settings compared under the locks; session
+    S-->>C: ERPCraft's own session
+    Note over C,S: at each refresh
+    C->>S: refresh token
+    S->>D: the token checked; a directory session?
+    S->>L: is the account still open?
+    S-->>C: a new pair, or refused when it closed
+```
+
+- **One provider per tenant still:** either OpenID Connect or a directory. A directory's issuer is `ldap:` and its base DN in lower case; it ties the account links to that directory as an OpenID Connect issuer does, so another base or another kind removes the links and ends their sessions, while other servers, another service account or another CA keep them.
+- **Encrypted only:** LDAPS, or StartTLS before anything else is sent. There is no setting for a plain connection or for skipping the certificate check; a directory's own CA can be given as a file, and is then the only one trusted for it.
+- **The person is matched by the directory's stable id** (`objectGUID`, `entryUUID`, `ipaUniqueID`, `nsUniqueId`), and their email counts only for the first link, under the same rules as OpenID Connect's. An entry with exactly one mail has an email; with none or several, none.
+- **The directory is asked between two short transactions, never inside one.** The first takes the name's lock, checks the limits and writes a row that counts as a failure while the directory is asked; the second takes that row and records what the directory said. Parallel guesses therefore can't all pass the limit before the first is recorded, and no lock is held for the seconds a directory may take. Whatever was true before the directory was asked is looked at again under the user's and the provider's locks in the second: the user is enabled, and the directory's settings are the ones it was asked with.
+- **A password is guessed here, so the limits apply,** under the name typed (trimmed, lower case, `DOMAIN\name` read as `name`), which shares the key of the same email typed at the password form. A refusal by the directory counts as a failure; so does a right password whose account goes with no ERPCraft user, so it can't be tried without end. A directory that is down counts nothing and locks nobody out.
+- **Every refusal reads like a wrong password:** a wrong or empty password, an unknown or ambiguous name, a closed account, a disabled ERPCraft user, an unknown tenant. The reason is in the log, never the name.
+- **A refresh asks the directory first** whether the account is still open, since there is no password to check: a person disabled, expired, locked or removed there loses their session within an access token's lifetime. While the directory can't be asked, refreshes go on and the server logs a warning; the session still ends at its 12 hours.
+- **At most 32 directory requests at a time per server;** one more is refused at once as unavailable, so a flood of guesses ties up neither the server nor the directory.
+- **No referral is ever followed,** and a search that finds two entries refuses the sign-in.
+
 Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
 
 ## Post-quantum authentication (proposed 2026-12-11, at the user's request)
