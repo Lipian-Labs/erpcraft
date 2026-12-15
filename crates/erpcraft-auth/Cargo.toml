@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-auth"
-description = "ERPCraft's users and sign-in: argon2id passwords, opaque revocable tokens, API keys and sign-in limits."
+description = "ERPCraft's users and sign-in: argon2id passwords, opaque revocable tokens, API keys, sign-in limits and sign-in through a provider."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The code challenge of a sign-in through a provider, and the shape of what its client sends.
+erpcraft-api = { path = "../erpcraft-api" }
 # Password hashing (argon2id, PHC strings). `std` for its error types; no `rand`, because the
 # salt comes from getrandom below.
 argon2 = { version = "0.5.3", default-features = false, features = ["password-hash", "std"] }
@@ -34,6 +36,8 @@ subtle = "2.6.1"
 thiserror = "2"
 # Password hashing is slow on purpose, so it runs on tokio's blocking threads.
 tokio = { version = "1.54.1", features = ["rt"] }
+# The check on a provider's issuer, with the version erpcraft-db has.
+url = "2.5.9"
 # Passwords and fresh tokens are wiped from memory when dropped.
 zeroize = "1.8.2"
 

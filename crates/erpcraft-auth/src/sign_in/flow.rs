@@ -19,7 +19,9 @@
 //! Once argon2 has accepted the password, the user is looked at again under a row lock
 //! (`recheck.rs`): a password reset or a disable that committed while argon2 ran refuses the
 //! attempt (recorded as a failure, as a wrong password is), and one that comes after waits for
-//! this sign-in and revokes its session.
+//! this sign-in and revokes its session. The same look refuses a right password when the tenant has
+//! turned password sign-in off and the user is not one of its local administrators, with the same
+//! text and the same record.
 
 use std::net::IpAddr;
 
@@ -29,7 +31,7 @@ use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::{Principal, TenantId, UserId};
 use crate::password::{Password, StoredHash, verify_password};
 use crate::service::{AuthService, run_blocking};
-use crate::session::{SessionStart, SessionTokens, start_session};
+use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
 use crate::sign_in::attempts::{Attempt, Outcome, limit_refusal, lock, record};
 use crate::sign_in::recheck::recheck;
 use crate::user::Email;
@@ -62,9 +64,10 @@ impl AuthService {
     /// Signs in to `tenant`: a new session and its first token pair.
     ///
     /// # Errors
-    /// [`AuthError::InvalidCredentials`] for a wrong email, a wrong password or a disabled user
-    /// (one text for all), [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a
-    /// limit, or [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Random`],
+    /// [`AuthError::InvalidCredentials`] for a wrong email, a wrong password, a disabled user or a
+    /// password where only a local administrator may use one (one text for all),
+    /// [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a limit, or
+    /// [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Random`],
     /// [`AuthError::Task`], [`AuthError::TimeOutOfRange`].
     pub async fn sign_in(
         &self,
@@ -97,7 +100,8 @@ impl AuthService {
         };
         record(&mut tx, &attempt, Outcome::Succeeded).await?;
         let principal = Principal { tenant_id: tenant, user_id };
-        let start = SessionStart { principal, client_address: request.client_address, now };
+        let (client_address, started) = (request.client_address, StartedWith::Password);
+        let start = SessionStart { principal, client_address, now, started };
         let tokens = start_session(&mut tx, start).await?;
         tx.commit().await?;
         Ok(tokens)
@@ -219,6 +223,7 @@ mod tests {
             CredentialRefusal::NoPassword,
             CredentialRefusal::WrongPassword,
             CredentialRefusal::UserDisabled,
+            CredentialRefusal::PasswordSignInOff,
         ]
         .map(|refusal| AuthError::InvalidCredentials(refusal).to_string())
         .to_vec();

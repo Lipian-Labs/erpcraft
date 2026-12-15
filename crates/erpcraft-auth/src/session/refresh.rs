@@ -22,21 +22,27 @@ use crate::session::status::{self, TokenState};
 use crate::token::{TokenHash, TokenKind};
 
 /// The refresh token's session and user, its expiry in microseconds, whether it was rotated,
-/// whether its session is revoked and whether its user is enabled. Locks the token's row.
+/// whether its session is revoked, whether its user is enabled, and the session's end in
+/// microseconds, if it has one. Locks the token's row.
 const FIND_REFRESH_TOKEN: &str = "SELECT r.session_id, s.user_id, \
             (extract(epoch FROM r.expires_at) * 1000000)::bigint, \
             r.rotated_at IS NOT NULL, \
             s.revoked_at IS NOT NULL, \
-            u.enabled \
+            u.enabled, \
+            (extract(epoch FROM s.ends_at) * 1000000)::bigint \
        FROM refresh_tokens AS r \
        JOIN user_sessions AS s ON s.tenant_id = r.tenant_id AND s.id = r.session_id \
        JOIN \"user\" AS u ON u.tenant_id = s.tenant_id AND u.id = s.user_id \
       WHERE r.tenant_id = $1 AND r.token_hash = $2 \
         FOR UPDATE OF r";
 
+/// A row of [`FIND_REFRESH_TOKEN`].
+type RefreshRow = (i64, i64, i64, bool, bool, bool, Option<i64>);
+
 impl AuthService {
     /// A new token pair for a refresh token of `tenant`'s, which is then spent. Presenting a
-    /// spent refresh token revokes its whole session.
+    /// spent refresh token revokes its whole session. A session started through a provider keeps
+    /// its end: the new pair expires by then, and nothing refreshes it afterwards.
     ///
     /// # Errors
     /// [`AuthError::TokenRefused`] saying why (`Reused` after revoking the session), or
@@ -76,12 +82,12 @@ async fn find_refresh_token(
     tenant: TenantId,
     hash: TokenHash,
 ) -> Result<Option<(Session, TokenState)>, AuthError> {
-    let row: Option<(i64, i64, i64, bool, bool, bool)> = sqlx::query_as(FIND_REFRESH_TOKEN)
+    let row: Option<RefreshRow> = sqlx::query_as(FIND_REFRESH_TOKEN)
         .bind(tenant.0)
         .bind(hash.to_bytes())
         .fetch_optional(conn)
         .await?;
-    Ok(row.map(|(id, user_id, expires_at, rotated, revoked, user_enabled)| {
+    Ok(row.map(|(id, user_id, expires_at, rotated, revoked, user_enabled, ends_at)| {
         let principal = Principal { tenant_id: tenant, user_id: UserId(user_id) };
         let state = TokenState {
             expires_at: Some(Timestamp::from_unix_micros(expires_at)),
@@ -89,7 +95,8 @@ async fn find_refresh_token(
             revoked,
             user_enabled,
         };
-        (Session { principal, id }, state)
+        let ends_at = ends_at.map(Timestamp::from_unix_micros);
+        (Session { principal, id, ends_at }, state)
     }))
 }
 

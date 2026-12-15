@@ -15,13 +15,14 @@
 //!    against the dummy hash when the user has none, so the answer takes as long; nothing when
 //!    it is longer than sign-in will hash);
 //! 4. a right password: the commit, and a [`VerifiedPassword`];
-//! 5. a wrong password, like a limit in 2: a [`PendingRefusal`] (`pending.rs`), the transaction
-//!    and its lock still open, which the caller must decide on: record it (a wrong password as a
-//!    `failed` attempt with that time, as at the sign-in form, so guessing here counts towards
-//!    the same lockout and address limit; a limit as `refused`) and commit, or withdraw it (roll
-//!    back, nothing recorded) when it has a reason the refusal was no guess, such as a duplicate
-//!    of a change that committed meanwhile. It lends its connection for the caller's look before
-//!    it decides. Dropped undecided, it rolls back and records nothing.
+//! 5. a wrong password, or a right one in a tenant that takes only its local administrators'
+//!    passwords when the user is not one, like a limit in 2: a [`PendingRefusal`] (`pending.rs`),
+//!    the transaction and its lock still open, which the caller must decide on: record it (a
+//!    refused password as a `failed` attempt with that time, as at the sign-in form, so guessing
+//!    here counts towards the same lockout and address limit; a limit as `refused`) and commit, or
+//!    withdraw it (roll back, nothing recorded) when it has a reason the refusal was no guess,
+//!    such as a duplicate of a change that committed meanwhile. It lends its connection for the
+//!    caller's look before it decides. Dropped undecided, it rolls back and records nothing.
 //!
 //! The transaction is `READ COMMITTED`, set as its first statement, so the caller's look on the
 //! pending refusal's connection sees what committed after the hash was read. Sign-in itself
@@ -42,6 +43,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::{Principal, TenantId, UserId};
 use crate::password::{Password, StoredHash, verify_password};
+use crate::provider::may_use_password;
 use crate::service::{AuthService, run_blocking};
 use crate::sign_in::attempts::{Attempt, limit_refusal, lock};
 use crate::sign_in::pending::PendingRefusal;
@@ -95,8 +97,9 @@ impl AuthService {
     /// Checks `check`'s password against the user's stored one in a transaction of its own, as
     /// a sign-in checks one (see the module documentation): a right one ends the transaction
     /// and gives a proof; a wrong one (`WrongPassword`, or `NoPassword` for a user with no
-    /// password), or a limit reached (the address's rate limit, the account's lockout), gives a
-    /// [`PendingRefusal`] the caller must record or withdraw.
+    /// password), one the tenant no longer takes (`PasswordSignInOff`), or a limit reached (the
+    /// address's rate limit, the account's lockout), gives a [`PendingRefusal`] the caller must
+    /// record or withdraw.
     ///
     /// # Errors
     /// [`AuthError::NotFound`] if the tenant has no such user; [`AuthError::Database`],
@@ -124,7 +127,7 @@ impl AuthService {
         if let Some(limit) = limit_refusal(&mut tx, &attempt).await? {
             return Ok(PasswordCheck::Refused(PendingRefusal::limit(tx, &attempt, limit)));
         }
-        match self.verify_stored(&mut tx, (tenant, user), password).await? {
+        match self.verify_allowed(&mut tx, principal, password).await? {
             Ok(hash) => {
                 tx.commit().await?;
                 Ok(PasswordCheck::Verified(VerifiedPassword { principal, hash }))
@@ -143,8 +146,8 @@ impl AuthService {
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored
-    /// now or `proof` is another user's; `UserDisabled`), [`AuthError::NotFound`] if the user is
-    /// gone, [`AuthError::Database`].
+    /// now or `proof` is another user's; `UserDisabled`; `PasswordSignInOff`),
+    /// [`AuthError::NotFound`] if the user is gone, [`AuthError::Database`].
     pub async fn ensure_password_unchanged_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -161,6 +164,22 @@ impl AuthService {
             Err(CredentialRefusal::UnknownEmail) => Err(AuthError::NotFound),
             Err(refusal) => Err(AuthError::InvalidCredentials(refusal)),
         }
+    }
+
+    /// As [`AuthService::verify_stored`], and refused when the tenant takes only its local
+    /// administrators' passwords and the user is not one.
+    async fn verify_allowed(
+        &self,
+        conn: &mut PgConnection,
+        principal: Principal,
+        password: Password,
+    ) -> Result<Result<StoredHash, CredentialRefusal>, AuthError> {
+        let whose = (principal.tenant_id, principal.user_id);
+        let verified = self.verify_stored(&mut *conn, whose, password).await?;
+        if verified.is_ok() && !may_use_password(conn, principal).await? {
+            return Ok(Err(CredentialRefusal::PasswordSignInOff));
+        }
+        Ok(verified)
     }
 
     /// The user's stored hash if `password` matches it, or why not.
