@@ -136,5 +136,13 @@ required-features = ["postgres-tests"]
 name = "local_administrators"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "sign_in_directories"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "directory_sign_in"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true
