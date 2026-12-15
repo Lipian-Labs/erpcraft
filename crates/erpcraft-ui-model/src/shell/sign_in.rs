@@ -10,13 +10,21 @@
 //! names the tenant it was asked for. With a provider, the form offers "Sign in with <provider>"
 //! beside the password, first when the tenant has turned passwords off (a local administrator
 //! still signs in with one). That sign-in waits for the browser, and Cancel gives it up.
+//!
+//! When the tenant's provider is an LDAP directory (#103) there is no browser: the email field
+//! is labelled "Email or user name", and "Sign in with <directory>" sends that field and the
+//! password to the server, which checks them against the directory. It is enabled, as the
+//! password's button is, once all three fields are filled; Enter does it then. "Sign in with
+//! password" goes on using the same two fields. The password is emptied when either is sent, so
+//! it is gone whatever the answer; a refusal, "not linked", the rate limit and "unavailable" each
+//! have their own text.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
 
 use crate::{
     Action, ActionState, Answer, CommandError, Credentials, Failure, FieldState, Request,
-    RequestId, Route, SectionState, SignInMethods, SignInProvider, Snapshot,
+    RequestId, Route, SectionState, SignInMethods, SignInProvider, SignInProviderKind, Snapshot,
 };
 
 use super::home::HomeScreen;
@@ -105,9 +113,11 @@ impl SignInScreen {
 
     /// What the form shows.
     pub(super) fn snapshot(&self) -> Snapshot {
+        let email_label =
+            if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
         let fields = vec![
             field(&TENANT_SPEC, &self.tenant),
-            field(&EMAIL_SPEC, &self.email),
+            FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
             FieldState {
                 value: Value::Null,
                 secret: true,
@@ -127,19 +137,25 @@ impl SignInScreen {
 
     /// Sign in, enabled once all three fields hold text that fits. With a provider known for
     /// the tenant in the field, also "Sign in with <provider>", first when only local
-    /// administrators may use a password. Cancel while the browser is out.
+    /// administrators may use a password: through the browser, always enabled, or with the
+    /// directory, enabled as the password's is. Cancel while the browser is out.
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
-        let password = offer(Action::SignIn, self.credentials().is_some(), busy);
+        let is_filled = self.credentials().is_some();
+        let password = offer(Action::SignIn, is_filled, busy);
         let mut actions = match self.provider() {
             None => vec![password],
             Some((methods, provider)) => {
                 let password =
                     ActionState { label: text::SIGN_IN_WITH_PASSWORD.to_owned(), ..password };
-                let with_provider = ActionState {
-                    label: text::sign_in_with(&provider.label),
-                    ..offer(Action::SignInWithProvider, true, busy)
+                let way = match provider.kind {
+                    SignInProviderKind::Browser => offer(Action::SignInWithProvider, true, busy),
+                    SignInProviderKind::Directory => {
+                        offer(Action::SignInWithDirectory, is_filled, busy)
+                    }
                 };
+                let with_provider =
+                    ActionState { label: text::sign_in_with(&provider.label), ..way };
                 if methods.password {
                     vec![password, with_provider]
                 } else {
@@ -214,10 +230,19 @@ impl SignInScreen {
             Action::SignInWithProvider => {
                 let tenant = self
                     .provider()
+                    .filter(|(_, provider)| matches!(provider.kind, SignInProviderKind::Browser))
                     .and_then(|_| tenant_name(&self.tenant))
                     .ok_or(CommandError::NotAvailable(action))?;
                 self.status.info(text::PROVIDER_WAITING);
                 Ask::new(Purpose::ProviderSignIn, Request::ProviderSignIn { tenant })
+            }
+            Action::SignInWithDirectory => {
+                let credentials = self
+                    .credentials()
+                    .filter(|_| self.has_directory())
+                    .ok_or(CommandError::NotAvailable(action))?;
+                self.status.notice = None;
+                Ask::new(Purpose::DirectorySignIn, Request::DirectorySignIn(credentials))
             }
             _ => return Err(CommandError::NotAvailable(action)),
         };
@@ -239,7 +264,10 @@ impl SignInScreen {
     /// Reads the answer to a sign-in or the sign-out.
     pub(super) fn answer(&mut self, purpose: Purpose, outcome: Result<Answer, Failure>) -> Next {
         match (purpose, outcome) {
-            (Purpose::SignIn | Purpose::ProviderSignIn, Ok(Answer::SignedIn)) => {
+            (
+                Purpose::SignIn | Purpose::ProviderSignIn | Purpose::DirectorySignIn,
+                Ok(Answer::SignedIn),
+            ) => {
                 let ask = Ask::new(Purpose::RecordTypes, Request::RecordTypes);
                 Next::Replace(Screen::Home(HomeScreen::default()), Some(ask))
             }
@@ -253,6 +281,13 @@ impl SignInScreen {
                 );
                 if unconfirmed {
                     self.status.info(text::SIGN_OUT_UNCONFIRMED);
+                }
+                Next::Stay(None)
+            }
+            (Purpose::DirectorySignIn, Err(Failure::Refused(error))) => {
+                match text::directory_error(error.code) {
+                    Some(said) => self.status.error(said),
+                    None => self.status.error(error.message),
                 }
                 Next::Stay(None)
             }
@@ -282,6 +317,12 @@ impl SignInScreen {
         }
         let provider = known.methods.provider.as_ref()?;
         Some((&known.methods, provider))
+    }
+
+    /// Whether the tenant the field names signs in with a directory, as the server said.
+    fn has_directory(&self) -> bool {
+        self.provider()
+            .is_some_and(|(_, provider)| matches!(provider.kind, SignInProviderKind::Directory))
     }
 
     /// Whether the form waits for the browser to come back.

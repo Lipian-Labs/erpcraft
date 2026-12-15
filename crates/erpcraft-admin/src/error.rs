@@ -6,12 +6,14 @@ use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_db::{RemoteEndpoint, TlsCheckError};
 use erpcraft_meta::MetaError;
+use erpcraft_secrets::SecretError;
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 
 use crate::cli::UsageError;
 use crate::connect::DATABASE_URL_VAR;
 use crate::exit::Exit;
+use crate::operator::SECRETS_DIR_VAR;
 use crate::password::PasswordError;
 use crate::privileges::MissingPrivilege;
 
@@ -173,6 +175,26 @@ pub enum AdminError {
     /// erpcraft-auth refused the user or the password, or failed.
     #[error(transparent)]
     Auth(AuthError),
+    /// `sign-in-directory check` without the folder of secrets.
+    #[error(
+        "{var} is not set: `sign-in-directory check` reads the service account's password from \
+         that folder, as the server does",
+        var = SECRETS_DIR_VAR
+    )]
+    SecretsDirMissing,
+    /// The service account's password or the CA certificates could not be read; the error names
+    /// the secret, never its contents or the folder.
+    #[error(transparent)]
+    Secret(SecretError),
+    /// The tenant's sign-in provider is not a directory, or it has none.
+    #[error("the tenant {0:?} has no sign-in directory; set one with `sign-in-directory set`")]
+    NoDirectory(String),
+    /// The stored settings name a directory kind or a security this program does not know.
+    #[error(
+        "the stored directory settings name a kind or security this program does not know; is \
+         the program older than the database?"
+    )]
+    DirectoryUnknown,
     /// A result or the usage could not be written to standard output.
     #[error("standard output could not be written")]
     Output(#[source] std::io::Error),

@@ -33,7 +33,7 @@ pub const OS_USER: &str = "ana.operator";
 /// The program over `pool`, run by [`OS_USER`].
 pub fn as_operator(pool: &PgPool) -> Admin {
     let operator = operator_named(OS_USER).expect("an operator");
-    Admin { pool: pool.clone(), operator }
+    Admin { pool: pool.clone(), operator, secrets_dir: None }
 }
 
 /// A connection of its own, out of the test database's pool (so the migrator's lock goes with it

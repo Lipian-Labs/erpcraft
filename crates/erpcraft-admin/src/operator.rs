@@ -13,6 +13,7 @@
 //! (erpcraft-audit's `UNKNOWN_OS_USER`).
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use erpcraft_audit::Operator;
 use sqlx::postgres::PgPool;
@@ -26,6 +27,10 @@ pub const PROGRAM: &str = "erpcraft_admin";
 /// The environment variables that name the account, in the order they are tried.
 pub const OS_USER_VARS: [&str; 3] = ["USER", "LOGNAME", "USERNAME"];
 
+/// The folder of secrets, the server's variable: `sign-in-directory check` reads the service
+/// account's password and the CA certificates from it, as the server does.
+pub const SECRETS_DIR_VAR: &str = "ERPCRAFT_SECRETS_DIR";
+
 /// What a tenant, user or agent key command works with: the database, and who runs the program.
 #[derive(Debug, Clone)]
 pub struct Admin {
@@ -33,6 +38,9 @@ pub struct Admin {
     pub pool: PgPool,
     /// Who the audit rows name.
     pub operator: Operator,
+    /// The folder of secrets ([`SECRETS_DIR_VAR`]), when it is set. Only
+    /// `sign-in-directory check` reads it.
+    pub secrets_dir: Option<PathBuf>,
 }
 
 /// The account's name from the environment, read through `lookup` (`std::env::var_os` in the
