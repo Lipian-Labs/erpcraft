@@ -6,7 +6,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crate::ids::{Principal, TenantId};
-use crate::provider::{ProviderIdentity, ProviderKind, SignInProviderSettings};
+use crate::provider::{ProviderIdentity, SignInProviderSettings};
 use crate::session::SessionTokens;
 
 /// Which directory a tenant has: how a name is looked up in it, and which attribute is an entry's
@@ -143,10 +143,7 @@ impl DirectoryAttempt {
     /// The directory's own settings as they were when the sign-in began.
     #[must_use]
     pub const fn directory(&self) -> Option<&DirectorySettings> {
-        match &self.settings.kind {
-            ProviderKind::Directory(directory) => Some(directory),
-            ProviderKind::OpenIdConnect { .. } => None,
-        }
+        self.settings.directory()
     }
 }
 
@@ -231,6 +228,7 @@ mod tests {
 
     use super::*;
     use crate::ids::UserId;
+    use crate::provider::ProviderKind;
 
     #[test]
     fn each_word_reads_back() {

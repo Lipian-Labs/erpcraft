@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use super::browser::{Page, WaitingClient};
 use super::failure::ProviderFailure;
+use super::routes::is_open_id_connect;
 use super::setup::{Setup, unix_time};
 use crate::app::AppState;
 use crate::edge::RequestId;
@@ -172,7 +173,7 @@ async fn accepted(
     let settings = state.auth().sign_in_provider(pending.tenant).await;
     let settings = settings
         .map_err(CallbackFailure::Auth)?
-        .filter(|settings| settings.issuer == pending.issuer)
+        .filter(|settings| settings.issuer == pending.issuer && is_open_id_connect(settings))
         .ok_or(CallbackFailure::ProviderChanged)?;
     let now = unix_time(state.now());
     let document = state.oidc().discover(&pending.issuer, now).await.map_err(oidc)?;

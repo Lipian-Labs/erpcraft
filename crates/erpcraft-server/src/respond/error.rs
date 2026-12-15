@@ -13,7 +13,7 @@ use erpcraft_records::RecordError;
 use thiserror::Error;
 
 use super::agent::AgentRefusal;
-use crate::auth::ProviderFailure;
+use crate::auth::{DirectoryFailure, ProviderFailure};
 use crate::db::is_serialization_failure;
 
 /// Microseconds in a second, for turning a sign-in lock's end into `Retry-After` seconds.
@@ -130,6 +130,9 @@ pub(crate) enum ServerError {
     /// The tenant's sign-in provider could not be used (`crate::auth`).
     #[error("signing in through the tenant's provider failed")]
     SignInProvider(#[source] ProviderFailure),
+    /// The tenant's directory could not be asked (`crate::auth`).
+    #[error("signing in through the tenant's directory failed")]
+    SignInDirectory(#[source] DirectoryFailure),
     /// The one-time code that ends a sign-in through a provider was refused.
     #[error("the one-time code was refused: {0:?}")]
     CodeRefused(TokenRefusal),

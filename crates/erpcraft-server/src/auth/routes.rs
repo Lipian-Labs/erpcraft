@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The sign-in routes, each a thin call into erpcraft-auth (those of signing in through a
-//! provider are in `provider/`):
+//! provider are in `provider/`, through a directory in `directory/`):
 //!
 //! - `POST /api/v1/auth/sign-in`: `SignInRequest` (the tenant by name, email, password) gives a
 //!   `SessionResponse`. The client address for erpcraft-auth's per-address limit is
 //!   `ClientAddress`'s: the connection's peer, or behind a trusted proxy the address
 //!   `X-Forwarded-For` names (the same address the rate-limit gate counts).
-//! - `POST /api/v1/auth/refresh`: `RefreshRequest`, with the tenant header, gives a new pair.
+//! - `POST /api/v1/auth/refresh`: `RefreshRequest`, with the tenant header, gives a new pair; a
+//!   session begun through a directory asks the directory first (`directory/refresh.rs`).
 //! - `POST /api/v1/auth/sign-out`: the bearer token (access or refresh) and the tenant header;
 //!   revokes the session and answers `204`.
 //!
@@ -28,6 +29,7 @@ use erpcraft_auth::{AuthError, CredentialRefusal, SessionTokens, SignIn};
 use serde::de::DeserializeOwned;
 
 use super::bearer::bearer_token;
+use super::directory::{directory_routes, refresh_tokens};
 use super::provider::provider_routes;
 use super::tenant::{find_tenant, tenant_from_headers};
 use super::time::iso_8601;
@@ -42,13 +44,14 @@ pub(crate) const REFRESH_PATH: &str = "/api/v1/auth/refresh";
 /// The sign-out route.
 pub(crate) const SIGN_OUT_PATH: &str = "/api/v1/auth/sign-out";
 
-/// The three sign-in routes, and those of signing in through a provider.
+/// The three sign-in routes, and those of signing in through a provider or a directory.
 pub(crate) fn auth_routes() -> Router<AppState> {
     Router::new()
         .route(SIGN_IN_PATH, post(sign_in))
         .route(REFRESH_PATH, post(refresh))
         .route(SIGN_OUT_PATH, post(sign_out))
         .merge(provider_routes())
+        .merge(directory_routes())
 }
 
 async fn sign_in(
@@ -111,8 +114,7 @@ async fn refreshed(
 ) -> Result<SessionResponse, ServerError> {
     let RefreshRequest { refresh_token } = read_body(body)?;
     let tenant = tenant_from_headers(state.pool(), headers).await?;
-    let refreshed = state.auth().refresh(tenant, &refresh_token).await;
-    let tokens = refreshed.map_err(|error| from_auth(state, error))?;
+    let tokens = refresh_tokens(state, tenant, &refresh_token).await?;
     session_response(&tokens)
 }
 

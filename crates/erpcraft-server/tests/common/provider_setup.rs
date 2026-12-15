@@ -253,8 +253,9 @@ impl Stage {
 pub async fn add_provider(owner: &PgPool, tenant: i64, issuer: &str) {
     sqlx::query(
         "INSERT INTO sign_in_providers \
-         (tenant_id, issuer, client_id, secret_name, label, subject_claim, password_sign_in) \
-         VALUES ($1, $2, $3, $4, $5, 'oid', true)",
+         (tenant_id, kind, issuer, client_id, secret_name, label, subject_claim, \
+          password_sign_in) \
+         VALUES ($1, 'oidc', $2, $3, $4, $5, 'oid', true)",
     )
     .bind(tenant)
     .bind(issuer)

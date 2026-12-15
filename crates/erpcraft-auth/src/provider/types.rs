@@ -52,6 +52,17 @@ pub struct SignInProviderSettings {
     pub kind: ProviderKind,
 }
 
+impl SignInProviderSettings {
+    /// The directory's settings, when the provider is a directory.
+    #[must_use]
+    pub const fn directory(&self) -> Option<&DirectorySettings> {
+        match &self.kind {
+            ProviderKind::Directory(directory) => Some(directory),
+            ProviderKind::OpenIdConnect { .. } => None,
+        }
+    }
+}
+
 /// Which kind of provider a tenant has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderKind {

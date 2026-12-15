@@ -4,11 +4,11 @@
 
 use erpcraft_api::PROVIDER_CALLBACK_PATH;
 use erpcraft_auth::clock::Timestamp;
-use erpcraft_auth::{SignInProviderSettings, SubjectClaim};
+use erpcraft_auth::{ProviderKind, SignInProviderSettings, SubjectClaim};
 use erpcraft_oidc::{ClientSecret, Provider, SubjectSource, UnixTime};
+use erpcraft_secrets::read_secret;
 
 use super::failure::ProviderFailure;
-use super::secret::read_secret;
 use crate::config::SignInConfig;
 
 /// Microseconds in a second.
@@ -28,24 +28,27 @@ impl Setup {
     /// The setup of `settings` on this server, the secret read now.
     ///
     /// # Errors
-    /// [`ProviderFailure`] when this server's address or its secrets folder is not configured,
-    /// or the secret can't be read.
+    /// [`ProviderFailure`] when the provider is a directory, this server's address or its
+    /// secrets folder is not configured, or the secret can't be read.
     pub(super) async fn load(
         config: &SignInConfig,
         settings: SignInProviderSettings,
     ) -> Result<Self, ProviderFailure> {
+        let ProviderKind::OpenIdConnect { client_id, subject_claim } = settings.kind else {
+            return Err(ProviderFailure::NotOpenIdConnect);
+        };
         let public_url = config.public_url.as_deref().ok_or(ProviderFailure::NoPublicUrl)?;
         let folder = config.secrets_dir.as_deref().ok_or(ProviderFailure::NoSecretsFolder)?;
-        let client_secret =
+        let secret =
             read_secret(folder, &settings.secret_name).await.map_err(ProviderFailure::Secret)?;
-        let subject = match settings.subject_claim {
+        let subject = match subject_claim {
             SubjectClaim::Sub => SubjectSource::Sub,
             SubjectClaim::Oid => SubjectSource::Oid,
         };
         Ok(Self {
-            provider: Provider { issuer: settings.issuer, client_id: settings.client_id, subject },
+            provider: Provider { issuer: settings.issuer, client_id, subject },
             redirect_uri: format!("{public_url}{PROVIDER_CALLBACK_PATH}"),
-            client_secret,
+            client_secret: ClientSecret::new(secret.expose().to_owned()),
         })
     }
 }

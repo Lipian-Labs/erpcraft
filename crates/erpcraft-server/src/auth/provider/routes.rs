@@ -2,9 +2,11 @@
 //! The client's three routes, JSON like the other sign-in routes:
 //!
 //! - `POST /api/v1/auth/methods`: `SignInMethodsRequest` gives what the tenant offers:
-//!   passwords, a provider, or both. An unknown tenant reads like one with passwords only.
+//!   passwords, a provider, or both, and whether the provider is signed in at in the browser or
+//!   is a directory. An unknown tenant reads like one with passwords only.
 //! - `POST /api/v1/auth/provider/start`: `StartProviderSignIn` gives the address at the provider
-//!   to open in the browser. An unknown tenant and one without a provider are refused alike.
+//!   to open in the browser. An unknown tenant, one without a provider and one whose provider
+//!   is a directory are refused alike.
 //! - `POST /api/v1/auth/provider/finish`: `FinishProviderSignIn`, the one-time code the browser
 //!   brought back and the client's verifier, gives a `SessionResponse` as signing in with a
 //!   password does.
@@ -24,10 +26,12 @@ use axum::routing::{get, post};
 use erpcraft_api::{
     FinishProviderSignIn, PROVIDER_CALLBACK_PATH, PROVIDER_FINISH_PATH, PROVIDER_START_PATH,
     ProviderSignInStarted, SIGN_IN_METHODS_PATH, SessionResponse, SignInMethods,
-    SignInMethodsRequest, SignInProvider, StartProviderSignIn, is_client_state, is_code_challenge,
+    SignInMethodsRequest, SignInProvider, SignInProviderKind, StartProviderSignIn, is_client_state,
+    is_code_challenge,
 };
 use erpcraft_auth::{
-    AuthError, BeginProviderSignIn, FinishProvider, SignInProviderSettings, TenantId, TokenRefusal,
+    AuthError, BeginProviderSignIn, FinishProvider, ProviderKind, SignInProviderSettings, TenantId,
+    TokenRefusal,
 };
 use erpcraft_oidc::AuthorizationRequest;
 use serde::Serialize;
@@ -90,10 +94,14 @@ async fn offered(
     let SignInMethodsRequest { tenant } = read_body(body)?;
     Ok(match provider_of(state, &tenant).await? {
         None => SignInMethods { password: true, provider: None },
-        Some((_, settings)) => SignInMethods {
-            password: settings.password_sign_in,
-            provider: Some(SignInProvider { label: settings.label }),
-        },
+        Some((_, settings)) => {
+            let kind = match settings.kind {
+                ProviderKind::OpenIdConnect { .. } => SignInProviderKind::Browser,
+                ProviderKind::Directory(_) => SignInProviderKind::Directory,
+            };
+            let provider = SignInProvider { label: settings.label, kind };
+            SignInMethods { password: settings.password_sign_in, provider: Some(provider) }
+        }
     })
 }
 
@@ -103,8 +111,12 @@ async fn started(
 ) -> Result<ProviderSignInStarted, ServerError> {
     let request: StartProviderSignIn = read_body(body)?;
     check_start(&request)?;
-    let (tenant, settings) =
-        provider_of(state, &request.tenant).await?.ok_or(ServerError::NoSignInProvider)?;
+    // A tenant whose provider is a directory is refused as one with none: there is nothing to
+    // open in the browser.
+    let (tenant, settings) = provider_of(state, &request.tenant)
+        .await?
+        .filter(|(_, settings)| is_open_id_connect(settings))
+        .ok_or(ServerError::NoSignInProvider)?;
     // Everything the callback will need is looked at now: better refused here, where the client
     // can say so, than after the person has signed in at the provider.
     let setup = Setup::load(&state.config().sign_in, settings).await;
@@ -164,6 +176,11 @@ async fn finished(
         other => from_auth(state, other),
     })?;
     session_response(&tokens)
+}
+
+/// Whether `settings` are an OpenID Connect provider's, signed in at in the browser.
+pub(super) fn is_open_id_connect(settings: &SignInProviderSettings) -> bool {
+    matches!(settings.kind, ProviderKind::OpenIdConnect { .. })
 }
 
 /// The tenant named `name` and its provider; `None` when there is no such tenant, or it has no

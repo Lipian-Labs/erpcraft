@@ -94,6 +94,7 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
             ApiError::new(ErrorCode::NotFound, NO_SIGN_IN_PROVIDER_MESSAGE)
         }
         ServerError::SignInProvider(failure) => failure.shown(),
+        ServerError::SignInDirectory(failure) => failure.shown(),
         ServerError::CodeRefused(_) => {
             ApiError::new(ErrorCode::Unauthenticated, CODE_REFUSED_MESSAGE)
         }
@@ -266,6 +267,14 @@ fn auth_error(error: &AuthError) -> ApiError {
             "This account is not linked to a user here. Ask an administrator to open linking for \
              you.",
         ),
+        // The tenant has no directory, or it changed while the directory was asked.
+        AuthError::NoSignInProvider => {
+            ApiError::new(ErrorCode::NotFound, NO_SIGN_IN_PROVIDER_MESSAGE)
+        }
+        AuthError::DirectoryUnavailable => ApiError::new(
+            ErrorCode::Unavailable,
+            "Your organisation's directory can't be reached right now. Try again in a moment.",
+        ),
         AuthError::LastLocalAdministrator => ApiError::new(
             ErrorCode::Conflict,
             "This is the last local administrator while signing in with a password is off. Add \
@@ -313,7 +322,7 @@ mod tests {
     use erpcraft_core::permissions::Refusal;
 
     use super::*;
-    use crate::auth::ProviderFailure;
+    use crate::auth::{DirectoryFailure, ProviderFailure};
 
     fn code(error: &ServerError) -> (ErrorCode, u16) {
         let code = api_error(error).code;
@@ -342,6 +351,13 @@ mod tests {
                 503,
             ),
             (ServerError::Auth(AuthError::ProviderAccountNotLinked), ErrorCode::Forbidden, 403),
+            (ServerError::Auth(AuthError::NoSignInProvider), ErrorCode::NotFound, 404),
+            (ServerError::Auth(AuthError::DirectoryUnavailable), ErrorCode::Unavailable, 503),
+            (
+                ServerError::SignInDirectory(DirectoryFailure::Busy),
+                ErrorCode::Unavailable,
+                503,
+            ),
             (ServerError::Auth(AuthError::LastLocalAdministrator), ErrorCode::Conflict, 409),
             (ServerError::Database(sqlx::Error::PoolTimedOut), ErrorCode::Unavailable, 503),
             (ServerError::Database(sqlx::Error::RowNotFound), ErrorCode::Internal, 500),

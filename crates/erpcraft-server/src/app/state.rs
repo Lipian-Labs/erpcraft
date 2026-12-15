@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`AppState`]: what every handler shares. Nothing in it changes after start: the pool, the
-//! sign-in service, the client of the sign-in providers, the record store, the route table, the
+//! sign-in service, the client of the sign-in providers, the client of the directories and the
+//! places for its requests, the record store, the route table, the
 //! configuration, the attachment service (when a content store is configured), the change feed
 //! (whose reader it starts) and the clean-up job (which it starts). Everything a request changes
 //! lives in Postgres, or in the content store every server shares. The providers' published
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::{AuthError, AuthService};
+use erpcraft_directory::DirectoryClient;
 use erpcraft_files::{ObjectContentStore, StorageError};
 use erpcraft_meta::MetaError;
 use erpcraft_oidc::{OidcClient, OidcError};
@@ -19,6 +21,7 @@ use thiserror::Error;
 use tokio::runtime::TryCurrentError;
 
 use crate::attachments::{Attachments, DetachedSweeps, attachment_service, open_content_store};
+use crate::auth::DirectoryGate;
 use crate::changes::ChangeFeed;
 use crate::cleanup::{CleanupError, CleanupJob, CleanupReport, run_cleanup};
 use crate::config::Config;
@@ -60,6 +63,8 @@ struct Inner {
     pool: PgPool,
     auth: AuthService,
     oidc: OidcClient,
+    directory: DirectoryClient,
+    directory_gate: DirectoryGate,
     clock: Arc<dyn Clock>,
     records: Records,
     routes: RouteTable,
@@ -135,6 +140,8 @@ impl AppState {
             pool,
             auth,
             oidc,
+            directory: DirectoryClient::new(),
+            directory_gate: DirectoryGate::new(),
             clock,
             records,
             routes,
@@ -232,6 +239,16 @@ impl AppState {
     /// The client of the sign-in providers, with what it remembers of each.
     pub(crate) fn oidc(&self) -> &OidcClient {
         &self.inner.oidc
+    }
+
+    /// The client of the tenants' directories; it keeps no connection between requests.
+    pub(crate) fn directory(&self) -> &DirectoryClient {
+        &self.inner.directory
+    }
+
+    /// The places for directory requests, shared by every request of this server.
+    pub(crate) fn directory_gate(&self) -> &DirectoryGate {
+        &self.inner.directory_gate
     }
 
     pub(crate) fn records(&self) -> &Records {
