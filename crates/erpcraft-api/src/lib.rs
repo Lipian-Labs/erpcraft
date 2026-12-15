@@ -14,6 +14,7 @@ mod history;
 mod links;
 mod list;
 mod meta;
+mod provider_sign_in;
 mod session;
 mod tenant;
 mod users;
@@ -35,6 +36,12 @@ pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
 pub use meta::{
     FieldAccess, RECORD_TYPES_PATH, RecordTypeDescription, RecordTypeKind, RecordTypeSummary,
     Rights, record_type_path,
+};
+pub use provider_sign_in::{
+    CLIENT_SECRET_BYTES, FinishProviderSignIn, LOOPBACK_PATH, PROVIDER_CALLBACK_PATH,
+    PROVIDER_FINISH_PATH, PROVIDER_START_PATH, ProviderSignInError, ProviderSignInStarted,
+    SIGN_IN_METHODS_PATH, SignInMethods, SignInMethodsRequest, SignInProvider, StartProviderSignIn,
+    client_secret, code_challenge, is_client_state, is_code_challenge, is_code_verifier,
 };
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 pub use tenant::{InvalidTenantHeader, TENANT_HEADER, decode_tenant_name, encode_tenant_name};
