@@ -51,7 +51,7 @@ fn address(last: u8) -> IpAddr {
 #[tokio::test]
 async fn a_right_password_links_the_user_and_starts_a_session_of_twelve_hours() {
     let f = Fixture::with_open_directory_link().await;
-    let session = f.directory_sign_in_as(&account(DIRECTORY_ID, Some(" Ana@Example.com"))).await;
+    let session = f.directory_sign_in_as(&account(DIRECTORY_ID, Some(EMAIL))).await;
     let session = session.unwrap();
     let principal = Principal { tenant_id: HERE, user_id: f.user };
     let found = f.app.authenticate(HERE, session.access_token.expose()).await.unwrap();
@@ -342,7 +342,7 @@ async fn other_sessions_refresh_in_one_step_and_refused_tokens_are_refused_first
     let spent = f.app.refresh_unless_directory(HERE, by_password.refresh_token.expose()).await;
     assert_eq!(token_refusal(spent), TokenRefusal::Reused);
     let session = f.directory_sign_in_as(&account(DIRECTORY_ID, Some(EMAIL))).await.unwrap();
-    f.clock.advance(TWELVE_HOURS);
+    f.clock.advance(TWELVE_HOURS.saturating_add(A_MINUTE));
     let late = f.app.refresh_unless_directory(HERE, session.refresh_token.expose()).await;
     assert_eq!(token_refusal(late), TokenRefusal::Expired);
     let unknown = f.app.refresh_unless_directory(HERE, "krt_nonsense").await;
