@@ -139,6 +139,58 @@ An agent (an AI assistant a user runs) reaches ERPCraft's records through the Mo
 - **The history says which key made a change,** beside the user it acted as.
 - **No password passes through an agent:** users are not created and passwords not set through `/mcp`, and no tool takes or returns a credential.
 
+### Signing in through an organisation's directory (the user, 2026-12-15)
+
+An organisation that already has a directory should not hand out a second set of passwords. A tenant may name its directory, and its users then sign in with the account they have there (#92). Three kinds, in this order: OpenID Connect (#102: Microsoft Entra ID first, and any provider that follows the standard), LDAP (#103), and SAML 2.0 when someone needs it (#104).
+
+What holds for all three:
+
+- **One provider per tenant,** optional. A tenant that names none keeps email and password as before.
+- **A user must already exist in ERPCraft,** added by an administrator. Creating one on first sign-in is a tenant setting added later.
+- **Users are matched by the directory's own stable id,** never by email alone: an email can be renamed or given to someone else. The first sign-in stores that id on the user, and only while an administrator has opened linking for that user (7 days unless told otherwise) and the directory's verified email is the user's.
+- **Secrets are kept by reference:** the database holds a secret's name, and the server reads the secret from a file of that name.
+- **ERPCraft still issues its own session,** the same one a password gives, so the rest of the API is unchanged. A session started through a provider ends after 12 hours at most, so someone removed from the directory is not signed in for long.
+- **A tenant may turn password sign-in off** for everyone but its local administrators. There is always at least one of those then, for the day the directory is misconfigured or out of reach.
+- **Roles stay in ERPCraft.** Mapping the directory's groups to roles and adding users from it (SCIM) are later issues.
+- **Signing out of ERPCraft does not sign out at the provider,** which would end the person's email and other programs too.
+
+With OpenID Connect the person signs in on the provider's own page, in their own browser, and ERPCraft never sees their password:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as ERPCraft on the person's machine
+    participant B as Their browser
+    participant S as ERPCraft server
+    participant P as Provider
+    Note over C: makes a state and a code verifier,<br/>listens on 127.0.0.1
+    C->>S: start: tenant, port, state, challenge
+    S->>P: published document (kept for an hour)
+    Note over S: stores a state, a nonce and<br/>a verifier of its own, for minutes
+    S-->>C: address at the provider
+    C->>B: opens it
+    B->>P: signs in, by the organisation's own rules
+    P-->>B: back to the server, with a code
+    B->>S: callback: server's state, provider's code
+    Note over S: the state is spent, whatever follows
+    S->>P: code, client secret, server's verifier
+    P-->>S: id token
+    Note over S: checks the token in full,<br/>finds the linked user
+    S-->>B: on to 127.0.0.1, with a one-time code
+    B->>C: client's state, one-time code
+    C->>S: finish: one-time code, client's verifier
+    S-->>C: ERPCraft's own session
+```
+
+- **The provider sends the browser to the server, not to the client.** One address is registered at the provider for everybody, `<public URL>/api/v1/auth/provider/callback`, and the client secret stays on the server.
+- **Two proofs of possession (PKCE), one inside the other.** The server proves to the provider that it began the sign-in, and the client proves the same to the server, so a code seen on the way is of no use to anybody else. Every state and code works once.
+- **The id token is checked in full, whatever the connection it came over:** signature against the provider's published keys, with four algorithms allowed (RS256, PS256, ES256, ES384) and never `none` or one with a shared secret; issuer, audience, times, nonce.
+- **With Microsoft Entra ID the person's id is `oid`,** their id in the directory, and the token must come from the very directory the issuer names. Entra ID never says whether an email is verified, so its `email` claim is taken as it is. That is acceptable here and would not be elsewhere: the issuer is one organisation's directory, whose administrators set the emails; the email counts only for a first sign-in, while an administrator has opened linking for that user; and afterwards only `oid` counts.
+- **What goes wrong is one word for the client** (refused, not linked, expired, unavailable) and a cause in the server's log, with the request id. The provider's own text is never passed on.
+- **The signature checks are `ring`'s,** which the server already links, behind a small back end of our own for the `jsonwebtoken` library. Its ready-made back ends bring either the `rsa` crate, which has an open advisory, or a C build.
+- **The provider's signatures rest on RSA or elliptic curves,** which the next section counts as exposed to a large quantum computer; providers offer nothing else yet. A recorded token is of no use later (it is good for minutes, for one sign-in), so what is at stake is a forgery made on the day, not today's traffic.
+- **Only programs that can listen on the person's own machine can sign in this way now;** a client that runs in a browser comes later.
+
 Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
 
 ## Post-quantum authentication (proposed 2026-12-11, at the user's request)

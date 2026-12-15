@@ -9,6 +9,9 @@ What changes for the people who run and use ERPCraft, newest first, in the form 
 - AI agents can read and change records through the Model Context Protocol, at `/mcp` on the server. It is off until `ERPCRAFT_MCP=on` is set; see [Setting up one server](docs/setup.md), step 10 (#98).
 - Agent keys, the only credential `/mcp` accepts: `erpcraft-admin agent-key create`, `list` and `revoke`. A key acts as one user, is shown once, and may only read unless it is made with `--allow-writes` (#98).
 - A record's history names the agent key a change was made with (`agent_key_id`, `null` for any other change) (#98).
+- People can sign in with the account they have at their organisation: Microsoft Entra ID, or any OpenID Connect provider. A tenant names its provider with `erpcraft-admin sign-in-provider set`, and the server needs two new settings for it, `ERPCRAFT_PUBLIC_URL` and `ERPCRAFT_SECRETS_DIR`; see [Setting up one server](docs/setup.md), step 11. A tenant without a provider works as before (#102).
+- A user is linked to their account at the provider on their first sign-in, while an administrator has opened linking for them: `erpcraft-admin sign-in-link open` and `remove` (#102).
+- Password sign-in can be turned off for a tenant that has a provider, for everyone but its local administrators: `erpcraft-admin password-sign-in off` and `on`, `local-admin add`, `remove` and `list` (#102).
 
 ### Upgrading
 
