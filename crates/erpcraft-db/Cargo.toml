@@ -124,5 +124,9 @@ required-features = ["postgres-tests"]
 name = "operator_rows"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "agent_keys"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

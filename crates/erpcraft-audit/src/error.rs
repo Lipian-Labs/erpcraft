@@ -22,6 +22,10 @@ pub enum AuditLogError {
     /// A system actor's name is not a lower snake case word of at most 63 characters.
     #[error("a system actor is named by a lower snake case word of at most 63 characters")]
     InvalidSystemActor,
+    /// An entry names an agent key but no user: an agent acts as its key's user, never as ERPCraft
+    /// itself or an operator.
+    #[error("only a user's change can have come through an agent key")]
+    AgentWithoutUser,
     /// A page asked for no rows or more than [`crate::MAX_LIMIT`].
     #[error("a page holds from 1 to {max} rows", max = crate::MAX_LIMIT)]
     InvalidLimit,

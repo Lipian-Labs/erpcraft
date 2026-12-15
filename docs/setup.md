@@ -165,3 +165,53 @@ erpcraft-desktop http://localhost:8080
 ```
 
 or set `ERPCRAFT_SERVER_URL` and run it with no argument (an `https` URL for any server but this machine). Sign in with the tenant's name, the user's email and the password from step 6.
+
+## 10. Let an agent in (optional)
+
+The server can also serve AI agents, through the Model Context Protocol (MCP), at `/mcp`. It is off until you switch it on: add this to the server's environment in step 7 and start it again.
+
+```sh
+export ERPCRAFT_MCP=on
+```
+
+An agent signs in with a key of its own, which acts as one user: it can do what that user's roles allow, shares that user's rate limits, and its changes are recorded under that user with the key's id. A good practice is a user made for the agent, with only the roles it needs. Make the key as in step 6, with the runner's credentials (`ERPCRAFT_ADMIN_DATABASE_URL`) and never in the server's shell:
+
+```sh
+erpcraft-admin agent-key create --tenant "Acme Ltd" --email ana@example.com --label "Ana's assistant"
+```
+
+It prints the key once; only a hash is stored. Without `--allow-writes` the key may only read; add it for an agent that should create, change and delete records. The server asks for no confirmation of a write, so use an agent program that asks its user before it changes anything.
+
+Point the agent's program at the server with the URL and two headers:
+
+| What | Value |
+|---|---|
+| URL | `https://erp.example.com/mcp` (or `http://127.0.0.1:8080/mcp` on this machine) |
+| `Authorization` | `Bearer kag_…`, the key |
+| `x-tenant` | The tenant's name, percent-encoded: `Acme%20Ltd` |
+
+Many programs take them as JSON, in a form like this one (the names of the keys differ from program to program):
+
+```json
+{
+  "mcpServers": {
+    "erpcraft": {
+      "type": "http",
+      "url": "https://erp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer kag_...",
+        "x-tenant": "Acme%20Ltd"
+      }
+    }
+  }
+}
+```
+
+The key is a password: keep it out of files others can read and out of version control, and reach any server but this machine over `https` only. The endpoint is for programs, not web pages: a request with an `Origin` header, which browsers send, is refused.
+
+To see a tenant's keys and to shut one out at once:
+
+```sh
+erpcraft-admin agent-key list --tenant "Acme Ltd"
+erpcraft-admin agent-key revoke --tenant "Acme Ltd" --id 3
+```

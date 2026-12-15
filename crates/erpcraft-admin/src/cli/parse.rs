@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Reading the command line by hand: eight commands and a handful of options do not need a
-//! parser crate. Options are `--name value` or `--name=value`. An error repeats only the names
-//! of known commands and options, never a word that was typed (a word in the wrong place could
-//! be a password). Help is `-h` or `--help` where a command, subcommand or option is expected;
-//! as an option's value it is just the value.
+//! Reading the command line by hand: eleven commands and a handful of options do not need a
+//! parser crate. `agent-key`'s are read in `parse/agent_key.rs`. Options are `--name value` or
+//! `--name=value`. An error repeats only the names of known commands and options, never a word
+//! that was typed (a word in the wrong place could be a password). Help is `-h` or `--help` where
+//! a command, subcommand or option is expected; as an option's value it is just the value.
 
 use std::ffi::OsString;
 
@@ -11,6 +11,8 @@ use thiserror::Error;
 
 use super::command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
 use crate::migrate::LockWait;
+
+mod agent_key;
 
 /// `migrate`'s switch.
 const STATUS: &str = "--status";
@@ -20,7 +22,7 @@ const LOCK_TIMEOUT: &str = "--lock-timeout";
 const MIGRATE_STATUS: &str = "migrate --status";
 /// `tenant create`'s one option.
 const NAME: &str = "--name";
-/// The options every `user` command names its user by.
+/// The options every `user` command names its user by; `agent-key` uses them too.
 const TENANT: &str = "--tenant";
 const EMAIL: &str = "--email";
 /// `user create`'s option.
@@ -32,7 +34,7 @@ const PASSWORD_PREFIX: &str = "--password";
 /// The words that ask for help.
 const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
-const COMMANDS: &str = "migrate, tenant, user, help, --version";
+const COMMANDS: &str = "migrate, tenant, user, agent-key, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
@@ -47,13 +49,13 @@ pub enum UsageError {
     /// A first word that is no command.
     #[error("unknown command; the commands are {commands}", commands = COMMANDS)]
     UnknownCommand,
-    /// `tenant` or `user` without what to do.
+    /// `tenant`, `user` or `agent-key` without what to do.
     #[error("`{0}` needs a subcommand")]
     MissingSubcommand(&'static str),
-    /// `tenant` or `user` followed by a word that is not one of theirs.
+    /// `tenant`, `user` or `agent-key` followed by a word that is not one of theirs.
     #[error("unknown subcommand of `{command}`; it takes {takes}")]
     UnknownSubcommand {
-        /// `tenant` or `user`.
+        /// `tenant`, `user` or `agent-key`.
         command: &'static str,
         /// Its subcommands.
         takes: &'static str,
@@ -89,6 +91,9 @@ pub enum UsageError {
     /// An option that takes seconds, given something else.
     #[error("{0} takes a whole number of seconds, from 0 to 2147483")]
     NotSeconds(&'static str),
+    /// An option that takes an id, given something else.
+    #[error("{0} takes an id: a whole number above 0")]
+    NotAnId(&'static str),
     /// An attempt to pass a password as an argument.
     #[error(
         "the password is never taken as an argument: it is asked for at the terminal, or read \
@@ -171,6 +176,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         "migrate" => parse_migrate(rest),
         "tenant" => parse_tenant(rest),
         "user" => parse_user(rest),
+        "agent-key" => agent_key::parse(rest),
         _ => Err(UsageError::UnknownCommand),
     }
 }

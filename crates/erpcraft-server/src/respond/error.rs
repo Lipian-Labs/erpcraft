@@ -12,6 +12,7 @@ use erpcraft_permissions::PermissionError;
 use erpcraft_records::RecordError;
 use thiserror::Error;
 
+use super::agent::AgentRefusal;
 use crate::db::is_serialization_failure;
 
 /// Microseconds in a second, for turning a sign-in lock's end into `Retry-After` seconds.
@@ -122,6 +123,9 @@ pub(crate) enum ServerError {
     /// No content store is configured, so attachments are off.
     #[error("no content store is configured")]
     AttachmentsNotConfigured,
+    /// An agent was refused before any record route was asked (`crate::mcp`).
+    #[error("the agent was refused")]
+    Agent(#[source] AgentRefusal),
     /// Something that should not happen; the text says what, for the log.
     #[error("internal error: {0}")]
     Internal(&'static str),

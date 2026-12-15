@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use sqlx::Connection as _;
 use sqlx::postgres::PgPool;
 
+use crate::agent_key;
 use crate::cli::{Command, NewAdminUser, USAGE, UserRef, parse};
 use crate::connect::{connect, options_from};
 use crate::error::AdminError;
@@ -118,6 +119,7 @@ async fn dispatch(
             let user = reset_password(admin, &named, &mut *console.terminal).await?;
             result_line(&mut console.output, &new_password_line(&named, &user))
         }
+        Command::AgentKey(command) => agent_key::run(admin, &command, &mut console.output).await,
     }
 }
 

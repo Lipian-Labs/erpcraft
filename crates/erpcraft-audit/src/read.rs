@@ -13,7 +13,7 @@
 //! field named in [`HistoryEntry::hidden`]; rows are never dropped.
 
 use erpcraft_auth::clock::Timestamp;
-use erpcraft_auth::{Principal, UserId};
+use erpcraft_auth::{AgentKeyId, Principal, UserId};
 use erpcraft_core::audit::{Changes, Operation};
 use erpcraft_meta::{PermissionType, Schema};
 use erpcraft_permissions::{RecordKey, Request, Subject, authorize};
@@ -78,6 +78,9 @@ pub struct HistoryEntry {
     pub operation: Operation,
     /// Who did it.
     pub actor: StoredActor,
+    /// The agent key the change came through, if it came through one (then `actor` is the user the
+    /// key acts as).
+    pub agent: Option<AgentKeyId>,
     /// When: the start of the transaction that wrote the row.
     pub recorded_at: Timestamp,
     /// What changed, with the link values the reader may not see replaced by `null`.
@@ -89,7 +92,7 @@ pub struct HistoryEntry {
 
 const SELECT: &str = "SELECT id, record_name::text, operation::text, user_id, \
             system_actor::text, (extract(epoch FROM recorded_at) * 1000000)::bigint, \
-            changes::text \
+            changes::text, agent_key_id \
        FROM audit_log \
       WHERE tenant_id = $1 AND record_type = $2 AND record_id = $3 \
         AND ($4::bigint IS NULL OR id < $4) \
@@ -177,6 +180,7 @@ fn entry_from_row(row: &PgRow) -> Result<HistoryEntry, AuditLogError> {
         record_name: row.try_get(1_usize)?,
         operation,
         actor,
+        agent: row.try_get::<Option<i64>, _>(7_usize)?.map(AgentKeyId),
         recorded_at: Timestamp::from_unix_micros(row.try_get(5_usize)?),
         changes: serde_json::from_str(&changes)?,
         hidden: Vec::new(),

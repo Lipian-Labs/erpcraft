@@ -81,7 +81,7 @@ pub(crate) async fn may_see(
     let mut conn = state.pool().acquire().await.map_err(FeedError::Database)?;
     let schema = state.records().schema();
     if single {
-        let scope = Scope { principal, record_type: &row.record_type };
+        let scope = Scope { principal, agent: None, record_type: &row.record_type };
         return match state.records().read(&mut conn, scope, Key::Single).await {
             Ok(_) => Ok(true),
             Err(RecordError::Refused(_) | RecordError::NotFound) => Ok(false),

@@ -10,6 +10,7 @@
 
 #[path = "../../../erpcraft-db/tests/common/mod.rs"]
 pub mod db;
+pub mod mcp;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
@@ -24,7 +25,7 @@ use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, REQUEST_ID_HEADER, encode_tenant_name
 use erpcraft_auth::clock::{Clock, SystemClock, Timestamp};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::user::{NewUser, UserType};
-use erpcraft_auth::{AuthService, Principal, TenantId};
+use erpcraft_auth::{AgentKeyId, AuthService, Principal, TenantId};
 use erpcraft_files::ObjectContentStore;
 use erpcraft_server::{AppState, Config, PoolSettings, TENANT_HEADER, app, connect_lazy};
 use serde_json::Value;
@@ -194,6 +195,36 @@ impl Fixture {
             email: email.to_owned(),
             api_key: key.key.expose().to_owned(),
         }
+    }
+
+    /// Takes every role from `user`.
+    pub async fn remove_roles(&self, user: &User) {
+        sqlx::query("DELETE FROM user__roles WHERE tenant_id = $1 AND parent = $2")
+            .bind(TENANT)
+            .bind(user.principal.user_id.0)
+            .execute(&self.db.pool)
+            .await
+            .expect("take the roles");
+    }
+
+    /// The sign-in service on the database owner's pool, which alone may write agent keys, as the
+    /// set-up program does.
+    fn owner_auth(&self) -> AuthService {
+        AuthService::new(self.db.pool.clone(), Arc::new(SystemClock)).expect("start auth")
+    }
+
+    /// An agent key of `user`, which may write if `may_write`: its id and its text.
+    pub async fn agent_key(&self, user: &User, may_write: bool) -> (AgentKeyId, String) {
+        let Principal { tenant_id, user_id } = user.principal;
+        let made = self.owner_auth().create_agent_key(tenant_id, user_id, "tests", may_write).await;
+        let made = made.expect("make an agent key");
+        (made.id, made.key.expose().to_owned())
+    }
+
+    /// Revokes agent key `key` of the seeded tenant.
+    pub async fn revoke_agent_key(&self, key: AgentKeyId) {
+        let revoked = self.owner_auth().revoke_agent_key(TenantId(TENANT), key).await;
+        revoked.expect("revoke the agent key");
     }
 
     /// Restricts `user` to company `company`, wherever companies appear.

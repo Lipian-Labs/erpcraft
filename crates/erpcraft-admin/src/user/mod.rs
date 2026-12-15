@@ -10,5 +10,6 @@ mod switch;
 
 pub use create::create_user;
 pub use find::UserAccount;
+pub(crate) use find::{find_user, parse_email};
 pub use reset::reset_password;
 pub use switch::{Switched, disable_user, enable_user};

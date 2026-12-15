@@ -7,13 +7,11 @@
 //! A key acts as its user: it is refused while the user is disabled, and permissions (#61)
 //! apply as for the user.
 
-use erpcraft_meta::DEFAULT_DATA_LENGTH;
-
+use crate::api_key::check::{KeyState, ensure_usable, key_label, presented_hash};
 use crate::error::{AuthError, TokenRefusal};
 use crate::ids::{ApiKeyId, Principal, TenantId, UserId};
 use crate::service::{AuthService, is_foreign_key_violation};
-use crate::session::status::{self, TokenState};
-use crate::token::{IssuedToken, TokenHash, TokenKind};
+use crate::token::{IssuedToken, TokenKind};
 
 /// A key just made: its id (to revoke it) and its text, shown here once and never again.
 #[derive(Debug)]
@@ -37,10 +35,7 @@ impl AuthService {
         user: UserId,
         label: &str,
     ) -> Result<NewApiKey, AuthError> {
-        let label = label.trim();
-        if label.is_empty() || label.chars().count() > usize::from(DEFAULT_DATA_LENGTH) {
-            return Err(AuthError::InvalidApiKeyLabel);
-        }
+        let label = key_label(label).ok_or(AuthError::InvalidApiKeyLabel)?;
         let (key, hash) = IssuedToken::generate(TokenKind::ApiKey)?;
         let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO api_keys (tenant_id, user_id, label, key_hash, created_at) \
@@ -94,10 +89,7 @@ impl AuthService {
         tenant: TenantId,
         presented: &str,
     ) -> Result<Principal, AuthError> {
-        let unknown = AuthError::TokenRefused(TokenRefusal::Unknown);
-        let Some(hash) = TokenHash::of_presented(TokenKind::ApiKey, presented) else {
-            return Err(unknown);
-        };
+        let hash = presented_hash(TokenKind::ApiKey, presented)?;
         let row: Option<(i64, bool, bool)> = sqlx::query_as(
             "SELECT k.user_id, k.revoked_at IS NOT NULL, u.enabled \
                FROM api_keys AS k \
@@ -109,10 +101,9 @@ impl AuthService {
         .fetch_optional(self.pool())
         .await?;
         let Some((user_id, revoked, user_enabled)) = row else {
-            return Err(unknown);
+            return Err(AuthError::TokenRefused(TokenRefusal::Unknown));
         };
-        let state = TokenState { expires_at: None, rotated: false, revoked, user_enabled };
-        status::check(Some(state), self.now()).map_err(AuthError::TokenRefused)?;
+        ensure_usable(KeyState { revoked, user_enabled }, self.now())?;
         Ok(Principal { tenant_id: tenant, user_id: UserId(user_id) })
     }
 }

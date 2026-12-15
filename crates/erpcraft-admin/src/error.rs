@@ -128,6 +128,28 @@ pub enum AdminError {
         /// The email looked for (trimmed and lower-cased, as users are stored).
         email: String,
     },
+    /// An agent key was asked for a user who is disabled: it would be refused at once.
+    #[error(
+        "the user with the email {email:?} in the tenant {tenant:?} is disabled, so an agent key \
+         of theirs would be refused; nothing changed (`erpcraft-admin user enable` enables them)"
+    )]
+    UserDisabled {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The email looked for.
+        email: String,
+    },
+    /// The tenant has no agent key with the id.
+    #[error("the tenant {tenant:?} has no agent key with the id {id}; nothing changed")]
+    UnknownAgentKey {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// The id looked for.
+        id: i64,
+    },
+    /// A stored time is outside the calendar, so it can't be shown.
+    #[error("a stored time is out of range")]
+    TimeOutOfRange(#[source] jiff::Error),
     /// The account a password was asked for is no longer the one the tenant and email name.
     #[error(
         "the user with the email {email:?} in the tenant {tenant:?} was replaced by another \

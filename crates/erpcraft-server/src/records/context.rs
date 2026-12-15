@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`RecordContext`]: what every record handler starts from, read from the request in one
-//! place: its id, the principal the gate authenticated, the matched route's target, the record
-//! the path names, and the method and path the idempotency hash covers.
+//! place: its id, the principal the gate authenticated, the agent key it came through (if any),
+//! the matched route's target, the record the path names, and the method and path the
+//! idempotency hash covers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use axum::extract::{FromRequestParts, MatchedPath, Path};
 use axum::http::Method;
 use axum::http::request::Parts;
 use axum::response::Response;
-use erpcraft_auth::Principal;
+use erpcraft_auth::{AgentKey, AgentKeyId, Principal};
 use erpcraft_meta::ItemKey;
 use erpcraft_records::Key;
 
@@ -57,6 +58,9 @@ pub(crate) struct RecordContext {
     pub(crate) request_id: RequestId,
     /// Who asks, as the gate authenticated them.
     pub(crate) principal: Principal,
+    /// The agent key the request came through, from the [`AgentKey`] in its extensions; `None` for
+    /// every ordinary request. The audit row of a change names it.
+    pub(crate) agent: Option<AgentKeyId>,
     /// What the matched path serves.
     pub(crate) target: Arc<RouteTarget>,
     /// The record the path names.
@@ -76,6 +80,7 @@ impl FromRequestParts<AppState> for RecordContext {
             Ok((principal, target, key)) => Ok(Self {
                 request_id,
                 principal,
+                agent: parts.extensions.get::<AgentKey>().map(|key| key.id),
                 target,
                 key,
                 method: parts.method.clone(),

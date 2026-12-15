@@ -170,6 +170,7 @@ fn wire_entry(entry: erpcraft_audit::HistoryEntry) -> Result<HistoryEntry, Serve
         record_name: entry.record_name,
         operation: api_operation(entry.operation),
         actor,
+        agent_key_id: entry.agent.map(|key| key.0),
         at: iso_8601(entry.recorded_at)?,
         changes: changes_json(&entry.changes)?,
         hidden: entry.hidden,
@@ -186,8 +187,8 @@ fn changes_json(changes: &Changes) -> Result<Value, ServerError> {
 
 #[cfg(test)]
 mod tests {
-    use erpcraft_auth::UserId;
     use erpcraft_auth::clock::Timestamp;
+    use erpcraft_auth::{AgentKeyId, UserId};
     use erpcraft_core::audit::Operation;
     use serde_json::json;
 
@@ -217,6 +218,7 @@ mod tests {
             record_name: Some("Acme".to_owned()),
             operation: Operation::Change,
             actor: StoredActor::User(UserId(3)),
+            agent: Some(AgentKeyId(5)),
             // 2026-01-15T09:30:00Z, as in `auth::time`'s test; the micros go.
             recorded_at: Timestamp::from_unix_micros(1_768_469_400_250_000),
             changes: Changes::default(),
@@ -226,6 +228,7 @@ mod tests {
         assert_eq!(wire.id, 7);
         assert_eq!(wire.operation, erpcraft_api::Operation::Change);
         assert_eq!(wire.actor, HistoryActor::User { user_id: 3 });
+        assert_eq!(wire.agent_key_id, Some(5));
         assert_eq!(wire.at, "2026-01-15T09:30:00Z");
         assert_eq!(wire.changes, json!({"fields": [], "rows": []}));
         assert_eq!(wire.hidden, ["company"]);

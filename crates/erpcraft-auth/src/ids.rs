@@ -14,8 +14,13 @@ pub struct UserId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ApiKeyId(pub i64);
 
-/// Who a valid access token or API key speaks for. The tenant is the one the caller asked about:
-/// a token is only ever found within its own tenant.
+/// An agent key's id within its tenant (`agent_keys.id`), used to revoke it and to name it in the
+/// audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AgentKeyId(pub i64);
+
+/// Who a valid access token, API key or agent key speaks for. The tenant is the one the caller
+/// asked about: a token is only ever found within its own tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Principal {
     /// The tenant the token belongs to.

@@ -9,12 +9,15 @@
 //!   password and client address give an access token for 15 minutes and a refresh token for
 //!   7 days), refresh (the refresh token is spent; spending it twice revokes its session),
 //!   authenticate an access token, sign out, disable a user (revoking their sessions), and
-//!   create, revoke and authenticate API keys.
+//!   create, revoke and authenticate API keys and agent keys (what an AI agent signs in with at
+//!   the MCP endpoint: a kind of its own, read-only unless made with writing allowed, made and
+//!   revoked only by the tables' owner).
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
 //! tenant's token is refused as unknown. The tables, and the grants that keep the application
 //! role away from password hashes, are in `erpcraft-db`'s
-//! `migrations/20261213100000_users_and_sign_in.sql`. Passwords, hashes and tokens never appear
+//! `migrations/20261213100000_users_and_sign_in.sql`, and the agent keys' in
+//! `migrations/20261224090000_agent_keys.sql`. Passwords, hashes and tokens never appear
 //! in `Debug` output or error messages, and a wrong email, a wrong password and a disabled user
 //! all read "invalid credentials".
 
@@ -26,14 +29,16 @@ pub mod password;
 pub mod token;
 pub mod user;
 
+mod agent_key;
 mod api_key;
 mod service;
 mod session;
 mod sign_in;
 
+pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, StoredAgentKey};
 pub use api_key::NewApiKey;
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
-pub use ids::{ApiKeyId, Principal, TenantId, UserId};
+pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
 pub use service::AuthService;
 pub use session::SessionTokens;
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};

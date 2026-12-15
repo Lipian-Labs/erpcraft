@@ -7,5 +7,5 @@ mod layer;
 mod request_id;
 
 pub(crate) use client_address::ClientAddress;
-pub(crate) use layer::{edge, panic_response};
+pub(crate) use layer::{as_envelope, edge, panic_response};
 pub(crate) use request_id::{RequestId, is_visible_key};

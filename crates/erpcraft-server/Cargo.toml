@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-server"
-description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, and the change feed (WebSocket)."
+description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -45,7 +45,13 @@ getrandom = "0.4.4"
 hex = "0.4.3"
 # ISO 8601 times in the sign-in responses, from erpcraft-auth's microsecond timestamps.
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
-# The bodies of health responses.
+# The official Rust SDK of the Model Context Protocol (Apache-2.0): the agents' endpoint at `/mcp`,
+# its streamable HTTP server and the types of its tools. Without its default features: no macros
+# (the tools are a plain table) and no chrono.
+rmcp = { version = "3.15.0", default-features = false, features = [
+  "transport-streamable-http-server",
+] }
+# The bodies of health responses, and the arguments and results of the agents' tools.
 serde = { version = "1", features = ["derive"] }
 # Request bodies are read as JSON, and stored responses are kept as JSON text.
 serde_json = "1"
@@ -72,6 +78,8 @@ tokio = { version = "1.54.1", features = [
   "sync",
   "time",
 ] }
+# An agent's tool call runs the API's own routes in-process (`ServiceExt::oneshot`).
+tower = { version = "0.5.3", features = ["util"] }
 # A panic in a handler becomes a 500 envelope instead of a dropped connection.
 tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic"] }
 # Logging: causes of failures with the request id, never printed by hand.
@@ -84,8 +92,12 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 ] }
 
 [dev-dependencies]
-# Drives the router in-process (`ServiceExt::oneshot`), without sockets.
-tower = { version = "0.5.3", features = ["util"] }
+# The SDK's own client, against the served `/mcp`. Its reqwest transport without a TLS feature:
+# the tests speak plain HTTP on loopback.
+rmcp = { version = "3.15.0", default-features = false, features = [
+  "client",
+  "transport-streamable-http-client-reqwest",
+] }
 # The shared migrated-database helper from erpcraft-db's tests needs tokio's lock; the clean-up
 # schedule's tests run on its paused clock (`test-util`).
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "test-util"] }
@@ -148,6 +160,14 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "meta_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "mcp_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "mcp_access"
 required-features = ["postgres-tests"]
 
 [[test]]

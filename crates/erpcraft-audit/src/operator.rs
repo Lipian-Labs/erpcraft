@@ -14,11 +14,13 @@
 //!   there is no definition to diff by: the row holds what a tenant is, its name.
 //! - [`record_password_set_by_operator`] writes the security event of a password the operator
 //!   set, a `password_reset` with no acting user.
+//! - [`record_agent_key_by_operator`] writes the security event of an agent key the operator made
+//!   or revoked, naming the key and its user. Nobody else may make or revoke one.
 //!
 //! Each is called inside the transaction that makes the change, after the change, so the row
-//! commits or rolls back with it. None can carry a password or its hash.
+//! commits or rolls back with it. None can carry a password, a key or the hash of either.
 
-use erpcraft_auth::{TenantId, UserId};
+use erpcraft_auth::{AgentKeyId, TenantId, UserId};
 use erpcraft_core::audit::{Changes, FieldChange, Operation};
 use erpcraft_meta::Schema;
 use serde_json::Value;
@@ -48,6 +50,10 @@ const INSERT_TENANT: &str = "INSERT INTO audit_log \
 const INSERT_PASSWORD_SET: &str = "INSERT INTO security_events \
      (tenant_id, event, user_id, system_actor, os_user) \
      VALUES ($1, $2, $3, $4, $5)";
+
+const INSERT_AGENT_KEY: &str = "INSERT INTO security_events \
+     (tenant_id, event, user_id, system_actor, os_user, agent_key_id) \
+     VALUES ($1, $2, $3, $4, $5, $6)";
 
 /// Who ran one of ERPCraft's programs: the program, and the operating-system account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +108,8 @@ fn clean_os_user(typed: &str) -> String {
 /// the operator's account in the row. `entry.actor` must be [`Operator::actor`].
 ///
 /// # Errors
-/// [`AuditLogError::InvalidSystemActor`] when `entry` names another actor; otherwise as
+/// [`AuditLogError::InvalidSystemActor`] when `entry` names another actor, and
+/// [`AuditLogError::AgentWithoutUser`] when it names an agent key; otherwise as
 /// [`crate::record`] (the caller's transaction is then aborted, and must roll back).
 pub async fn record_by_operator(
     conn: &mut PgConnection,
@@ -165,6 +172,60 @@ pub async fn record_password_set_by_operator(
         .bind(user.0)
         .bind(operator.program())
         .bind(operator.os_user())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// What an operator did to an agent key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKeyChange {
+    /// Made it.
+    Created,
+    /// Revoked it.
+    Revoked,
+}
+
+impl AgentKeyChange {
+    /// The `event` column's value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "agent_key_created",
+            Self::Revoked => "agent_key_revoked",
+        }
+    }
+}
+
+/// An agent key made or revoked, to be written as a security event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentKeyEvent {
+    /// The key's tenant.
+    pub tenant: TenantId,
+    /// The user the key acts as.
+    pub user: UserId,
+    /// The key, by its id; its text and hash are never in the event.
+    pub key: AgentKeyId,
+    /// What happened to it.
+    pub change: AgentKeyChange,
+}
+
+/// Writes the security event of `operator` making or revoking an agent key, on `conn`.
+///
+/// # Errors
+/// [`AuditLogError::Database`] (the caller's transaction is then aborted, and must roll back).
+pub async fn record_agent_key_by_operator(
+    conn: &mut PgConnection,
+    event: &AgentKeyEvent,
+    operator: &Operator,
+) -> Result<(), AuditLogError> {
+    sqlx::query(INSERT_AGENT_KEY)
+        .bind(event.tenant.0)
+        .bind(event.change.as_str())
+        .bind(event.user.0)
+        .bind(operator.program())
+        .bind(operator.os_user())
+        .bind(event.key.0)
         .execute(conn)
         .await?;
     Ok(())

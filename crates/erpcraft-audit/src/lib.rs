@@ -16,10 +16,12 @@
 //! - [`record_security_event`] writes one row in `security_events` for what changes an
 //!   account's security but no field of its record (a password set: the user's own change or
 //!   an administrator's reset), on the caller's transaction like [`record`].
-//! - [`record_by_operator`], [`record_tenant_created`] and [`record_password_set_by_operator`]
-//!   write the rows of an [`Operator`]: a person at the machine running the set-up program, with
-//!   no ERPCraft user signed in. The row names the program as its system actor and the
-//!   operating-system account that ran it.
+//! - [`Entry::agent`] and [`HistoryEntry::agent`] name the agent key a user's change came through,
+//!   next to the user, when an AI agent made it at the MCP endpoint.
+//! - [`record_by_operator`], [`record_tenant_created`], [`record_password_set_by_operator`] and
+//!   [`record_agent_key_by_operator`] write the rows of an [`Operator`]: a person at the machine
+//!   running the set-up program, with no ERPCraft user signed in. The row names the program as
+//!   its system actor and the operating-system account that ran it.
 //!
 //! The table, its insert-only trigger, the grants and the design for lawful erasure are in
 //! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
@@ -37,7 +39,8 @@ mod write;
 
 pub use error::AuditLogError;
 pub use operator::{
-    MAX_OS_USER_CHARS, Operator, TENANT_RECORD_TYPE, UNKNOWN_OS_USER, record_by_operator,
+    AgentKeyChange, AgentKeyEvent, MAX_OS_USER_CHARS, Operator, TENANT_RECORD_TYPE,
+    UNKNOWN_OS_USER, record_agent_key_by_operator, record_by_operator,
     record_password_set_by_operator, record_tenant_created,
 };
 pub use read::{

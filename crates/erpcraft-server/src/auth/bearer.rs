@@ -4,14 +4,17 @@
 //! (`TokenKind::of`); the service checks it within the tenant and returns the `Principal`. Every
 //! refusal (no header, no tenant, an unknown tenant, a refresh token, an expired, revoked or
 //! unknown token) reads the same to the client.
+//!
+//! Agent keys are a kind apart: [`authenticate_agent`] takes nothing else, for `/mcp`, and
+//! [`authenticate_token`], behind every other route and the change feed, never takes one.
 
 use axum::http::{HeaderMap, header};
 use erpcraft_auth::token::TokenKind;
-use erpcraft_auth::{AuthError, Principal};
+use erpcraft_auth::{AgentKey, AuthError, Principal};
 
 use super::tenant::{find_tenant, tenant_name};
 use crate::app::AppState;
-use crate::respond::ServerError;
+use crate::respond::{AgentRefusal, ServerError};
 
 /// The authorization scheme of tokens and API keys.
 const BEARER: &str = "bearer";
@@ -70,10 +73,38 @@ pub(crate) async fn authenticate_token(
     verified.map_err(ServerError::Auth)
 }
 
+/// The principal and the agent key `headers` authenticate, for `/mcp`, where only an agent key is
+/// accepted: an access token or an API key is refused as an unknown key is.
+///
+/// # Errors
+/// [`AgentRefusal::KeyRequired`] for refused credentials, or a database error.
+pub(crate) async fn authenticate_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Principal, AgentKey), ServerError> {
+    let refused = |cause| ServerError::Agent(AgentRefusal::KeyRequired(cause));
+    let token = bearer_token(headers).ok_or_else(|| refused(None))?;
+    let tenant = tenant_name(headers).ok_or_else(|| refused(None))?;
+    if TokenKind::of(token) != Some(TokenKind::AgentKey) {
+        return Err(refused(None));
+    }
+    let tenant = find_tenant(state.pool(), &tenant).await?.ok_or_else(|| refused(None))?;
+    let verified = state.auth().authenticate_agent_key(tenant, token).await;
+    verified.map_err(|error| match error {
+        AuthError::TokenRefused(_) => refused(Some(error)),
+        other => ServerError::Auth(other),
+    })
+}
+
 /// `true` for the errors that mean "no valid credentials", which count against the client
 /// address's rate limit; a database failure does not.
 pub(crate) fn is_refused_credential(error: &ServerError) -> bool {
-    matches!(error, ServerError::Unauthenticated | ServerError::Auth(AuthError::TokenRefused(_)))
+    matches!(
+        error,
+        ServerError::Unauthenticated
+            | ServerError::Auth(AuthError::TokenRefused(_))
+            | ServerError::Agent(AgentRefusal::KeyRequired(_))
+    )
 }
 
 #[cfg(test)]

@@ -37,9 +37,13 @@ pub(crate) async fn read(State(state): State<AppState>, context: RecordContext) 
     }
 }
 
-/// The scope of a request: who asks, about which record type.
+/// The scope of a request: who asks, through which agent key if any, about which record type.
 pub(crate) fn scope(context: &RecordContext) -> Scope<'_> {
-    Scope { principal: context.principal, record_type: &context.target.record_type }
+    Scope {
+        principal: context.principal,
+        agent: context.agent,
+        record_type: &context.target.record_type,
+    }
 }
 
 /// The success status of `operation` on the context's route.

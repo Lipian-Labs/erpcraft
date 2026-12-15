@@ -5,6 +5,8 @@ mod command;
 mod parse;
 mod usage;
 
-pub use command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
+pub use command::{
+    AgentKeyCommand, AgentKeyRef, Command, DEFAULT_ROLE, NewAdminUser, NewAgentKeyRequest, UserRef,
+};
 pub use parse::{UsageError, parse};
 pub use usage::USAGE;

@@ -126,6 +126,19 @@ What the code must keep so this stays possible, checked as each piece lands (#93
 
 Which tools do the replication, the status checks and the switch is decided when the manual is written, and tested by stopping each server in turn while users post.
 
+### Agents through MCP (the user, 2026-12-15)
+
+An agent (an AI assistant a user runs) reaches ERPCraft's records through the Model Context Protocol (#98), served by the ERPCraft server itself.
+
+- **The endpoint is `/mcp` in `erpcraft-server`,** streamable HTTP, and off unless `ERPCRAFT_MCP=on`. Off, the path does not exist.
+- **It keeps no state,** like the rest of the server: no protocol sessions and plain JSON answers, so any server may answer any request.
+- **An agent has a credential of its own, the agent key** (`kag_…`). It belongs to a user and carries that user's rights, is made and revoked with `erpcraft-admin`, and is read-only unless it was made with leave to write. `/mcp` accepts nothing else, and nothing else accepts it.
+- **No second set of rules.** Every tool call becomes one request to the HTTP API's own routes, run inside the server, so permissions, versions, idempotency, rate limits and the audit log are the same code for a person and an agent. An agent shares its user's rate limits.
+- **The tools are a fixed set of nine** that work on any record type, instead of some for each record type: a new record type needs no new tool.
+- **The server asks for no extra confirmation of a write.** The agent's own program asks its user; the tools say which of them only read and which destroy something, so it can.
+- **The history says which key made a change,** beside the user it acted as.
+- **No password passes through an agent:** users are not created and passwords not set through `/mcp`, and no tool takes or returns a credential.
+
 Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
 
 ## Post-quantum authentication (proposed 2026-12-11, at the user's request)

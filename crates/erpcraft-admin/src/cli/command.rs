@@ -35,6 +35,42 @@ pub enum Command {
     UserEnable(UserRef),
     /// `user reset-password --tenant <name> --email <email>`.
     UserResetPassword(UserRef),
+    /// `agent-key ...`.
+    AgentKey(AgentKeyCommand),
+}
+
+/// What `agent-key` is asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentKeyCommand {
+    /// `agent-key create --tenant <name> --email <email> --label <label> [--allow-writes]`.
+    Create(NewAgentKeyRequest),
+    /// `agent-key list --tenant <name>`.
+    List {
+        /// The tenant's name.
+        tenant: String,
+    },
+    /// `agent-key revoke --tenant <name> --id <id>`.
+    Revoke(AgentKeyRef),
+}
+
+/// `agent-key create`'s options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgentKeyRequest {
+    /// The user the key acts as.
+    pub user: UserRef,
+    /// What people tell the key by, as typed.
+    pub label: String,
+    /// Whether the agent may change data: `--allow-writes` was given.
+    pub may_write: bool,
+}
+
+/// An existing agent key, named by its tenant's name and its id, as `agent-key list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentKeyRef {
+    /// The tenant's name.
+    pub tenant: String,
+    /// The key's id, above 0.
+    pub id: i64,
 }
 
 /// An existing user, named as `user create` names a new one: by the tenant's name and the email.

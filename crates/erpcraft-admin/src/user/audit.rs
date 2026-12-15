@@ -113,6 +113,7 @@ async fn write(
     let entry = Entry {
         tenant,
         actor: operator.actor(),
+        agent: None,
         record_type: USER_RECORD_TYPE,
         record_id: user.0,
         event,

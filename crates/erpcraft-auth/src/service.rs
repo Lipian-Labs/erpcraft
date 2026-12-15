@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! [`AuthService`]: sign-in, sessions, users and API keys over Postgres.
+//! [`AuthService`]: sign-in, sessions, users, API keys and agent keys over Postgres.
 //!
 //! Its methods live with their subject (`user::store`, `sign_in::flow`, `session::store`,
-//! `api_key::store`); this file holds what they share.
+//! `api_key::store`, `agent_key::store`); this file holds what they share.
 //!
 //! - Every method takes the tenant, and every query names it: there is no row-level security
 //!   yet (#91), so `WHERE tenant_id = …` is the isolation. Tokens are looked up by
@@ -35,7 +35,8 @@ const FOREIGN_KEY_VIOLATION: &str = "23503";
 ///
 /// The pool's connections should act as `erpcraft_app` (`GRANT erpcraft_app TO <login role>`, then
 /// `SET ROLE` or a login role that inherits it); the migrations grant that role exactly what this
-/// service needs.
+/// service needs. Making and revoking agent keys is the exception: only the tables' owner may,
+/// which the set-up program (erpcraft-admin) acts as.
 pub struct AuthService {
     pool: PgPool,
     clock: Arc<dyn Clock>,

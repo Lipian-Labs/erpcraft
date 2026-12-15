@@ -19,7 +19,7 @@ use erpcraft_audit::{
     Actor, AuditId, AuditLogError, Entry, HistoryEntry, HistoryRequest, Page, StoredActor, history,
     record,
 };
-use erpcraft_auth::{Principal, TenantId, UserId};
+use erpcraft_auth::{AgentKeyId, Principal, TenantId, UserId};
 use erpcraft_core::audit::{Event, Operation, Record, Values};
 use erpcraft_core::permissions::Refusal;
 use erpcraft_meta::Schema;
@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 use common::{
-    COMPANY, INSUFFICIENT_PRIVILEGE, OTHER_COMPANY, RESTRICT_VIOLATION, SYNC_IDS, TENANT, TestDb,
-    country_row, sqlstate, usd_row,
+    CHECK_VIOLATION, COMPANY, INSUFFICIENT_PRIVILEGE, OTHER_COMPANY, RESTRICT_VIOLATION, SYNC_IDS,
+    TENANT, TestDb, country_row, sqlstate, usd_row,
 };
 
 /// A second tenant, made by the test that needs one.
@@ -61,7 +61,14 @@ fn named_test_co<'v>(old: &'v Values, new: &'v Values) -> (Record<'v>, Record<'v
 
 /// An entry for `TENANT`'s `COMPANY`.
 fn company_entry(actor: Actor, event: Event<'_>) -> Entry<'_> {
-    Entry { tenant: TenantId(TENANT), actor, record_type: "company", record_id: COMPANY, event }
+    Entry {
+        tenant: TenantId(TENANT),
+        actor,
+        agent: None,
+        record_type: "company",
+        record_id: COMPANY,
+        event,
+    }
 }
 
 /// Writes `entry` in a transaction of its own and commits it.
@@ -331,6 +338,7 @@ async fn a_users_email_and_name_never_reach_the_table() {
     let entry = Entry {
         tenant: TenantId(TENANT),
         actor: Actor::User(user.user_id),
+        agent: None,
         record_type: "user",
         record_id: user.user_id.0,
         event,
@@ -462,6 +470,41 @@ async fn another_tenants_rows_are_never_returned() {
         ),
         "{refused:?}"
     );
+    drop(conn);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_change_through_an_agent_key_names_the_key_next_to_the_user() {
+    let db = TestDb::new().await;
+    let mut conn = db.connect_as_app().await;
+    let reader = add_user(&mut conn, TENANT, ("reader@example.com", &["Accounts User"])).await;
+    let (_, new) = company_values();
+    let event = Event::Create(Record { name: "Test Co", values: &new });
+    let by_hand = company_entry(Actor::User(reader.user_id), event);
+    let by_agent = Entry { agent: Some(AgentKeyId(5)), ..by_hand };
+    for entry in [&by_hand, &by_agent] {
+        record_committed(&mut conn, &schema(), entry).await;
+    }
+    let rows = company_history(&mut conn, reader, Page::default()).await.expect("the reader's");
+    let shown: Vec<_> = rows.into_iter().map(|row| (row.actor, row.agent)).collect();
+    let actor = StoredActor::User(reader.user_id);
+    assert_eq!(shown, [(actor.clone(), Some(AgentKeyId(5))), (actor, None)]);
+
+    // Without a user, erpcraft-audit refuses the entry and the table the row.
+    let system = Entry { actor: Actor::System("seeding"), ..by_agent };
+    let refused = record(&mut conn, &schema(), &system).await;
+    assert!(matches!(refused, Err(AuditLogError::AgentWithoutUser)), "{refused:?}");
+    let error = sqlx::query(
+        "INSERT INTO audit_log \
+           (tenant_id, record_type, record_id, operation, system_actor, changes, agent_key_id) \
+         VALUES ($1, 'company', 1, 'create', 'seeding', '{}', 5)",
+    )
+    .bind(TENANT)
+    .execute(&mut conn)
+    .await
+    .expect_err("an agent key with no user");
+    assert_eq!(sqlstate(&error).as_deref(), Some(CHECK_VIOLATION));
     drop(conn);
     db.drop_db().await;
 }

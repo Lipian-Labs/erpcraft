@@ -90,6 +90,7 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
              administrator to set one.",
         ),
         ServerError::Permissions(error) => permission_error(error),
+        ServerError::Agent(refusal) => refusal.shown(),
         ServerError::Meta(_) | ServerError::Internal(_) => {
             ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE)
         }

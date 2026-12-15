@@ -38,10 +38,17 @@ pub(crate) async fn edge(
         Ok(response) => response,
         Err(_elapsed) => error_response(&ServerError::Timeout, &request_id),
     };
-    if response.extensions().get::<Enveloped>().is_none() && is_failure(response.status()) {
-        response = rewrite(&response, &request_id);
-    }
+    response = as_envelope(response, &request_id);
     add_headers(response.headers_mut(), &request_id);
+    response
+}
+
+/// `response` as it is, unless it is a failure that is not marked [`Enveloped`]: then the
+/// envelope of the error its status means.
+pub(crate) fn as_envelope(response: Response, request_id: &RequestId) -> Response {
+    if response.extensions().get::<Enveloped>().is_none() && is_failure(response.status()) {
+        return rewrite(&response, request_id);
+    }
     response
 }
 

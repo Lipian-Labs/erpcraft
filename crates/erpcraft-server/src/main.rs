@@ -66,12 +66,14 @@ async fn main() -> ExitCode {
 }
 
 /// `settings` with the variables of the change feed (`ERPCRAFT_FEED_*`), the clean-up job
-/// (`ERPCRAFT_CLEANUP_*`) and the trusted proxies read from the environment.
+/// (`ERPCRAFT_CLEANUP_*`), the trusted proxies, the attachments' store (`ERPCRAFT_FILES_*`,
+/// `ERPCRAFT_S3_*`) and the agents' endpoint (`ERPCRAFT_MCP`) read from the environment.
 fn with_optional_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
     settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
     settings.config.cleanup.read_env(|name| std::env::var(name).ok())?;
     settings.config.trusted_proxies.read_env(|name| std::env::var(name).ok())?;
     settings.config.files.read_env(|name| std::env::var(name).ok())?;
+    settings.config.mcp.read_env(|name| std::env::var(name).ok())?;
     Ok(settings)
 }
 
