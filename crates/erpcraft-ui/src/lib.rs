@@ -11,7 +11,7 @@
 //!   table, and the actions as a toolbar.
 //! - Every interaction is a command through [`Screens::dispatch`]: typing is `SetField`, a
 //!   button is `Invoke`, a row clicked or entered is `OpenRow`, Enter on the sign-in form is
-//!   `Invoke(SignIn)`. A refused command is shown, never dropped.
+//!   `Invoke(SignInWithDirectory)` when the form offers that enabled, else `Invoke(SignIn)`. A refused command is shown, never dropped.
 //! - The requests are made by a [`Backend`] the program supplies; each outcome comes back to the
 //!   model as an [`erpcraft_ui_model::Event`] through [`Screens::handle`].
 //!

@@ -304,7 +304,7 @@ fn toolbar(actions: &[ActionState], cx: &Context<Screens>) -> Div {
 
 /// Whether `action` signs in.
 fn is_sign_in(action: Action) -> bool {
-    matches!(action, Action::SignIn | Action::SignInWithProvider)
+    matches!(action, Action::SignIn | Action::SignInWithProvider | Action::SignInWithDirectory)
 }
 
 /// The button of one action: a click sends `Invoke`.
