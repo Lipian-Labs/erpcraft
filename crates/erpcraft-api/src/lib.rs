@@ -8,6 +8,7 @@
 
 mod attachments;
 mod changes;
+mod directory_sign_in;
 mod envelope;
 mod error;
 mod history;
@@ -28,6 +29,7 @@ pub use changes::{
     CHANGES_PATH, Change, ClientMessage, FeedCursor, MAX_SUBSCRIPTIONS, Operation, ServerMessage,
     Target,
 };
+pub use directory_sign_in::{DIRECTORY_SIGN_IN_PATH, DirectorySignInRequest, SignInProviderKind};
 pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
