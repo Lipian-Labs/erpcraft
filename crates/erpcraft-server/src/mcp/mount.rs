@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tower_http::catch_panic::CatchPanicLayer;
@@ -41,7 +41,7 @@ pub(crate) fn mcp_routes(state: &AppState) -> Router<AppState> {
 fn inner_router(state: &AppState) -> Router {
     record_routes(state.routes())
         .merge(meta_routes())
-        .route_layer(from_fn_with_state(state.clone(), agent_gate))
+        .route_layer(from_fn(agent_gate))
         .layer(DefaultBodyLimit::max(state.config().body_limit))
         .layer(CatchPanicLayer::custom(panic_response))
         .with_state(state.clone())

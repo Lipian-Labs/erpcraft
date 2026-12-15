@@ -3,9 +3,9 @@
 //! request the call stands for on the inner router, as the user whose agent key came with it.
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::http::Request;
 use axum::http::request::Parts;
-use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use erpcraft_auth::{AgentKey, Principal};
 use rmcp::model::{
@@ -14,14 +14,17 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::Value;
 use tower::ServiceExt;
 
 use super::answer::tool_result;
 use super::call::{ToolCall, get};
-use super::target::description_path;
+use super::gate::{WriteCount, count_write};
+use super::target::{description_path, stored_record_path};
 use super::tools::ToolKind;
 use crate::app::AppState;
 use crate::edge::{RequestId, as_envelope};
+use crate::idempotency::REPLAYED_HEADER;
 use crate::respond::{AgentRefusal, ServerError, error_response};
 
 /// The server's name, as an agent's host shows it.
@@ -50,6 +53,7 @@ pub(super) struct AgentServer {
 struct Caller {
     principal: Principal,
     key: AgentKey,
+    writes: WriteCount,
     request_id: RequestId,
 }
 
@@ -60,6 +64,7 @@ impl Caller {
         Some(Self {
             principal: parts.extensions.get::<Principal>().copied()?,
             key: parts.extensions.get::<AgentKey>().copied()?,
+            writes: parts.extensions.get::<WriteCount>().cloned()?,
             request_id: RequestId::of(&parts.extensions),
         })
     }
@@ -73,7 +78,7 @@ impl AgentServer {
 
     /// Answers one call of `request`'s tool. A write by a key that may only read is refused
     /// before its arguments are looked at, so the answer says nothing about what they name; the
-    /// inner gate would refuse it again.
+    /// inner gate would refuse it again. Any other write is counted here, whatever it names.
     async fn answer(
         &self,
         request: CallToolRequestParams,
@@ -91,12 +96,20 @@ impl AgentServer {
             ToolCall::read(tool, request.arguments.unwrap_or_default()).map_err(|error| {
                 ErrorData::invalid_params(format!("{}: {error}", tool.name()), None)
             })?;
+        if tool.is_write() {
+            let agent = (caller.principal, &caller.writes);
+            if let Err(refusal) = count_write(&self.state, agent, &caller.request_id).await {
+                return tool_result(*refusal, &caller.request_id).await;
+            }
+        }
         tool_result(self.run(call, caller).await, &caller.request_id).await
     }
 
     /// Makes `call`'s request. A record type the user has no right on reads as one that does not
     /// exist, whatever the call was refused for, as it does in the descriptions: a refusal is
-    /// only passed on once the API says the user may see the record type.
+    /// only passed on once the API says the user may see the record type. So is the stored answer
+    /// to a write sent again, and only while the user may read the record it holds
+    /// ([`Self::release`]).
     async fn run(&self, call: ToolCall, caller: &Caller) -> Response {
         let record_type = call.record_type().map(str::to_owned);
         let response = self.send(call.request(self.state.routes()), caller).await;
@@ -104,10 +117,40 @@ impl AgentServer {
             Some(record_type) if may_tell_a_type_exists(&response) => {
                 let description = description_path(&record_type).and_then(|path| get(&path));
                 let described = self.send(description, caller).await;
-                if described.status().is_success() { response } else { described }
+                if !described.status().is_success() {
+                    return described;
+                }
+                if is_stored(&response) {
+                    return self.release(response, &record_type, caller).await;
+                }
+                response
             }
             _ => response,
         }
+    }
+
+    /// `stored`, the stored answer to a write sent again, if the user may read the record it
+    /// holds now; otherwise what reading that record answers, the same for one out of the user's
+    /// reach and one deleted since. The right may have been lost since the write was made. The
+    /// answer stays stored, so it is given again if the right comes back. A delete's holds no
+    /// record.
+    async fn release(&self, stored: Response, record_type: &str, caller: &Caller) -> Response {
+        let (parts, body) = stored.into_parts();
+        // The inner router's own answer, whole in memory already.
+        let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+            let error = ServerError::Internal("a stored answer could not be read");
+            return error_response(&error, &caller.request_id);
+        };
+        if !bytes.is_empty() {
+            let envelope = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+            let id = envelope.pointer("/data/id").and_then(Value::as_i64);
+            let path = stored_record_path(self.state.routes(), record_type, id);
+            let read = self.send(path.and_then(|path| get(&path)), caller).await;
+            if !read.status().is_success() {
+                return read;
+            }
+        }
+        Response::from_parts(parts, Body::from(bytes))
     }
 
     /// `request`'s answer from the inner router, as `caller`; always an envelope or an empty
@@ -128,10 +171,15 @@ impl AgentServer {
 }
 
 /// `true` for a refusal that could differ between a record type the user may not see and one
-/// that does not exist. Over the limit and a failing server read the same for both.
+/// that does not exist, and for a stored answer, which no right was checked for. A failing
+/// server reads the same for both.
 fn may_tell_a_type_exists(response: &Response) -> bool {
-    let status = response.status();
-    status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS
+    response.status().is_client_error() || is_stored(response)
+}
+
+/// `true` for the stored answer to a write that was sent again.
+fn is_stored(response: &Response) -> bool {
+    response.headers().contains_key(REPLAYED_HEADER)
 }
 
 impl ServerHandler for AgentServer {

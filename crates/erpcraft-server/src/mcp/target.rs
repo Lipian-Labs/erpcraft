@@ -88,6 +88,21 @@ pub(super) fn record_path(
     }
 }
 
+/// The path that reads the record a stored answer holds: by its `id`, as its name may be another
+/// record's by now, or without one for a single record type.
+///
+/// # Errors
+/// As [`record_path`].
+pub(super) fn stored_record_path(
+    routes: &RouteTable,
+    record_type: &str,
+    id: Option<i64>,
+) -> Result<String, ServerError> {
+    let is_single = route(routes, record_type, Some(ItemKey::Single)).is_some();
+    let id = id.filter(|_| !is_single);
+    record_path(routes, RecordRef { record_type, name: None, id }, Operation::Read)
+}
+
 /// The path of one record's history.
 ///
 /// # Errors
@@ -165,6 +180,16 @@ mod tests {
 
     const SINGLE: RecordRef<'static> =
         RecordRef { record_type: "tenant_settings", name: None, id: None };
+
+    #[test]
+    fn a_stored_record_is_read_by_its_id_and_a_single_one_without() {
+        let table = table();
+        let company = stored_record_path(&table, "company", Some(7)).unwrap();
+        assert_eq!(company, "/api/v1/companies/by-id/7");
+        let single = record_path(&table, SINGLE, Operation::Read).unwrap();
+        assert_eq!(stored_record_path(&table, "tenant_settings", Some(7)).unwrap(), single);
+        assert!(stored_record_path(&table, "company", None).is_err());
+    }
 
     #[test]
     fn a_name_is_always_one_segment_below_the_collection() {

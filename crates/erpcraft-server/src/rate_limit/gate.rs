@@ -92,11 +92,23 @@ pub(crate) async fn count(
     bucket: Bucket,
     request_id: &RequestId,
 ) -> Result<RateStatus, Box<Response>> {
-    match hit(state.pool(), bucket, &state.config().rate_limits).await {
-        Ok(status) if status.allowed() => Ok(status),
-        Ok(status) => Err(Box::new(limited(status, request_id))),
-        Err(error) => Err(Box::new(error_response(&ServerError::Database(error), request_id))),
-    }
+    let status = step(state, bucket, request_id).await?;
+    if status.allowed() { Ok(status) } else { Err(Box::new(limited(status, request_id))) }
+}
+
+/// Counts one request in `bucket`: the bucket's state, over its limit or not, for a caller that
+/// reports the state as well as refusing by it.
+///
+/// # Errors
+/// The response to answer with if the database failed.
+pub(crate) async fn step(
+    state: &AppState,
+    bucket: Bucket,
+    request_id: &RequestId,
+) -> Result<RateStatus, Box<Response>> {
+    hit(state.pool(), bucket, &state.config().rate_limits)
+        .await
+        .map_err(|error| Box::new(error_response(&ServerError::Database(error), request_id)))
 }
 
 /// Counts a request against its principal and, for a write, against the principal's writes; the
@@ -115,7 +127,8 @@ async fn count_principal(
     Ok(overall.tighter(writes))
 }
 
-fn limited(status: RateStatus, request_id: &RequestId) -> Response {
+/// The refusal of a request over the limit `status` tells of.
+pub(crate) fn limited(status: RateStatus, request_id: &RequestId) -> Response {
     let error = ServerError::RateLimited { retry_after_secs: status.reset_secs };
     let mut response = error_response(&error, request_id);
     status.write_headers(response.headers_mut());

@@ -158,8 +158,15 @@ mod tests {
         let error = ServerError::RateLimited { retry_after_secs: 9 };
         let (is_error, content) = result(error_response(&error, &id), &id).await;
         assert!(is_error);
-        let shown = serde_json::to_value(api_error(&error)).unwrap();
-        let expected = json!({ "error": shown, "retry_after_secs": 9, "request_id": id.as_str() });
+        let expected = json!({
+            "error": {
+                "code": "RATE_LIMITED",
+                "message": "Too many requests. Wait for the seconds the Retry-After header gives.",
+                "details": [],
+            },
+            "retry_after_secs": 9,
+            "request_id": id.as_str(),
+        });
         assert_eq!(content, expected);
     }
 
