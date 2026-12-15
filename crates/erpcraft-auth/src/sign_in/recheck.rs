@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The second look a sign-in takes once argon2 has accepted the password: is the user still
-//! enabled, and is their stored hash still the one the password was verified against?
+//! enabled, is their stored hash still the one the password was verified against, and may they
+//! sign in with a password at all?
 //!
 //! Verifying takes a while on purpose, with no lock held. A password reset or a disable that
 //! commits meanwhile revokes every session the user has, but not the one this sign-in is about
@@ -23,6 +24,11 @@
 //! - The hash is compared byte for byte, not in constant time: both sides come from the
 //!   database, and neither is the password.
 //! - No second argon2: the stored text is either the one verified or not.
+//! - A tenant may have turned password sign-in off for everybody but its local administrators
+//!   (`provider/lock.rs`). That is checked here, last, because every path that starts a password
+//!   session, and the change of one's own password, comes through [`recheck`]. The provider's row
+//!   is locked after the user's and until the transaction ends, so turning passwords off waits for
+//!   a sign-in under way and then revokes its session.
 
 use std::net::IpAddr;
 
@@ -31,8 +37,9 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::Principal;
 use crate::password::StoredHash;
+use crate::provider::may_use_password;
 use crate::service::AuthService;
-use crate::session::{SessionStart, SessionTokens, start_session};
+use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
 use crate::user::PreparedPassword;
 
 /// Locks user `$2` of tenant `$1`'s row (`FOR NO KEY UPDATE`) and gives whether they are
@@ -56,7 +63,8 @@ impl AuthService {
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored
-    /// now; `UserDisabled`; `UnknownEmail` when the user is gone), [`AuthError::Database`],
+    /// now; `UserDisabled`; `UnknownEmail` when the user is gone; `PasswordSignInOff` when the
+    /// tenant takes only its local administrators' passwords), [`AuthError::Database`],
     /// [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
     pub async fn start_session_if_password_unchanged(
         &self,
@@ -67,7 +75,8 @@ impl AuthService {
         let conn: &mut PgConnection = tx;
         let verdict = recheck(conn, principal, password.stored()).await?;
         verdict.map_err(AuthError::InvalidCredentials)?;
-        let start = SessionStart { principal, client_address, now: self.now() };
+        let (now, started) = (self.now(), StartedWith::Password);
+        let start = SessionStart { principal, client_address, now, started };
         start_session(conn, start).await
     }
 }
@@ -84,15 +93,37 @@ pub(crate) async fn recheck(
     principal: Principal,
     verified: &StoredHash,
 ) -> Result<Result<(), CredentialRefusal>, AuthError> {
-    let (tenant, user) = (principal.tenant_id.0, principal.user_id.0);
-    let enabled: Option<bool> =
-        sqlx::query_scalar(LOCK_USER).bind(tenant).bind(user).fetch_optional(&mut *conn).await?;
-    let Some(enabled) = enabled else {
+    let Some(enabled) = lock_user(&mut *conn, principal).await? else {
         return Ok(Err(CredentialRefusal::UnknownEmail));
     };
-    let stored: Option<String> =
-        sqlx::query_scalar(STORED_HASH).bind(tenant).bind(user).fetch_one(&mut *conn).await?;
-    Ok(still_valid(enabled, stored.as_deref(), verified.as_phc()))
+    let stored: Option<String> = sqlx::query_scalar(STORED_HASH)
+        .bind(principal.tenant_id.0)
+        .bind(principal.user_id.0)
+        .fetch_one(&mut *conn)
+        .await?;
+    if let Err(refusal) = still_valid(enabled, stored.as_deref(), verified.as_phc()) {
+        return Ok(Err(refusal));
+    }
+    let is_allowed = may_use_password(conn, principal).await?;
+    Ok(if is_allowed { Ok(()) } else { Err(CredentialRefusal::PasswordSignInOff) })
+}
+
+/// Locks `principal`'s row until the caller's transaction ends, against a disable, a password
+/// reset and another sign-in's look (see the module documentation), and gives whether they are
+/// enabled; `None` when they are gone.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn lock_user(
+    conn: &mut PgConnection,
+    principal: Principal,
+) -> Result<Option<bool>, AuthError> {
+    let enabled = sqlx::query_scalar(LOCK_USER)
+        .bind(principal.tenant_id.0)
+        .bind(principal.user_id.0)
+        .fetch_optional(conn)
+        .await?;
+    Ok(enabled)
 }
 
 /// The verdict from what is stored now: the hash first, as `verdict` checks the password

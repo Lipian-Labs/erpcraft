@@ -3,10 +3,14 @@
 
 mod command;
 mod parse;
+mod sign_in_command;
 mod usage;
 
 pub use command::{
     AgentKeyCommand, AgentKeyRef, Command, DEFAULT_ROLE, NewAdminUser, NewAgentKeyRequest, UserRef,
 };
 pub use parse::{UsageError, parse};
+pub use sign_in_command::{
+    DEFAULT_LINK_DAYS, MAX_LINK_DAYS, OpenLinkRequest, ProviderRequest, SignInCommand,
+};
 pub use usage::USAGE;

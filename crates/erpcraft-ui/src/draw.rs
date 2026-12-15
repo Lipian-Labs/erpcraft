@@ -291,18 +291,29 @@ fn cell(text: String) -> Div {
     div().flex_1().min_w_0().overflow_hidden().child(text)
 }
 
-/// The actions, in the snapshot's order; one that is not enabled is drawn disabled.
+/// The actions, in the snapshot's order; one that is not enabled is drawn disabled. Save is the
+/// primary button, and so is the first way of signing in the screen lists (the password, or the
+/// provider when the tenant puts it first).
 fn toolbar(actions: &[ActionState], cx: &Context<Screens>) -> Div {
-    div().flex().gap_2().children(actions.iter().map(|state| action_button(state, cx)))
+    let first_sign_in = actions.iter().map(|state| state.action).find(|action| is_sign_in(*action));
+    div().flex().gap_2().children(actions.iter().map(|state| {
+        let primary = state.action == Action::Save || Some(state.action) == first_sign_in;
+        action_button(state, primary, cx)
+    }))
+}
+
+/// Whether `action` signs in.
+fn is_sign_in(action: Action) -> bool {
+    matches!(action, Action::SignIn | Action::SignInWithProvider)
 }
 
 /// The button of one action: a click sends `Invoke`.
-fn action_button(state: &ActionState, cx: &Context<Screens>) -> Button {
+fn action_button(state: &ActionState, primary: bool, cx: &Context<Screens>) -> Button {
     let action = state.action;
     Button::new(action_id(action))
         .label(state.label.clone())
         .disabled(!state.enabled)
-        .when(matches!(action, Action::SignIn | Action::Save), |button| button.primary())
+        .when(primary, |button| button.primary())
         .when(action == Action::Delete, |button| button.danger())
         .on_click(cx.listener(move |screens, _: &ClickEvent, _, cx| {
             screens.dispatch(Command::Invoke { action }, cx);

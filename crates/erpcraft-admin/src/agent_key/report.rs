@@ -4,7 +4,6 @@
 //! and no error, holds any of it.
 
 use erpcraft_auth::StoredAgentKey;
-use erpcraft_auth::clock::Timestamp;
 
 use super::store::{MadeAgentKey, RevokedKey, create_agent_key, list_agent_keys, revoke_agent_key};
 use crate::cli::{AgentKeyCommand, AgentKeyRef, NewAgentKeyRequest};
@@ -12,9 +11,7 @@ use crate::error::AdminError;
 use crate::exit::Exit;
 use crate::operator::Admin;
 use crate::output::Output;
-
-/// How a time is shown: ISO 8601, UTC, whole seconds.
-const ISO_8601_UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
+use crate::time::iso_8601;
 
 /// The line after a new key.
 const SHOWN_ONCE: &str = "Keep the key above now: it will not be shown again.";
@@ -82,15 +79,9 @@ fn revoked_line(named: &AgentKeyRef, revoked: &RevokedKey) -> String {
     }
 }
 
-/// `time` in UTC to the second, the fraction cut off.
-fn iso_8601(time: Timestamp) -> Result<String, AdminError> {
-    let instant = jiff::Timestamp::from_microsecond(time.unix_micros())
-        .map_err(AdminError::TimeOutOfRange)?;
-    Ok(instant.strftime(ISO_8601_UTC).to_string())
-}
-
 #[cfg(test)]
 mod tests {
+    use erpcraft_auth::clock::Timestamp;
     use erpcraft_auth::{AgentKeyId, UserId};
 
     use super::*;

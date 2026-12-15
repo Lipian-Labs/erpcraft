@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Ending sessions: signing out, and revoking every session of a user.
+//! Ending sessions: signing out, revoking every session of a user, and revoking those started in a
+//! way the tenant no longer takes.
 //!
 //! Revoking a session sets its `revoked_at` once (a later revocation keeps the first time), and
 //! every token of the session is refused from then on: tokens are checked against their
@@ -30,6 +31,23 @@ const SIGN_OUT_REFRESH: &str = "UPDATE user_sessions AS s \
       WHERE t.tenant_id = $1 AND t.token_hash = $2 \
         AND s.tenant_id = t.tenant_id AND s.id = t.session_id";
 
+/// Revokes, at time `$2`, the open password sessions of tenant `$1`'s users who are not its local
+/// administrators.
+const REVOKE_PASSWORD_SESSIONS: &str = "UPDATE user_sessions AS s \
+        SET revoked_at = greatest(s.created_at, \
+                'epoch'::timestamptz + $2::bigint * interval '1 microsecond') \
+      WHERE s.tenant_id = $1 AND s.started_with = 'password' AND s.revoked_at IS NULL \
+        AND NOT EXISTS (SELECT FROM local_administrators AS a \
+                         WHERE a.tenant_id = s.tenant_id AND a.user_id = s.user_id)";
+
+/// Revokes, at time `$2`, the open sessions started through tenant `$1`'s provider: user `$3`'s, or
+/// everybody's when `$3` is NULL.
+const REVOKE_PROVIDER_SESSIONS: &str = "UPDATE user_sessions \
+        SET revoked_at = greatest(created_at, \
+                'epoch'::timestamptz + $2::bigint * interval '1 microsecond') \
+      WHERE tenant_id = $1 AND started_with = 'provider' AND revoked_at IS NULL \
+        AND ($3::bigint IS NULL OR user_id = $3::bigint)";
+
 impl AuthService {
     /// Signs out the session of an access or refresh token of `tenant`'s: every token of the
     /// session is refused from now on. A token that expired can still sign out its session.
@@ -42,7 +60,13 @@ impl AuthService {
         let (statement, kind) = match TokenKind::of(presented) {
             Some(TokenKind::Access) => (SIGN_OUT_ACCESS, TokenKind::Access),
             Some(TokenKind::Refresh) => (SIGN_OUT_REFRESH, TokenKind::Refresh),
-            Some(TokenKind::ApiKey | TokenKind::AgentKey) | None => return Err(unknown),
+            Some(
+                TokenKind::ApiKey
+                | TokenKind::AgentKey
+                | TokenKind::ProviderState
+                | TokenKind::ProviderCode,
+            )
+            | None => return Err(unknown),
         };
         let Some(hash) = TokenHash::of_presented(kind, presented) else {
             return Err(unknown);
@@ -102,5 +126,43 @@ pub(crate) async fn revoke_user_sessions(
     .bind(now.unix_micros())
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+/// Revokes, at `now`, every open password session of `tenant` but its local administrators': what
+/// turning passwords off means for those signed in. Never before a session started: the set-up
+/// program's clock may be behind the server's.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn revoke_password_sessions(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    now: Timestamp,
+) -> Result<(), AuthError> {
+    sqlx::query(REVOKE_PASSWORD_SESSIONS)
+        .bind(tenant.0)
+        .bind(now.unix_micros())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Revokes, at `now`, every open session started through `tenant`'s provider, or only `user`'s;
+/// never before a session started.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn revoke_provider_sessions(
+    conn: &mut PgConnection,
+    (tenant, user): (TenantId, Option<UserId>),
+    now: Timestamp,
+) -> Result<(), AuthError> {
+    sqlx::query(REVOKE_PROVIDER_SESSIONS)
+        .bind(tenant.0)
+        .bind(now.unix_micros())
+        .bind(user.map(|user| user.0))
+        .execute(conn)
+        .await?;
     Ok(())
 }

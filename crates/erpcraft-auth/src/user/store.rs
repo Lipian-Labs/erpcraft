@@ -7,6 +7,9 @@
 //! - Disabling a user revokes every session they have, as Frappe's `check_enable_disable`
 //!   clears a disabled user's sessions. Their API keys and agent keys are refused while they are
 //!   disabled and work again if they are enabled again; their sessions do not come back.
+//! - The last local administrator of a tenant whose password sign-in is off cannot be disabled:
+//!   Postgres refuses it (`20261225090000_sign_in_providers.sql`), and it comes back as
+//!   [`AuthError::LastLocalAdministrator`].
 //! - Enabling a user changes only the flag: they sign in again with the password they had.
 //! - Setting a password signs the user out everywhere, as Frappe does with
 //!   `logout_all_sessions` (on by default for a password change).
@@ -34,7 +37,9 @@ use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::{TenantId, UserId};
 use crate::password::{Password, StoredHash, hash_password};
-use crate::service::{AuthService, is_foreign_key_violation, is_unique_violation, run_blocking};
+use crate::service::{
+    AuthService, guarded_write, is_foreign_key_violation, is_unique_violation, run_blocking,
+};
 use crate::session::revoke_user_sessions;
 use crate::user::NewUser;
 
@@ -195,7 +200,9 @@ impl AuthService {
     /// their API keys are refused while they stay disabled.
     ///
     /// # Errors
-    /// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
+    /// [`AuthError::NotFound`] if `tenant` has no such user, [`AuthError::LastLocalAdministrator`]
+    /// if the tenant's password sign-in is off and no other local administrator could take their
+    /// place, or [`AuthError::Database`].
     pub async fn disable_user(&self, tenant: TenantId, user: UserId) -> Result<(), AuthError> {
         let mut tx = self.pool().begin().await?;
         self.disable_user_on(&mut tx, (tenant, user)).await?;
@@ -257,7 +264,8 @@ impl AuthService {
 /// or one microsecond past its old value if that is later.
 ///
 /// # Errors
-/// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
+/// [`AuthError::NotFound`] if `tenant` has no such user, [`AuthError::LastLocalAdministrator`] if
+/// Postgres keeps them enabled for that, or [`AuthError::Database`].
 async fn set_enabled(
     conn: &mut PgConnection,
     (tenant, user): (TenantId, UserId),
@@ -269,7 +277,8 @@ async fn set_enabled(
         .bind(now.unix_micros())
         .bind(enabled)
         .execute(conn)
-        .await?;
+        .await
+        .map_err(guarded_write)?;
     if updated.rows_affected() == 0 {
         return Err(AuthError::NotFound);
     }

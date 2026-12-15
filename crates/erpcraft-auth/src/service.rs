@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! [`AuthService`]: sign-in, sessions, users, API keys and agent keys over Postgres.
+//! [`AuthService`]: sign-in, sessions, users, API keys, agent keys and sign-in providers over
+//! Postgres.
 //!
 //! Its methods live with their subject (`user::store`, `sign_in::flow`, `session::store`,
-//! `api_key::store`, `agent_key::store`); this file holds what they share.
+//! `api_key::store`, `agent_key::store`, `provider`); this file holds what they share.
 //!
 //! - Every method takes the tenant, and every query names it: there is no row-level security
 //!   yet (#91), so `WHERE tenant_id = …` is the isolation. Tokens are looked up by
@@ -31,12 +32,17 @@ const UNIQUE_VIOLATION: &str = "23505";
 /// Postgres's SQLSTATE for a foreign key refusing a row.
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 
+/// How the constraints that keep a tenant's last local administrator end
+/// (`20261225090000_sign_in_providers.sql`, `keep_local_administrator`).
+const KEEPS_LOCAL_ADMINISTRATOR: &str = "_keeps_local_administrator";
+
 /// Sign-in and everything that follows from it, for every tenant, over one connection pool.
 ///
 /// The pool's connections should act as `erpcraft_app` (`GRANT erpcraft_app TO <login role>`, then
 /// `SET ROLE` or a login role that inherits it); the migrations grant that role exactly what this
-/// service needs. Making and revoking agent keys is the exception: only the tables' owner may,
-/// which the set-up program (erpcraft-admin) acts as.
+/// service needs. Making and revoking agent keys, and the settings of a tenant's sign-in provider,
+/// are the exception: only the tables' owner may, which the set-up program (erpcraft-admin) acts
+/// as.
 pub struct AuthService {
     pool: PgPool,
     clock: Arc<dyn Clock>,
@@ -99,6 +105,24 @@ pub(crate) fn is_unique_violation(error: &sqlx::Error) -> bool {
 /// `true` if `error` is a foreign key refusing a row.
 pub(crate) fn is_foreign_key_violation(error: &sqlx::Error) -> bool {
     has_sqlstate(error, FOREIGN_KEY_VIOLATION)
+}
+
+/// `true` if `error` is the constraint or trigger named `constraint` refusing a change.
+pub(crate) fn is_refused_by(error: &sqlx::Error, constraint: &str) -> bool {
+    constraint_of(error) == Some(constraint)
+}
+
+/// The error of a write that could take away a tenant's last local administrator:
+/// [`AuthError::LastLocalAdministrator`] when Postgres refused it for that.
+pub(crate) fn guarded_write(error: sqlx::Error) -> AuthError {
+    let is_last =
+        constraint_of(&error).is_some_and(|name| name.ends_with(KEEPS_LOCAL_ADMINISTRATOR));
+    if is_last { AuthError::LastLocalAdministrator } else { AuthError::Database(error) }
+}
+
+/// The constraint `error` names, if it is one refusing a change.
+fn constraint_of(error: &sqlx::Error) -> Option<&str> {
+    error.as_database_error().and_then(|database| database.constraint())
 }
 
 fn has_sqlstate(error: &sqlx::Error, sqlstate: &str) -> bool {

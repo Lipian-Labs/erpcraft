@@ -28,10 +28,18 @@ erpcraft-ui-model = { path = "../erpcraft-ui-model" }
 futures-channel = "0.3.34"
 # Opens the application and its window; the same pinned version as erpcraft-ui.
 gpui-kit = "=0.13.0"
+# Opens the system browser for a sign-in through the tenant's provider (MIT); already in the
+# workspace through GPUI.
+open = "5.4.5"
 thiserror = "2"
 # The runtime the client's futures need natively (reqwest and its timers): a multi-thread
-# runtime started in `main`, with the I/O and time drivers.
-tokio = { version = "1.54.1", features = ["net", "rt-multi-thread", "time"] }
+# runtime started in `main`, with the I/O and time drivers. `io-util` reads and answers the
+# browser on the loopback listener of a provider's sign-in, `sync` gives its cancel switch and
+# the sign-in turn.
+tokio = { version = "1.54.1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+# Checks the page a provider's sign-in opens in the browser (`https`, or `http` to this
+# machine) (MIT or Apache-2.0); already in the workspace through reqwest.
+url = "2.5.9"
 
 [lints]
 workspace = true

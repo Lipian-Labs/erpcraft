@@ -4,8 +4,9 @@
 //! Refusals are told apart for the caller (to log, and for tests), but what a client is shown is
 //! the [`std::fmt::Display`] text, which never says more than it should:
 //!
-//! - a wrong email, a wrong password and a disabled user all read "invalid credentials", so
-//!   nobody can learn which emails have accounts ([`CredentialRefusal`] says which, for the log);
+//! - a wrong email, a wrong password, a disabled user and a right password its tenant no longer
+//!   takes all read "invalid credentials", so nobody can learn which emails have accounts
+//!   ([`CredentialRefusal`] says which, for the log);
 //! - every refused token reads "invalid or expired token" ([`TokenRefusal`] says why).
 //!
 //! No message holds a password, a hash, a token or an email.
@@ -14,6 +15,7 @@ use thiserror::Error;
 
 use crate::clock::Timestamp;
 use crate::password::PolicyViolation;
+use crate::provider::ProviderFieldError;
 use crate::user::UserFieldError;
 
 /// Why a sign-in with credentials was refused. Every reason shows the client the same text.
@@ -27,9 +29,13 @@ pub enum CredentialRefusal {
     WrongPassword,
     /// The password is right but the user is disabled.
     UserDisabled,
+    /// The password is right, but the tenant lets only its local administrators use one, and the
+    /// user is not one of them.
+    PasswordSignInOff,
 }
 
-/// Why a token, API key or agent key was refused. Every reason shows the client the same text.
+/// Why a token, API key, agent key, or a provider sign-in's state or code was refused. Every
+/// reason shows the client the same text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenRefusal {
     /// Not a token of this kind, or no such token in this tenant (another tenant's token lands
@@ -37,7 +43,8 @@ pub enum TokenRefusal {
     Unknown,
     /// Past its expiry.
     Expired,
-    /// Its session was signed out or ended, or the API key or agent key was revoked.
+    /// Its session was signed out or ended, the API key or agent key was revoked, or the link or
+    /// provider a one-time code was made under is gone.
     Revoked,
     /// A refresh token that was already exchanged: its whole session is now revoked.
     Reused,
@@ -48,7 +55,8 @@ pub enum TokenRefusal {
 /// Every failure of the sign-in service.
 #[derive(Debug, Error)]
 pub enum AuthError {
-    /// Wrong email, wrong password or disabled user: one text for all, so none can be told apart.
+    /// Wrong email, wrong password, disabled user, or a password where only a local administrator
+    /// may use one: one text for all, so none can be told apart.
     #[error("invalid credentials")]
     InvalidCredentials(CredentialRefusal),
     /// Too many failed sign-ins for this email; sign-in is refused until `retry_at`.
@@ -63,7 +71,8 @@ pub enum AuthError {
         /// When the address may try again.
         retry_at: Timestamp,
     },
-    /// The access token, refresh token, API key or agent key was refused.
+    /// The access token, refresh token, API key, agent key, or a provider sign-in's state or code
+    /// was refused.
     #[error("invalid or expired token")]
     TokenRefused(TokenRefusal),
     /// A new password does not meet the policy.
@@ -88,6 +97,32 @@ pub enum AuthError {
     /// No such user, API key or agent key in the tenant.
     #[error("not found")]
     NotFound,
+    /// A provider's setting is refused.
+    #[error("the sign-in provider is not valid: {0}")]
+    InvalidProvider(ProviderFieldError),
+    /// A client began a sign-in through a provider with a challenge, state or port out of shape.
+    #[error("the sign-in request is not valid")]
+    InvalidProviderSignIn,
+    /// The tenant has no sign-in provider, or no longer the one the sign-in was begun with.
+    #[error("the tenant has no such sign-in provider")]
+    NoSignInProvider,
+    /// No user goes with the account at the provider: none is linked to it, and it may not be
+    /// linked to one now.
+    #[error("no user is linked to this account")]
+    ProviderAccountNotLinked,
+    /// The user is linked to an account at the provider already.
+    #[error("the user is linked to an account at the provider already")]
+    ProviderAccountLinked,
+    /// Password sign-in is off, so the provider cannot be removed.
+    #[error("password sign-in is off, so the sign-in provider cannot be removed")]
+    PasswordSignInOff,
+    /// The change would leave a tenant whose password sign-in is off without a local administrator
+    /// who is enabled, has a password and is a System Manager.
+    #[error(
+        "password sign-in is off, or would be, and the tenant must keep a local administrator who \
+         is enabled, has a password and has the System Manager role"
+    )]
+    LastLocalAdministrator,
     /// The clock is so far off that an expiry can't be computed.
     #[error("the time is out of range")]
     TimeOutOfRange,

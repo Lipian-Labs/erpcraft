@@ -12,3 +12,4 @@ mod recheck;
 pub use flow::SignIn;
 pub use password_check::{CurrentPassword, PasswordCheck, VerifiedPassword};
 pub use pending::PendingRefusal;
+pub(crate) use recheck::lock_user;

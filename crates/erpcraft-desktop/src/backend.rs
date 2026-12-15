@@ -35,13 +35,27 @@
 //! sent: a retry is answered [`Failure::CannotRetry`], a first attempt (nothing applied yet)
 //! [`Failure::Unreachable`]. The client's own transport retries within one send are not checked
 //! here; the window leaves room for them.
+//!
+//! Two requests need no session: the tenant's sign-in methods (`Request::SignInMethods`), asked
+//! through the plain client without moving the session count, and a sign-in through the
+//! provider (`Request::ProviderSignIn`, [`provider`]), which counts as a sign-in. Its cancel
+//! (`Request::CancelProviderSignIn`) turns its switch on at once and is answered at once. A
+//! password sign-in, a sign-out and a provider's code exchange hold the sign-in turn while they
+//! change the client's session, so a sign-in given up while its exchange was on the wire ends
+//! its own session and never a newer one.
 
+mod browser;
+mod callback;
 mod failures;
 mod keys;
+mod provider;
+mod race;
 mod requests;
 
 #[cfg(test)]
 mod loopback_tests;
+#[cfg(test)]
+mod provider_tests;
 
 use std::error::Error;
 use std::io::Write as _;
@@ -50,13 +64,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use erpcraft_client::{BoundClient, Client};
 use erpcraft_ui::{Backend, Outcome, PendingOutcome};
-use erpcraft_ui_model::{Credentials, Effect, Failure, Request};
+use erpcraft_ui_model::{Answer, Credentials, Effect, Failure, Request, RequestId};
 use futures_channel::oneshot;
 use tokio::runtime::Handle;
 
 use self::failures::{Kind, call_failure, needs_refresh, refresh_failure};
 use self::keys::{PrepareError, WriteAttempt, WriteKey, WriteKeys};
-use self::requests::{call, sign_in, sign_out};
+use self::provider::{ProviderFlows, ProviderJob, ProviderSettings};
+use self::requests::{call, sign_in, sign_in_methods, sign_out};
+
+/// The backend's sign-in turn: held by whatever changes the client's session. It holds the number
+/// of the sign-in through the provider that made the session the client has, if one did.
+type SignInTurn = Arc<tokio::sync::Mutex<Option<RequestId>>>;
 
 /// Makes the screens' requests with `erpcraft-client` on a tokio runtime.
 pub(crate) struct ClientBackend {
@@ -66,18 +85,63 @@ pub(crate) struct ClientBackend {
     keys: Arc<WriteKeys>,
     /// The session count: moved on (wrapping) when a sign-in or sign-out is submitted.
     sessions: Arc<AtomicU64>,
+    /// The sign-ins through the provider on their way, each with its cancel switch.
+    flows: Arc<ProviderFlows>,
+    /// How a sign-in through the provider runs.
+    settings: Arc<ProviderSettings>,
+    /// Held by a sign-in, a sign-out or a code exchange while it changes the session.
+    sign_ins: SignInTurn,
 }
 
 impl ClientBackend {
     /// A backend calling the server through `client`, on `runtime`.
     pub(crate) fn new(client: Client, runtime: Handle) -> Self {
-        Self { client, runtime, keys: Arc::default(), sessions: Arc::default() }
+        Self {
+            client,
+            runtime,
+            keys: Arc::default(),
+            sessions: Arc::default(),
+            flows: Arc::default(),
+            settings: Arc::default(),
+            sign_ins: Arc::default(),
+        }
     }
 
     /// As [`ClientBackend::new`], keeping the write keys in `keys` (on a clock a test moves).
     #[cfg(test)]
     fn with_keys(client: Client, runtime: Handle, keys: WriteKeys) -> Self {
-        Self { client, runtime, keys: Arc::new(keys), sessions: Arc::default() }
+        Self { keys: Arc::new(keys), ..Self::new(client, runtime) }
+    }
+
+    /// As [`ClientBackend::new`], running sign-ins through the provider as `settings` says (a
+    /// browser that opens nothing, short limits).
+    #[cfg(test)]
+    fn with_provider_settings(client: Client, runtime: Handle, settings: ProviderSettings) -> Self {
+        Self { settings: Arc::new(settings), ..Self::new(client, runtime) }
+    }
+
+    /// The attempt for a request that needs no session: sign-in, sign-out, the methods, a
+    /// sign-in through the provider. Any other request is given back.
+    fn unbound(&self, id: RequestId, request: Request) -> Result<Attempt, Box<Request>> {
+        let client = self.client.clone();
+        let turn = Arc::clone(&self.sign_ins);
+        match request {
+            Request::SignIn(credentials) => Ok(Attempt::SignIn { client, credentials, turn }),
+            Request::SignOut => Ok(Attempt::SignOut { client, turn }),
+            Request::SignInMethods { tenant } => Ok(Attempt::Methods { client, tenant }),
+            Request::ProviderSignIn { tenant } => {
+                let job = ProviderJob {
+                    id,
+                    client,
+                    tenant,
+                    settings: Arc::clone(&self.settings),
+                    cancel: self.flows.start(id),
+                    sign_ins: turn,
+                };
+                Ok(Attempt::Provider { id, job, flows: Arc::clone(&self.flows) })
+            }
+            other => Err(Box::new(other)),
+        }
     }
 
     /// What `effect` is to do: bound to the session the client holds now, and a write with its
@@ -90,13 +154,11 @@ impl ClientBackend {
     /// error).
     fn start(&self, effect: Effect) -> Result<Attempt, Failure> {
         let Effect { id, request, retry_of } = effect;
-        let client = match request {
-            Request::SignIn(credentials) => {
-                return Ok(Attempt::SignIn { client: self.client.clone(), credentials });
-            }
-            Request::SignOut => return Ok(Attempt::SignOut { client: self.client.clone() }),
-            _ => self.client.bound().map_err(|error| call_failure(&error, Kind::Read))?,
+        let request = match self.unbound(id, request) {
+            Ok(attempt) => return Ok(attempt),
+            Err(request) => *request,
         };
+        let client = self.client.bound().map_err(|error| call_failure(&error, Kind::Read))?;
         let mut guard = Guard {
             sessions: Arc::clone(&self.sessions),
             submitted: self.sessions.load(Ordering::SeqCst),
@@ -124,7 +186,22 @@ impl Backend for ClientBackend {
             Kind::Write => Failure::OutcomeUnknown,
             Kind::Read => Failure::Unreachable,
         };
-        if matches!(effect.request, Request::SignIn(_) | Request::SignOut) {
+        if let Request::CancelProviderSignIn { sign_in } = effect.request {
+            // Now: a sign-in still on its way stops at its next look.
+            self.flows.cancel(sign_in);
+            let (client, turn) = (self.client.clone(), Arc::clone(&self.sign_ins));
+            let cleaned = self.runtime.spawn(end_session_of(sign_in, client, turn));
+            return Box::pin(async move {
+                // It ends early only with the runtime, and the session's keys with it.
+                let _ended = cleaned.await;
+                Ok(Answer::Done)
+            });
+        }
+        let starts_session = matches!(
+            effect.request,
+            Request::SignIn(_) | Request::SignOut | Request::ProviderSignIn { .. }
+        );
+        if starts_session {
             // Now, before any task runs: every request submitted before this one sends nothing
             // more, every one submitted after it is counted from here.
             self.sessions.fetch_add(1, Ordering::SeqCst);
@@ -136,8 +213,12 @@ impl Backend for ClientBackend {
         let (sender, receiver) = oneshot::channel();
         let _detached = self.runtime.spawn(async move {
             let outcome = attempt.perform().await;
-            if let Attempt::Bound { guard: Guard { keys, write: Some(write), .. }, .. } = &attempt {
-                keys.settle(*write, &outcome);
+            match &attempt {
+                Attempt::Bound { guard: Guard { keys, write: Some(write), .. }, .. } => {
+                    keys.settle(*write, &outcome);
+                }
+                Attempt::Provider { id, flows, .. } => flows.end(*id),
+                _ => {}
             }
             // The window may have closed meanwhile, and nobody waits for the outcome.
             let _unwanted = sender.send(outcome);
@@ -149,10 +230,14 @@ impl Backend for ClientBackend {
 
 /// One request on its way.
 enum Attempt {
-    /// A sign-in, through the plain client.
-    SignIn { client: Client, credentials: Credentials },
-    /// A sign-out, through the plain client.
-    SignOut { client: Client },
+    /// A sign-in, through the plain client, holding the sign-in turn.
+    SignIn { client: Client, credentials: Credentials, turn: SignInTurn },
+    /// A sign-out, through the plain client, holding the sign-in turn.
+    SignOut { client: Client, turn: SignInTurn },
+    /// The tenant's sign-in methods, through the plain client.
+    Methods { client: Client, tenant: String },
+    /// A sign-in through the provider, `id`, whose switch `flows` keeps until it ends.
+    Provider { id: RequestId, job: ProviderJob, flows: Arc<ProviderFlows> },
     /// Any other request, through a client bound to its session (and for a write, given its
     /// key), checked by `guard` before each send.
     Bound { client: BoundClient, request: Request, guard: Guard },
@@ -162,10 +247,35 @@ impl Attempt {
     /// Makes the request.
     async fn perform(&self) -> Outcome {
         match self {
-            Self::SignIn { client, credentials } => sign_in(client, credentials).await,
-            Self::SignOut { client } => Ok(sign_out(client).await),
+            Self::SignIn { client, credentials, turn } => {
+                let mut made_by = turn.lock().await;
+                let outcome = sign_in(client, credentials).await;
+                if outcome.is_ok() {
+                    *made_by = None;
+                }
+                outcome
+            }
+            Self::SignOut { client, turn } => {
+                let mut made_by = turn.lock().await;
+                *made_by = None;
+                Ok(sign_out(client).await)
+            }
+            Self::Methods { client, tenant } => sign_in_methods(client, tenant).await,
+            Self::Provider { job, .. } => job.run().await,
             Self::Bound { client, request, guard } => renewing(client, request, guard).await,
         }
+    }
+}
+
+/// Ends the session sign-in `id` through the provider made, if the client still has that one: the
+/// sign-in was given up after its last look at the switch, while its answer was on its way to the
+/// screen. Waits for the turn, so a newer session is never touched.
+async fn end_session_of(id: RequestId, client: Client, turn: SignInTurn) {
+    let mut made_by = turn.lock().await;
+    if *made_by == Some(id) {
+        *made_by = None;
+        // The client forgets the session whatever the server answers.
+        let _confirmed = sign_out(&client).await;
     }
 }
 

@@ -105,7 +105,7 @@ fn log(error: &ServerError, shown: &ApiError, request_id: &RequestId) {
 }
 
 /// `error` and every source under it, joined by `: `.
-fn chain(error: &dyn Error) -> String {
+pub(crate) fn chain(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

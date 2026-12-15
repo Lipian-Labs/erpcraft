@@ -36,7 +36,7 @@ pub struct SessionResponse {
     pub refresh_expires_at: String,
 }
 
-// The three hold secrets, so `Debug` names the type and nothing in it.
+/// A `Debug` that names the type and nothing in it, for the bodies that hold secrets.
 macro_rules! redacted_debug {
     ($($name:ident),+) => {$(
         impl std::fmt::Debug for $name {
@@ -46,6 +46,9 @@ macro_rules! redacted_debug {
         }
     )+};
 }
+pub(crate) use redacted_debug;
+
+// The three hold secrets.
 redacted_debug!(SignInRequest, RefreshRequest, SessionResponse);
 
 #[cfg(test)]

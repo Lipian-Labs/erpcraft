@@ -12,12 +12,16 @@
 //!   create, revoke and authenticate API keys and agent keys (what an AI agent signs in with at
 //!   the MCP endpoint: a kind of its own, read-only unless made with writing allowed, made and
 //!   revoked only by the tables' owner).
+//! - Signing in through an organisation's OpenID Connect provider (#102, `provider`): a tenant's
+//!   settings, its local administrators, the links between accounts and users, and the steps of a
+//!   sign-in. What talks to the provider is erpcraft-server.
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
 //! tenant's token is refused as unknown. The tables, and the grants that keep the application
 //! role away from password hashes, are in `erpcraft-db`'s
 //! `migrations/20261213100000_users_and_sign_in.sql`, and the agent keys' in
-//! `migrations/20261224090000_agent_keys.sql`. Passwords, hashes and tokens never appear
+//! `migrations/20261224090000_agent_keys.sql`, and the providers' in
+//! `migrations/20261225090000_sign_in_providers.sql`. Passwords, hashes and tokens never appear
 //! in `Debug` output or error messages, and a wrong email, a wrong password and a disabled user
 //! all read "invalid credentials".
 
@@ -31,6 +35,7 @@ pub mod user;
 
 mod agent_key;
 mod api_key;
+mod provider;
 mod service;
 mod session;
 mod sign_in;
@@ -39,6 +44,12 @@ pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, Sto
 pub use api_key::NewApiKey;
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
+pub use provider::{
+    BeginProviderSignIn, FinishProvider, LocalAdministrator, MAX_LINK_WINDOW, NewSignInProvider,
+    PendingProviderSignIn, ProviderChange, ProviderFieldError, ProviderIdentity,
+    ProviderLinkRemoved, ProviderRemoved, ProviderSet, SignInProviderSettings,
+    StartedProviderSignIn, SubjectClaim,
+};
 pub use service::AuthService;
 pub use session::SessionTokens;
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};

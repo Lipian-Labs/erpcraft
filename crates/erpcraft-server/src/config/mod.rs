@@ -11,6 +11,7 @@ mod limits;
 mod mcp;
 mod proxies;
 mod settings;
+mod sign_in;
 
 pub use cleanup::CleanupConfig;
 pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
@@ -20,3 +21,4 @@ pub use limits::{RateLimits, RetryPolicy};
 pub use mcp::McpConfig;
 pub use proxies::{InvalidRange, IpRange, TrustedProxies};
 pub use settings::{Config, PoolSettings};
+pub use sign_in::SignInConfig;

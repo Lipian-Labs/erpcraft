@@ -30,6 +30,32 @@ Usage:
       it was made, active or when it was revoked, label. Never the key itself.
   erpcraft-admin agent-key revoke --tenant <name> --id <id>
       The key is refused from now on; the user's other keys and sessions are untouched.
+  erpcraft-admin sign-in-provider set --tenant <name> --issuer <url> --client-id <id>
+                                      --secret-name <name> [--label <label>]
+      Let the tenant's users sign in through their organisation's OpenID Connect provider (for
+      Microsoft Entra ID, the issuer is https://login.microsoftonline.com/<directory id>/v2.0).
+      The secret name is the name the server finds the client secret by; the secret itself is
+      never given here. The label is what the button says after \"Sign in with\". Another issuer
+      removes every link to the old one.
+  erpcraft-admin sign-in-provider show --tenant <name>
+  erpcraft-admin sign-in-provider remove --tenant <name>
+      Refused while password sign-in is off. Every link goes with it.
+  erpcraft-admin password-sign-in off --tenant <name>
+      Only the local administrators may use a password, and everybody else's password sessions
+      end. It needs a provider, and a local administrator who is enabled, has a password and is a
+      System Manager; the last such one is then kept until it is on again.
+  erpcraft-admin password-sign-in on --tenant <name>
+  erpcraft-admin local-admin add --tenant <name> --email <email>
+  erpcraft-admin local-admin remove --tenant <name> --email <email>
+  erpcraft-admin local-admin list --tenant <name>
+      Who may use a password while that is off, one a line, tab-separated: id, email, and ready or
+      what they lack.
+  erpcraft-admin sign-in-link open --tenant <name> (--email <email> | --all) [--days <days>]
+      For 7 days, or the days given (at most 90), the user's next sign-in through the provider, with
+      a verified email equal to theirs, ties that account to them for good. --all opens it for every
+      enabled user with no link yet. To tie a user to another account, remove their link first.
+  erpcraft-admin sign-in-link remove --tenant <name> --email <email>
+      The account no longer signs the user in, and the sessions it started end.
   erpcraft-admin --help
   erpcraft-admin --version
 
@@ -42,9 +68,9 @@ The password of `user create` and `user reset-password` is asked for at the term
 without echo; when standard input is not a terminal, it is its first line. Never an argument or an
 environment variable.
 
-Every tenant and user created or changed, and every agent key made or revoked, leaves an audit row
-or a security event in the same transaction, naming this program and the operating-system account
-that ran it (USER, LOGNAME or USERNAME).
+Every tenant and user created or changed, every agent key made or revoked, and every change to how
+a tenant's users sign in leaves an audit row or a security event in the same transaction, naming
+this program and the operating-system account that ran it (USER, LOGNAME or USERNAME).
 
 Exit codes:
   0  done, or nothing to do

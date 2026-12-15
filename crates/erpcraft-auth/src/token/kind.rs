@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The four kinds of opaque token, how each is written and how long each lives.
+//! The kinds of opaque token, how each is written and how long each lives.
 //!
 //! Every token is a prefix naming its kind and 64 lower-case hexadecimal digits (32 random
 //! bytes). The prefix lets a server, a log scrubber or a secret scanner tell an ERPCraft token at a
@@ -13,6 +13,16 @@ pub const ACCESS_TOKEN_LIFETIME: Duration = Duration::from_mins(15);
 /// How long a refresh token can be exchanged after it is issued: 7 days.
 pub const REFRESH_TOKEN_LIFETIME: Duration = Duration::from_hours(168);
 
+/// How long a session started through a tenant's provider lasts at most, refreshed or not: 12
+/// hours. Whoever is removed from the organisation's directory is out by then.
+pub const PROVIDER_SESSION_LIFETIME: Duration = Duration::from_hours(12);
+
+/// How long a user may take at the provider: 10 minutes.
+pub const PROVIDER_STATE_LIFETIME: Duration = Duration::from_mins(10);
+
+/// How long a one-time code waits for its client: 60 seconds.
+pub const PROVIDER_CODE_LIFETIME: Duration = Duration::from_secs(60);
+
 /// What a token is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -24,11 +34,24 @@ pub enum TokenKind {
     ApiKey,
     /// Sent with each request by an AI agent, to the MCP endpoint only; lives until revoked.
     AgentKey,
+    /// In the `state` sent to a tenant's provider; comes back once, within
+    /// [`PROVIDER_STATE_LIFETIME`].
+    ProviderState,
+    /// Handed to the client by the browser after a sign-in at the provider and exchanged once for
+    /// a session; lives [`PROVIDER_CODE_LIFETIME`].
+    ProviderCode,
 }
 
 impl TokenKind {
     /// Every kind, for finding a token's kind by its prefix.
-    const ALL: [Self; 4] = [Self::Access, Self::Refresh, Self::ApiKey, Self::AgentKey];
+    const ALL: [Self; 6] = [
+        Self::Access,
+        Self::Refresh,
+        Self::ApiKey,
+        Self::AgentKey,
+        Self::ProviderState,
+        Self::ProviderCode,
+    ];
 
     /// The text every token of this kind starts with.
     pub const fn prefix(self) -> &'static str {
@@ -37,6 +60,8 @@ impl TokenKind {
             Self::Refresh => "krt_",
             Self::ApiKey => "kak_",
             Self::AgentKey => "kag_",
+            Self::ProviderState => "kps_",
+            Self::ProviderCode => "kpc_",
         }
     }
 
@@ -54,6 +79,13 @@ mod tests {
     fn lifetimes_are_fifteen_minutes_and_seven_days() {
         assert_eq!(ACCESS_TOKEN_LIFETIME.as_secs(), 15 * 60);
         assert_eq!(REFRESH_TOKEN_LIFETIME.as_secs(), 7 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn a_sign_in_through_a_provider_has_ten_minutes_one_minute_and_twelve_hours() {
+        assert_eq!(PROVIDER_STATE_LIFETIME.as_secs(), 600);
+        assert_eq!(PROVIDER_CODE_LIFETIME.as_secs(), 60);
+        assert_eq!(PROVIDER_SESSION_LIFETIME.as_secs(), 43_200);
     }
 
     #[test]

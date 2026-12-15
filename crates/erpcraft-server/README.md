@@ -42,6 +42,10 @@ ERPCraft's HTTP API (#13), over Axum: every record type's routes, generated from
 | `POST /api/v1/auth/sign-in` | `SignInRequest` (the tenant by name) gives a `SessionResponse` |
 | `POST /api/v1/auth/refresh` | `RefreshRequest`, with `x-tenant`, gives a new pair |
 | `POST /api/v1/auth/sign-out` | The bearer token (access or refresh) with `x-tenant`; revokes the session; `204` |
+| `POST /api/v1/auth/methods` | `SignInMethodsRequest` (the tenant by name) gives `SignInMethods`: whether passwords are taken, and the provider's label if the tenant has one; an unknown tenant reads like one with passwords only |
+| `POST /api/v1/auth/provider/start` | `StartProviderSignIn` gives the address at the provider to open in the browser; `404` alike for a tenant without a provider and an unknown one; see "Signing in through a provider" |
+| `GET /api/v1/auth/provider/callback` | Where the provider sends the browser back; answers with a `303` to the client on `127.0.0.1`, or with a small page |
+| `POST /api/v1/auth/provider/finish` | `FinishProviderSignIn` (the one-time code and the client's verifier) gives a `SessionResponse` |
 | `POST /api/v1/users` | Create a user through erpcraft-auth (`NewUserRequest`: email, full name, language, time zone, user type, and an optional first password); `201` with `Location` and the user as `GET /api/v1/users/{name}` reads them; needs Create on User; see "User administration" |
 | `PUT /api/v1/users/{name}/password` | Set a user's password (`PasswordRequest`); revokes their sessions; `204`; the user themself with `current_password`, or Write on that user (no current password needed) |
 | `POST /api/v1/users/{name}/disable` | Disable a user; revokes their sessions; `204`, again `204` for a disabled user; needs Write on that user |
@@ -64,6 +68,16 @@ Users are created, given passwords and disabled through erpcraft-auth, which nor
 - **Disabling is an action** (`POST .../disable`), not a field write: erpcraft-auth offers no general profile update yet, and the server never writes user rows itself. Disabling a disabled user answers `204` and writes no audit row (no field changed). A user with Write on their own record may disable themself: the user is read back for the audit row with no second permission check (a disabled user has no roles left), so the change is answered `204` and their sessions end with it.
 - **A user who disables themself cannot replay that answer.** The gate refuses a disabled user before the idempotency key is read, so if the `204` is lost, the same request with the same key answers `401`, which is also what a committed disable looks like; another administrator can read the account to be sure. A user who changes their own password is signed out too, but can sign in with the new password and replay with the same key.
 - **Refusals from erpcraft-auth** are `VALIDATION_FAILED` (422) with `details` naming the field (`email`, `full_name`, `language`, `time_zone`, `password`), and `CONFLICT` (409) for an email another user of the tenant has.
+
+## Signing in through a provider
+
+A tenant may name its organisation's OpenID Connect provider (#102; the decisions and a diagram are in `docs/plan.md`, "Signing in through an organisation's directory", and setting one up is step 11 of `docs/setup.md`). `erpcraft-oidc` speaks with the provider and checks its token, `erpcraft-auth` keeps what is under way and decides who may sign in, and `src/auth/provider/` is the HTTP between them. All four routes are behind the address gate, like the other sign-in routes.
+
+- **The start looks at everything the callback will need** (this server's address, the secret's file, the provider's published document) before it stores anything, so a server that is not set up says so to the client, as a `503`, and not to a person who has just signed in.
+- **The callback is a page a browser opens.** It spends the state first, whatever comes with it. A state that is unknown, spent or expired gets a small HTML page that says to start again; every other outcome is a `303` to the client's port with the client's own state and either a one-time code or one word (`refused`, `not_linked`, `expired`, `unavailable`). Both carry `Referrer-Policy: no-referrer` and a policy that lets the browser load nothing, and the page repeats nothing from the request. A `HEAD` is refused, since answering it would spend the state. A request stopped before it gets there (over the rate limit, past the request timeout) is answered with an envelope, as everywhere.
+- **The provider's settings are read again in the callback.** If the tenant's provider was changed or removed meanwhile, the sign-in has expired.
+- **Causes are in the log only,** with the request id and the tenant's id: at `WARN` for a refusal, at `ERROR` when the provider is out of reach or something is set up wrongly. Of an error the provider sends, only a code known from the standards is logged, never its text.
+- **Secrets are files.** The database holds a name (1 to 128 letters, digits, `.`, `-` and `_`, not starting with a dot), checked again here so it can't leave `ERPCRAFT_SECRETS_DIR`. The file is read at each start and callback, so a changed secret needs no restart; at most 4 KiB of text, the line break at its end left out.
 
 ## Attachments
 
@@ -151,6 +165,8 @@ The binary reads the environment. The database URL holds a password: it is never
 | `ERPCRAFT_S3_PATH_STYLE` | `true` | `true` or `1` for path-style addressing (most S3-compatible services), `false` or `0` for virtual-hosted (AWS's preference) |
 | `ERPCRAFT_FILES_SWEEP` | `off` | `on` to remove from the store the content no attachment row names any more, `off` to keep it (it only takes space; switched on later, the sweep removes what was queued). On risks one case until the store fences its deletes: a store delete that lands after its lock is gone (a database session lost during it, or a delete the store applies after reporting an error or a time-out) plus an upload of identical content before it lands loses that upload's content (see "Attachments") |
 | `ERPCRAFT_MCP` | `off` | `on` to serve agents at `/mcp`, `off` to leave the path a 404 |
+| `ERPCRAFT_PUBLIC_URL` | none | The address browsers reach this server at, as an origin (`https://erp.example.com`; plain `http` only for this machine). Needed by tenants that sign in through a provider, which sends the browser back to it; without it their start is a `503` |
+| `ERPCRAFT_SECRETS_DIR` | none | A folder with one file per secret, named as a provider's settings name it; needed by the same tenants |
 
 The server refuses to start when `ERPCRAFT_DATABASE_URL` would leave this machine without naming its `sslmode` (`sslmode=verify-full`, or a weaker mode on purpose): sqlx's default, `prefer`, falls back to plaintext when TLS is declined, which would send the server's password and every row in clear. It is erpcraft-admin's rule for its own URL, the same function (erpcraft-db's `check_tls`, called through `database_options` in `src/db/url.rs`), so the details are in erpcraft-db's README: a Unix socket, `localhost` and a loopback address need no mode; a `hostaddr` parameter, or a `PGHOSTADDR` inherited from the environment, that points at another machine needs one whatever the host says; a mode only in `PGSSLMODE` or after a `#` does not count. The error names what leaves the machine, never the URL.
 
@@ -183,6 +199,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/config/limits.rs` | `RateLimits`, `RetryPolicy` and their defaults |
 | `src/config/settings.rs` | `Config`, `PoolSettings` and their defaults |
 | `src/config/mcp.rs` | `McpConfig`: whether agents are served at `/mcp`, and `ERPCRAFT_MCP` |
+| `src/config/sign_in.rs` | `SignInConfig`: this server's public address and its secrets folder, `ERPCRAFT_PUBLIC_URL` and `ERPCRAFT_SECRETS_DIR` |
 | `src/config/env.rs` | `Settings` from the environment, `SettingsError` |
 | `src/edge/mod.rs` | Re-exports the edge layer |
 | `src/edge/layer.rs` | The edge layer: request id, timeout, envelopes for bare responses, response headers; the panic response |
@@ -203,6 +220,13 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/auth/tenant.rs` | The tenant a request names in `erpcraft_api::TENANT_HEADER`, percent-decoded and looked up by name |
 | `src/auth/routes.rs` | Sign-in, refresh and sign-out |
 | `src/auth/time.rs` | ISO 8601 times from erpcraft-auth's timestamps |
+| `src/auth/provider/mod.rs` | Signing in through a provider: what each file holds |
+| `src/auth/provider/routes.rs` | What a tenant offers, the start and the finish |
+| `src/auth/provider/callback.rs` | Where the provider sends the browser back, and the word for each failure |
+| `src/auth/provider/browser.rs` | The callback's two answers: the redirect to the client, and the page |
+| `src/auth/provider/setup.rs` | A tenant's provider put together with this server's address and the secret |
+| `src/auth/provider/secret.rs` | Reading a secret from its file |
+| `src/auth/provider/failure.rs` | `ProviderFailure`: what goes wrong with a provider, and what the client is shown of it |
 | `src/rate_limit/mod.rs` | Re-exports the gates |
 | `src/rate_limit/counter.rs` | Buckets, the counter statement, `RateStatus` and its headers |
 | `src/rate_limit/gate.rs` | The record gate (authentication and the principal's limits), the address gate, and the counting and refusing they share with the agents' gates |
@@ -284,6 +308,9 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/versions_api.rs` | Versions: `ETag` on reads (by name, by id, single), creates, replaces and updates and not on lists; a matching `If-Match` writes and answers the new version; a stale one is `412` and changes nothing (by name, by id, single, delete); a malformed one is `400`; a record the caller may not read is still `404`, and so is a stale version to a caller with Write and Delete but no Read; a replay answers its first `ETag`; a body sent back with its `_links` after a linked record's rename links to the record it was read with |
 | `tests/writes_api.rs` | Idempotency: no key, a replayed retry, a reused key, concurrent requests (sent together, and a second held waiting on the first's uncommitted key by a table lock, which then replays), a failed write, a replayed delete, keys per user |
 | `tests/auth_api.rs` | Sign-in, refresh, sign-out and their refusals |
+| `tests/provider_flow.rs` | Signing in through a made-up provider: the whole flow, and each part of it wrong, spent, missing or out of reach |
+| `tests/provider_accounts.rs` | Who may sign in through a provider and who may still use a password: links, linking windows, disabled users, local administrators, two tenants |
+| `tests/common/provider_setup.rs` | The provider's rows in the database, the client and the browser of those two; the provider itself is erpcraft-oidc's test one |
 | `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
 | `tests/changes_delay.rs` | The change feed behind a long transaction: a later commit's change held back while an older transaction with an id is open, then every change once and in order after it commits (with and without a change of its own) or rolls back; a read-only `REPEATABLE READ` snapshot holds nothing back; each test prints the delay |
 | `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |

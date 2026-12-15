@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-server"
-description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
+description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in (with a password or through an organisation's OpenID Connect provider), request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +33,9 @@ erpcraft-db = { path = "../erpcraft-db" }
 erpcraft-files = { path = "../erpcraft-files" }
 # The route descriptions mounted here.
 erpcraft-meta = { path = "../erpcraft-meta" }
+# Signing in through an organisation's OpenID Connect provider: the provider's documents, the code
+# exchange and the id token's checks.
+erpcraft-oidc = { path = "../erpcraft-oidc" }
 # The change feed checks each event with the same permission calls the record store makes.
 erpcraft-permissions = { path = "../erpcraft-permissions" }
 # Create, read, change, list and delete for any record type, on the connection the server owns.
@@ -92,6 +95,11 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 ] }
 
 [dev-dependencies]
+# The made-up provider of erpcraft-oidc's tests, included unchanged: it signs its tokens with
+# `ring`, writes them in base64url and reads the code exchange's form with `url`.
+base64 = "0.23"
+ring = "0.17.14"
+url = "2.5.9"
 # The SDK's own client, against the served `/mcp`. Its reqwest transport without a TLS feature:
 # the tests speak plain HTTP on loopback.
 rmcp = { version = "3.15.0", default-features = false, features = [
@@ -103,6 +111,8 @@ rmcp = { version = "3.15.0", default-features = false, features = [
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "test-util"] }
 # The typed client, run against this server in `tests/client_feed.rs`.
 erpcraft-client = { path = "../erpcraft-client" }
+# The secrets folder of the provider sign-in tests.
+tempfile = "3.27.0"
 # A WebSocket client for the change feed's tests, over a real socket.
 tokio-tungstenite = "0.30.0"
 
@@ -120,6 +130,14 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "auth_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "provider_flow"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "provider_accounts"
 required-features = ["postgres-tests"]
 
 [[test]]

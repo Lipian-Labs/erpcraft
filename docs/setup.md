@@ -215,3 +215,101 @@ To see a tenant's keys and to shut one out at once:
 erpcraft-admin agent-key list --tenant "Acme Ltd"
 erpcraft-admin agent-key revoke --tenant "Acme Ltd" --id 3
 ```
+
+## 11. Sign in through your organisation's directory (optional)
+
+If your organisation has Microsoft Entra ID, or any other OpenID Connect provider, its people can sign in to ERPCraft with the account they already have. They sign in on the provider's own page in their browser, by the organisation's own rules (two-factor sign-in, for example), and ERPCraft never sees that password. Each user must already exist in ERPCraft (step 6). [The plan](plan.md), "Signing in through an organisation's directory", says how it works and why.
+
+The server needs an address browsers can reach, its public URL: `https://erp.example.com` below. Plain `http` is taken only for this machine (`http://127.0.0.1:8080`), to try it out.
+
+If more than one server uses the database, upgrade all of them before you set a provider. A server from before this feature can't refresh a session started through a provider, and does not know that passwords may be turned off.
+
+### Register ERPCraft at the provider
+
+In Microsoft Entra ID (the Microsoft Entra admin center, as someone who may register applications):
+
+1. Under "App registrations", make a new registration. Name it ERPCraft, and allow accounts in this organisational directory only (single tenant).
+2. For the redirect URI choose the platform "Web" and enter `https://erp.example.com/api/v1/auth/provider/callback`: your public URL and that path, exactly.
+3. From the application's overview copy two values: the Application (client) ID and the Directory (tenant) ID.
+4. Under "Certificates & secrets", make a new client secret. Copy its value now, since it is shown only once; the "Secret ID" beside it is not the secret. Note the day it expires: from that day nobody can sign in this way until there is a new one.
+5. Under "Token configuration", add the optional claim `email` for ID tokens. Add the optional claim `xms_edov` too, which says whether the email's domain is one its owner has verified; if the list does not offer it, add it to `optionalClaims.idToken` in the application's manifest. ERPCraft needs both to link each user once: without `xms_edov`, or for an email whose domain is not verified, it links nobody.
+
+The issuer is `https://login.microsoftonline.com/<Directory (tenant) ID>/v2.0`. The addresses with `common` or `organizations` in that place stand for every organisation at once and can't be used.
+
+Any other provider (Keycloak, Okta, Google Workspace, Authentik, AD FS) needs the same: a confidential web application with the authorization code flow, that redirect address, and the scopes `openid`, `email` and `profile`. Copy the client id, the client secret and the issuer, which must be written exactly as in the provider's published document (the issuer followed by `/.well-known/openid-configuration`), with or without a `/` at the end as it is there. Its ID tokens must say `email_verified: true`, or no user can be linked.
+
+### Give the server its address and the secret
+
+The database holds only the secret's name. The secret itself is a file of that name in a folder the server can read and others cannot:
+
+```sh
+sudo install -d -o root -g erpcraft -m 750 /etc/erpcraft /etc/erpcraft/secrets
+sudo install -o root -g erpcraft -m 640 /dev/null /etc/erpcraft/secrets/entra-client-secret
+sudoedit /etc/erpcraft/secrets/entra-client-secret   # paste the secret's value, and nothing else
+```
+
+Add two variables to the server's environment in step 7 and start it again:
+
+```sh
+export ERPCRAFT_PUBLIC_URL=https://erp.example.com
+export ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets
+```
+
+The file is read each time it is needed: when the secret expires, put the new one in the file and it is used at once, with no restart. With several servers, each needs both variables and the file. The server connects to the provider directly, over `https`: it ignores proxy variables such as `HTTPS_PROXY`, so its firewall must let it out to the provider.
+
+### Name the provider for the tenant
+
+Run these as in step 6, with the runner's credentials (`ERPCRAFT_ADMIN_DATABASE_URL`) and never in the server's shell:
+
+```sh
+erpcraft-admin sign-in-provider set --tenant "Acme Ltd" \
+  --issuer "https://login.microsoftonline.com/<Directory (tenant) ID>/v2.0" \
+  --client-id "<Application (client) ID>" \
+  --secret-name entra-client-secret \
+  --label "Acme account"
+erpcraft-admin sign-in-provider show --tenant "Acme Ltd"
+```
+
+The label is what people read on the sign-in button. Nothing else changes yet: passwords still work.
+
+### Link each user once
+
+ERPCraft never takes an email alone for proof of who someone is. The first time a person signs in through the provider, their account there is linked to their ERPCraft user, and only if you have opened linking for that user and the provider's email is the user's. Open it for one user or for all, and tell them to sign in within the time given (7 days unless you say otherwise):
+
+```sh
+erpcraft-admin sign-in-link open --tenant "Acme Ltd" --email ana@example.com
+erpcraft-admin sign-in-link open --tenant "Acme Ltd" --all --days 14
+```
+
+From then on the person is known by their account at the provider, whatever happens to their email there. If a link is wrong, or a person has a new account, remove the link and open linking again:
+
+```sh
+erpcraft-admin sign-in-link remove --tenant "Acme Ltd" --email ana@example.com
+```
+
+Someone told that their account is not linked had linking closed, or their email at the provider is not the one their ERPCraft user has. For any other failure look in the server's log, which has the cause under the request id.
+
+### Turn passwords off
+
+While passwords work, someone removed from the directory can still sign in with an old ERPCraft password. Once people sign in through the provider, turn passwords off for everyone but a local administrator, who can still get in when the provider is misconfigured or down. Add that user first:
+
+```sh
+erpcraft-admin local-admin add --tenant "Acme Ltd" --email admin@example.com
+erpcraft-admin local-admin list --tenant "Acme Ltd"
+erpcraft-admin password-sign-in off --tenant "Acme Ltd"
+```
+
+Sign in as the local administrator with their password once, before you need to. Give that user a long password that is used nowhere else. `password-sign-in on` takes it back, and `local-admin remove` removes a local administrator, but never the last one while passwords are off.
+
+### When someone leaves
+
+Disabling a person in the directory stops them from signing in through the provider, and a session started that way ends after 12 hours at most. It does not stop a password: while password sign-in is on, anyone who has one can still use it, and a local administrator always can. So disable the user in ERPCraft too (step 6, "Later"), which also ends their sessions at once. If they are the last local administrator, add another first: ERPCraft refuses to disable the last one while password sign-in is off.
+
+**API keys and agent keys are not sign-ins.** They go on working whatever the directory says, until they are revoked on their own (step 10 for agent keys) or their user is disabled in ERPCraft.
+
+Signing out of ERPCraft does not sign the person out at the provider. To stop using the provider for a tenant, let everybody use a password again first, since a provider can't be removed while passwords are off:
+
+```sh
+erpcraft-admin password-sign-in on --tenant "Acme Ltd"
+erpcraft-admin sign-in-provider remove --tenant "Acme Ltd"
+```

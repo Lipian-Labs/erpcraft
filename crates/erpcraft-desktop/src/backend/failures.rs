@@ -18,7 +18,8 @@ const SUCCESS: Range<u16> = 200..300;
 /// Whether a request changes anything on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// Changes nothing: sign-in and sign-out aside, a read, a list or a description.
+    /// Changes nothing: the sign-ins and sign-out aside, a read, a list, a description or the
+    /// sign-in methods.
     Read,
     /// A create, update, replace or delete: sent with an idempotency key.
     Write,
@@ -34,6 +35,9 @@ impl Kind {
             | Request::Delete { .. } => Self::Write,
             Request::SignIn(_)
             | Request::SignOut
+            | Request::SignInMethods { .. }
+            | Request::ProviderSignIn { .. }
+            | Request::CancelProviderSignIn { .. }
             | Request::RecordTypes
             | Request::Describe { .. }
             | Request::List { .. }
