@@ -16,8 +16,9 @@
 //! that value (`012` for 12) is left alone.
 //!
 //! A secret's value never comes back in a snapshot, so the model cannot say when it dropped
-//! one. A secret input is emptied whenever the screen takes a command other than an edit
-//! (sending the sign-in form takes the password with it), as the model's own form is.
+//! one. A secret input is emptied whenever the screen takes a command other than an edit or
+//! leaving a field (sending the sign-in form takes the password with it), as the model's own
+//! form is.
 
 use std::collections::HashMap;
 
@@ -176,8 +177,8 @@ fn line_form(kind: &FieldKind) -> TextForm {
     }
 }
 
-/// A text input for `field`, read in its type's text form: each edit is a `SetField`, and Enter
-/// submits the screen's form.
+/// A text input for `field`, read in its type's text form: each edit is a `SetField`, Enter
+/// submits the screen's form, and losing the focus is a `LeaveField`.
 fn line(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> Held {
     let form = line_form(&field.kind);
     let initial = text::shown_text(&field.value);
@@ -199,7 +200,7 @@ fn line(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> H
             screens.set_field(name.clone(), value, cx);
         },
     );
-    let enter = submit_on_enter(&input, window, cx);
+    let enter = enter_and_blur(&input, field.name.clone(), window, cx);
     Held {
         widget: Widget::Line(input),
         kind: field.kind.clone(),
@@ -225,19 +226,22 @@ fn edited_text(
     }
 }
 
-/// Enter in `input` submits the screen's form.
-fn submit_on_enter(
+/// Enter in `input` submits the screen's form; `input` losing the focus is a `LeaveField` for
+/// the field `name`.
+fn enter_and_blur(
     input: &Entity<InputState>,
+    name: String,
     window: &Window,
     cx: &mut Context<Screens>,
 ) -> Subscription {
     cx.subscribe_in(
         input,
         window,
-        |screens: &mut Screens, _: &Entity<InputState>, event: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                screens.submit(cx);
-            }
+        move |screens: &mut Screens, _: &Entity<InputState>, event: &InputEvent, _, cx| match event
+        {
+            InputEvent::PressEnter { .. } => screens.submit(cx),
+            InputEvent::Blur => screens.leave_field(name.clone(), cx),
+            InputEvent::Change | InputEvent::Focus => {}
         },
     )
 }

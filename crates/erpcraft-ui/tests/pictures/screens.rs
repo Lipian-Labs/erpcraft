@@ -9,11 +9,21 @@ use erpcraft_ui_model::{
 };
 use serde_json::json;
 
-use crate::snapshots::{action, company_form, company_list, field, sign_in_form};
+use crate::snapshots::{
+    action, company_form, company_list, field, sign_in_form, sign_in_with_provider,
+    waiting_for_browser,
+};
 
 /// Every screen, under the name its pictures' files start with.
-pub fn all() -> [(&'static str, Snapshot); 4] {
-    [("sign-in", sign_in()), ("home", home()), ("list", list()), ("form", form())]
+pub fn all() -> [(&'static str, Snapshot); 6] {
+    [
+        ("sign-in", sign_in()),
+        ("sign-in-provider", sign_in_with_provider()),
+        ("sign-in-browser", waiting_for_browser()),
+        ("home", home()),
+        ("list", list()),
+        ("form", form()),
+    ]
 }
 
 /// The sign-in form with the password still to type, so it cannot be sent yet.
