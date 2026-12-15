@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "erpcraft-server"
-description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in, request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
+description = "ERPCraft's HTTP API (Axum): every record type's routes, sign-in (with a password or through an organisation's OpenID Connect provider), request ids, idempotent writes, rate limits, health and readiness, the change feed (WebSocket), and the agents' endpoint (MCP)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +33,9 @@ erpcraft-db = { path = "../erpcraft-db" }
 erpcraft-files = { path = "../erpcraft-files" }
 # The route descriptions mounted here.
 erpcraft-meta = { path = "../erpcraft-meta" }
+# Signing in through an organisation's OpenID Connect provider: the provider's documents, the code
+# exchange and the id token's checks.
+erpcraft-oidc = { path = "../erpcraft-oidc" }
 # The change feed checks each event with the same permission calls the record store makes.
 erpcraft-permissions = { path = "../erpcraft-permissions" }
 # Create, read, change, list and delete for any record type, on the connection the server owns.

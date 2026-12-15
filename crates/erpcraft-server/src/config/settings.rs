@@ -10,6 +10,7 @@ use super::files::FilesConfig;
 use super::limits::{RateLimits, RetryPolicy};
 use super::mcp::McpConfig;
 use super::proxies::TrustedProxies;
+use super::sign_in::SignInConfig;
 
 /// How long one request may take, from the first byte read to the response, before it is
 /// answered `UNAVAILABLE` and its work dropped. Whether a write was kept is then unknown: a
@@ -87,6 +88,9 @@ pub struct Config {
     pub files: FilesConfig,
     /// Whether agents are served at `/mcp`; off by default.
     pub mcp: McpConfig,
+    /// This server's own address and its secrets folder, for tenants that sign in through a
+    /// provider; neither is set by default.
+    pub sign_in: SignInConfig,
 }
 
 impl Default for Config {
@@ -103,6 +107,7 @@ impl Default for Config {
             trusted_proxies: TrustedProxies::default(),
             files: FilesConfig::default(),
             mcp: McpConfig::default(),
+            sign_in: SignInConfig::default(),
         }
     }
 }

@@ -24,6 +24,8 @@
 //! - Agents are served at `/mcp` (the Model Context Protocol) when [`McpConfig`] switches it on:
 //!   nine tools, each of which makes one request to the record or meta routes in-process, under
 //!   an agent key and its user's permissions.
+//! - A tenant may sign in through its organisation's OpenID Connect provider (erpcraft-oidc),
+//!   which needs this server's address and a folder of secrets ([`SignInConfig`]).
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
 //!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
 //!   row needs any more.
@@ -54,7 +56,7 @@ pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
     CleanupConfig, Config, ContentStoreConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION, FeedConfig,
     FilesConfig, InvalidRange, IpRange, McpConfig, PoolSettings, RateLimits, RetryPolicy,
-    S3StoreConfig, Settings, SettingsError, TrustedProxies,
+    S3StoreConfig, Settings, SettingsError, SignInConfig, TrustedProxies,
 };
 pub use db::{DatabaseUrlError, connect_lazy, database_options};
 pub use idempotency::REPLAYED_HEADER;
