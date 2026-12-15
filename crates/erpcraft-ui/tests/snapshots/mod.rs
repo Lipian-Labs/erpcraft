@@ -123,7 +123,8 @@ pub fn sign_in_form() -> Snapshot {
 /// are off but for local administrators).
 pub fn sign_in_with_provider() -> Snapshot {
     let mut snapshot = sign_in_form();
-    if let Some(tenant) = snapshot.sections[0].fields.first_mut() {
+    let mut fields = snapshot.sections.iter_mut().flat_map(|section| section.fields.iter_mut());
+    if let Some(tenant) = fields.next() {
         tenant.value = json!("acme");
     }
     snapshot.actions = vec![
