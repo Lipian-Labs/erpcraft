@@ -16,8 +16,8 @@ pub(super) fn limit_key(typed: &str) -> Option<String> {
     let trimmed = typed.trim();
     let name = trimmed.split_once('\\').map_or(trimmed, |(_domain, name)| name.trim());
     let key = name.to_lowercase();
-    let is_usable = (1..=MAX_KEY_CHARS).contains(&key.chars().count())
-        && !key.chars().any(char::is_control);
+    let is_usable =
+        (1..=MAX_KEY_CHARS).contains(&key.chars().count()) && !key.chars().any(char::is_control);
     is_usable.then_some(key)
 }
 

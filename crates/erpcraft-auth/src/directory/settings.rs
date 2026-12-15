@@ -7,7 +7,9 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::new_directory::NewSignInDirectory;
 use crate::error::AuthError;
 use crate::ids::TenantId;
-use crate::provider::{ProviderFieldError, ProviderSet, directory_issuer, read_settings_for_update};
+use crate::provider::{
+    ProviderFieldError, ProviderSet, directory_issuer, read_settings_for_update,
+};
 use crate::service::AuthService;
 
 impl AuthService {

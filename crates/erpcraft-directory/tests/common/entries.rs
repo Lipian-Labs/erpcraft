@@ -125,8 +125,8 @@ pub fn guid_bytes(text: &str) -> Option<Vec<u8>> {
             })
             .collect()
     };
-    let (mut a, mut b, mut c) = (hex(*a)?, hex(*b)?, hex(*c)?);
-    let (d, e) = (hex(*d)?, hex(*e)?);
+    let (mut a, mut b, mut c) = (hex(a)?, hex(b)?, hex(c)?);
+    let (d, e) = (hex(d)?, hex(e)?);
     if [a.len(), b.len(), c.len(), d.len(), e.len()] != [4, 2, 2, 2, 6] {
         return None;
     }

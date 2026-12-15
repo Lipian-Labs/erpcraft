@@ -28,8 +28,7 @@ use directory_fixture::{
     BASE_DN, DIRECTORY_ID, DIRECTORY_ISSUER, OTHER_DIRECTORY_ID, USER_NAME, account, directory,
 };
 use provider_fixture::{
-    EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, SUBJECT, credential_refusal, identity,
-    token_refusal,
+    EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, SUBJECT, credential_refusal, identity, token_refusal,
 };
 
 const A_MINUTE: Duration = Duration::from_mins(1);
@@ -336,7 +335,8 @@ async fn a_refresh_of_a_directory_session_stops_for_the_directory() {
     assert!(refreshed.refresh_expires_at <= session.refresh_expires_at);
     // The directory said the account ended: the session goes.
     let next = refreshed.refresh_token.expose();
-    let RefreshStep::AskDirectory(asked) = f.app.refresh_unless_directory(HERE, next).await.unwrap()
+    let RefreshStep::AskDirectory(asked) =
+        f.app.refresh_unless_directory(HERE, next).await.unwrap()
     else {
         panic!("refreshed")
     };
@@ -371,10 +371,11 @@ async fn other_sessions_refresh_in_one_step_and_refused_tokens_are_refused_first
 async fn a_sign_in_under_way_keeps_the_key_and_not_what_was_typed() {
     let f = Fixture::with_directory().await;
     f.begin_directory("ACME\\Ana").await.unwrap();
-    let row: String = sqlx::query_scalar("SELECT row_to_json(d)::text FROM directory_sign_ins AS d")
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap();
+    let row: String =
+        sqlx::query_scalar("SELECT row_to_json(d)::text FROM directory_sign_ins AS d")
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
     assert!(row.contains("\"user_name\":\"ana\""), "{row}");
     assert!(!row.contains("ACME"), "the key, not what was typed: {row}");
     f.finish().await;

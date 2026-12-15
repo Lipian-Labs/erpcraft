@@ -149,7 +149,7 @@ mod tests {
             id_filter(DirectoryKind::OpenLdap, b"a*"),
             "(&(objectClass=person)(entryUUID=\\61\\2a))"
         );
-        assert!(ldap3::parse_filter(&id_filter(DirectoryKind::ActiveDirectory, &[0; 16])).is_ok());
+        assert!(ldap3::parse_filter(id_filter(DirectoryKind::ActiveDirectory, &[0; 16])).is_ok());
     }
 
     #[test]

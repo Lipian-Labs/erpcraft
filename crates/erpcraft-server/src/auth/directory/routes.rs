@@ -95,9 +95,7 @@ async fn ask_and_finish(state: &AppState, typed: Typed) -> Result<SessionTokens,
     let finished = state.auth().finish_directory_sign_in(attempt, outcome).await;
     match (finished, asked) {
         // The directory's own failure says more than "unavailable" does.
-        (Err(AuthError::DirectoryUnavailable), Err(Asked::Failed(failure))) => {
-            Err(failed(failure))
-        }
+        (Err(AuthError::DirectoryUnavailable), Err(Asked::Failed(failure))) => Err(failed(failure)),
         (finished, _) => finished.map_err(|error| from_auth(state, error)),
     }
 }

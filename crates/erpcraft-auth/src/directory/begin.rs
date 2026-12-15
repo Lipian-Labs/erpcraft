@@ -52,7 +52,7 @@ impl AuthService {
         let mut attempt = Attempt { tenant, email, client_address, now: self.now() };
         let mut tx = self.pool().begin().await?;
         let settings = self.sign_in_provider_on(&mut tx, tenant).await?;
-        let Some(settings) = settings.filter(|settings| is_directory(settings)) else {
+        let Some(settings) = settings.filter(is_directory) else {
             return Err(AuthError::NoSignInProvider);
         };
         lock(&mut tx, &attempt).await?;

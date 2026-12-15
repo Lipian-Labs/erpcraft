@@ -26,6 +26,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_native_tls::TlsAcceptor;
 
+// Not every test binary needs a CA nobody trusts.
+#[allow(unused_imports)]
 pub use certs::untrusted_ca_pem;
 
 /// Which directory the fake plays.

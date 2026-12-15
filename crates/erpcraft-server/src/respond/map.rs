@@ -353,11 +353,7 @@ mod tests {
             (ServerError::Auth(AuthError::ProviderAccountNotLinked), ErrorCode::Forbidden, 403),
             (ServerError::Auth(AuthError::NoSignInProvider), ErrorCode::NotFound, 404),
             (ServerError::Auth(AuthError::DirectoryUnavailable), ErrorCode::Unavailable, 503),
-            (
-                ServerError::SignInDirectory(DirectoryFailure::Busy),
-                ErrorCode::Unavailable,
-                503,
-            ),
+            (ServerError::SignInDirectory(DirectoryFailure::Busy), ErrorCode::Unavailable, 503),
             (ServerError::Auth(AuthError::LastLocalAdministrator), ErrorCode::Conflict, 409),
             (ServerError::Database(sqlx::Error::PoolTimedOut), ErrorCode::Unavailable, 503),
             (ServerError::Database(sqlx::Error::RowNotFound), ErrorCode::Internal, 500),

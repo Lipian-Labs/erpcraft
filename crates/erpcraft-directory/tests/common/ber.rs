@@ -96,11 +96,13 @@ pub fn constructed(class: TagClass, id: u64, inner: Vec<StructureTag>) -> Struct
 /// An `LDAPResult` as the operation `op_id` (`BindResponse` 1, `SearchResultDone` 5,
 /// `ExtendedResponse` 24) carries it.
 pub fn result(op_id: u64, code: i64, text: &str) -> StructureTag {
-    constructed(
-        TagClass::Application,
-        op_id,
-        vec![enumerated(code), octets(b""), octets(text.as_bytes())],
-    )
+    result_bytes(op_id, code, text.as_bytes())
+}
+
+/// As [`result`], with a text that need not be UTF-8, which LDAP says it is.
+pub fn result_bytes(op_id: u64, code: i64, text: &[u8]) -> StructureTag {
+    let parts = vec![enumerated(code), octets(b""), octets(text)];
+    constructed(TagClass::Application, op_id, parts)
 }
 
 /// A `SearchResultEntry`.

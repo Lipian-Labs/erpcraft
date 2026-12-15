@@ -163,9 +163,9 @@ async fn with_passwords_off_a_local_administrator_still_gets_in() {
     let (ana, _) = stage.ana_signed_in().await;
     let administrator = stage.fixture.user("admin@example.com", &["System Manager"]).await;
     stage.passwords_only_for(&administrator).await;
-    let with_password = |email: &str| {
+    let with_password = async |email: &str| {
         let body = json!({ "tenant": TENANT_NAME, "email": email, "password": PASSWORD });
-        stage.post("/api/v1/auth/sign-in", &body)
+        stage.post("/api/v1/auth/sign-in", &body).await
     };
     assert_eq!(with_password(&ana.email).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(with_password(&administrator.email).await.status, StatusCode::OK);

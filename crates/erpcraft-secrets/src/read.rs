@@ -46,7 +46,7 @@ pub async fn read_secret(folder: &Path, name: &str) -> Result<Secret, SecretErro
 /// # Errors
 /// [`SecretError`].
 pub async fn read_certificates(folder: &Path, name: &str) -> Result<Vec<u8>, SecretError> {
-    let text = read_text(folder, name, MAX_CERTIFICATE_BYTES).await?;
+    let mut text = read_text(folder, name, MAX_CERTIFICATE_BYTES).await?;
     if !text.contains(PEM_CERTIFICATE) {
         return Err(SecretError::Unusable {
             name: name.to_owned(),
