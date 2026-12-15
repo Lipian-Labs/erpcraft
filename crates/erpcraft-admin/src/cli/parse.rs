@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Reading the command line by hand: some twenty commands and a handful of options do not need a
 //! parser crate. `agent-key`'s are read in `parse/agent_key.rs`, and those about how a tenant's
-//! users sign in in `parse/sign_in.rs`. Options are `--name value` or
+//! users sign in in `parse/sign_in.rs` and `parse/directory.rs`. Options are `--name value` or
 //! `--name=value`. An error repeats only the names of known commands and options, never a word
 //! that was typed (a word in the wrong place could be a password). Help is `-h` or `--help` where
 //! a command, subcommand or option is expected; as an option's value it is just the value.
@@ -14,6 +14,7 @@ use super::command::{Command, DEFAULT_ROLE, NewAdminUser, UserRef};
 use crate::migrate::LockWait;
 
 mod agent_key;
+mod directory;
 mod sign_in;
 
 /// `migrate`'s switch.
@@ -36,8 +37,8 @@ const PASSWORD_PREFIX: &str = "--password";
 /// The words that ask for help.
 const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
-const COMMANDS: &str = "migrate, tenant, user, agent-key, sign-in-provider, password-sign-in, \
-                        local-admin, sign-in-link, help, --version";
+const COMMANDS: &str = "migrate, tenant, user, agent-key, sign-in-provider, sign-in-directory, \
+                        password-sign-in, local-admin, sign-in-link, help, --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
@@ -100,6 +101,9 @@ pub enum UsageError {
     /// An option that takes days, given something else.
     #[error("{0} takes a whole number of days, from 1 to 90")]
     NotDays(&'static str),
+    /// An option that takes a directory's kind, given something else.
+    #[error("{0} takes active-directory, openldap, freeipa or 389ds")]
+    NotDirectoryKind(&'static str),
     /// None, or both, of two options of which the command needs one.
     #[error("`{command}` needs either {options}")]
     OneOf {
@@ -192,6 +196,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         "user" => parse_user(rest),
         "agent-key" => agent_key::parse(rest),
         sign_in::PROVIDER => sign_in::parse_provider(rest),
+        directory::DIRECTORY => directory::parse(rest),
         sign_in::PASSWORDS => sign_in::parse_passwords(rest),
         sign_in::LOCAL_ADMIN => sign_in::parse_local_admin(rest),
         sign_in::LINK => sign_in::parse_link(rest),

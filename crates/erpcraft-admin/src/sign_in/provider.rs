@@ -35,6 +35,21 @@ pub async fn set_provider(
     };
     let set =
         auth.set_sign_in_provider_on(&mut tx, (tenant, &new)).await.map_err(AdminError::Auth)?;
+    audit_set(&mut tx, admin, (tenant, &set)).await?;
+    commit(tx).await?;
+    Ok(set)
+}
+
+/// The events of a provider or directory set: set or changed, unless it was so already, and one
+/// for each user whose link went with the old one.
+///
+/// # Errors
+/// [`AdminError::Audit`].
+pub(super) async fn audit_set(
+    conn: &mut PgConnection,
+    admin: &Admin,
+    (tenant, set): (TenantId, &ProviderSet),
+) -> Result<(), AdminError> {
     let issuer = set.settings.issuer.as_str();
     let change = match set.change {
         ProviderChange::Set => Some(SignInChange::ProviderSet { issuer }),
@@ -42,14 +57,13 @@ pub async fn set_provider(
         ProviderChange::Unchanged => None,
     };
     if let Some(change) = change {
-        audit(&mut tx, admin, (tenant, change)).await?;
+        audit(&mut *conn, admin, (tenant, change)).await?;
     }
-    audit_unlinked(&mut tx, admin, (tenant, &set.unlinked)).await?;
-    commit(tx).await?;
-    Ok(set)
+    audit_unlinked(conn, admin, (tenant, &set.unlinked)).await
 }
 
-/// The provider of the tenant named `tenant`, if it has one.
+/// The provider of the tenant named `tenant`, if it has one: an OpenID Connect provider or a
+/// directory.
 ///
 /// # Errors
 /// [`AdminError::UnknownTenant`], [`AdminError::Auth`], what the set-up check refuses, or
@@ -65,7 +79,7 @@ pub async fn show_provider(
     Ok(settings)
 }
 
-/// Removes the provider of the tenant named `tenant`, with every link to it.
+/// Removes the provider of the tenant named `tenant`, of either kind, with every link to it.
 ///
 /// # Errors
 /// [`AdminError::UnknownTenant`], [`AdminError::Auth`] (no provider, or password sign-in is off),

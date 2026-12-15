@@ -37,9 +37,26 @@ Usage:
       The secret name is the name the server finds the client secret by; the secret itself is
       never given here. The label is what the button says after \"Sign in with\". Another issuer
       removes every link to the old one.
+  erpcraft-admin sign-in-directory set --tenant <name> --kind <kind> --server <host[:port]>...
+                                       [--start-tls] --base-dn <dn> --bind-dn <dn>
+                                       --secret-name <name> [--ca-name <name>] [--label <label>]
+      Let the tenant's users sign in with their directory's user name and password, in place of
+      any provider. The kind is active-directory, openldap, freeipa or 389ds. Each --server is
+      tried in order (1 to 5; port 636, or 389 with --start-tls); name each as its certificate
+      does. --bind-dn is a read-only service account; the server reads its password from the file
+      named by --secret-name in ERPCRAFT_SECRETS_DIR, and the CA certificates (PEM) the servers'
+      certificates must chain to from the file named by --ca-name (without it, the system's).
+  erpcraft-admin sign-in-directory check --tenant <name> [--user <user name>]
+      Try every server: reached, certificate trusted, service account signed in, base DN found,
+      and what to change where it failed. With --user, also whether the directory has one entry
+      for that user name, with a stable id and one email, not disabled, expired or locked, and
+      whether a user of the tenant has that email. Reads ERPCRAFT_SECRETS_DIR as the server does
+      and changes nothing; exits 1 when sign-in could not work.
   erpcraft-admin sign-in-provider show --tenant <name>
+      The provider's or directory's settings; never a secret, only the names it is found by.
   erpcraft-admin sign-in-provider remove --tenant <name>
-      Refused while password sign-in is off. Every link goes with it.
+      Removes the provider or directory. Refused while password sign-in is off. Every link goes
+      with it.
   erpcraft-admin password-sign-in off --tenant <name>
       Only the local administrators may use a password, and everybody else's password sessions
       end. It needs a provider, and a local administrator who is enabled, has a password and is a
@@ -63,6 +80,9 @@ The database URL is read from ERPCRAFT_ADMIN_DATABASE_URL, never from an argumen
 be the migration runner: a superuser, or a role that owns the database and its schema and holds
 erpcraft_owner WITH SET TRUE (docs/setup.md). A URL to another machine must name its sslmode
 (sslmode=verify-full, or a weaker mode on purpose).
+
+No command takes a provider's client secret or a directory's password: they are files in the
+server's ERPCRAFT_SECRETS_DIR, named by --secret-name.
 
 The password of `user create` and `user reset-password` is asked for at the terminal, twice,
 without echo; when standard input is not a terminal, it is its first line. Never an argument or an
