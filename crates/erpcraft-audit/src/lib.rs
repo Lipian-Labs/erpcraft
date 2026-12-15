@@ -22,6 +22,9 @@
 //!   [`record_agent_key_by_operator`] write the rows of an [`Operator`]: a person at the machine
 //!   running the set-up program, with no ERPCraft user signed in. The row names the program as
 //!   its system actor and the operating-system account that ran it.
+//! - [`record_sign_in_change_by_operator`] writes the same kind of row for a change to how a
+//!   tenant's users sign in: its provider, its password rule, its local administrators, a user's
+//!   link.
 //!
 //! The table, its insert-only trigger, the grants and the design for lawful erasure are in
 //! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
@@ -32,6 +35,7 @@
 mod error;
 mod hide;
 mod operator;
+mod operator_sign_in;
 mod read;
 mod security;
 mod single;
@@ -43,6 +47,7 @@ pub use operator::{
     UNKNOWN_OS_USER, record_agent_key_by_operator, record_by_operator,
     record_password_set_by_operator, record_tenant_created,
 };
+pub use operator_sign_in::{SignInChange, record_sign_in_change_by_operator};
 pub use read::{
     DEFAULT_LIMIT, HistoryEntry, HistoryRequest, MAX_LIMIT, Page, StoredActor, history,
 };

@@ -9,5 +9,5 @@ mod revoke;
 pub(crate) mod status;
 
 pub use issue::SessionTokens;
-pub(crate) use issue::{SessionStart, start_session};
-pub(crate) use revoke::revoke_user_sessions;
+pub(crate) use issue::{SessionStart, StartedWith, start_session};
+pub(crate) use revoke::{revoke_password_sessions, revoke_provider_sessions, revoke_user_sessions};

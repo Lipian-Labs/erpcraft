@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the command line asks for, once read.
 
+use super::sign_in_command::SignInCommand;
 use crate::migrate::LockWait;
 
 /// The role a new user gets when `--role` is not given.
@@ -37,6 +38,8 @@ pub enum Command {
     UserResetPassword(UserRef),
     /// `agent-key ...`.
     AgentKey(AgentKeyCommand),
+    /// `sign-in-provider ...`, `password-sign-in ...`, `local-admin ...` and `sign-in-link ...`.
+    SignIn(SignInCommand),
 }
 
 /// What `agent-key` is asked to do.
