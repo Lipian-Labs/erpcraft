@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Opening linking for a user, and removing a link: an administrator's part of tying an account at
 //! the provider to a user. The link itself is made by the user's own sign-in (`accept.rs`), while
-//! a window is open. Written only as the tables' owner, inside the caller's transaction.
+//! a window is open. Written only as the tables' owner, inside the caller's transaction. Opening
+//! takes the provider's lock (`lock.rs`), so no window outlives the provider it was opened for.
 
 use std::time::Duration;
 
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use super::lock::lock_provider;
 use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::{Principal, TenantId, UserId};
@@ -16,8 +18,6 @@ use crate::sign_in::lock_user;
 
 /// The longest window linking may be opened for: 90 days.
 pub const MAX_LINK_WINDOW: Duration = Duration::from_hours(2160);
-
-const HAS_PROVIDER: &str = "SELECT EXISTS (SELECT FROM sign_in_providers WHERE tenant_id = $1)";
 
 /// Opens, or opens again, a window from `$2` to `$3` for user `$4` of tenant `$1`, or for every
 /// one of its enabled users when `$4` is NULL; only for those with no link yet.
@@ -66,9 +66,9 @@ impl AuthService {
         lifetime: Duration,
     ) -> Result<Timestamp, AuthError> {
         let conn: &mut PgConnection = tx;
-        ensure_provider(&mut *conn, tenant).await?;
         let principal = Principal { tenant_id: tenant, user_id: user };
         lock_user(&mut *conn, principal).await?.ok_or(AuthError::NotFound)?;
+        ensure_provider(&mut *conn, tenant).await?;
         let (opened, expires_at) = self.open_links(conn, (tenant, Some(user)), lifetime).await?;
         if opened.is_empty() {
             return Err(AuthError::ProviderAccountLinked);
@@ -137,10 +137,10 @@ impl AuthService {
     }
 }
 
+/// Makes sure `tenant` has a provider, and keeps it until the caller's transaction ends: a removal
+/// or a change waits, and then deletes the windows this one opened.
 async fn ensure_provider(conn: &mut PgConnection, tenant: TenantId) -> Result<(), AuthError> {
-    let has_provider: bool =
-        sqlx::query_scalar(HAS_PROVIDER).bind(tenant.0).fetch_one(conn).await?;
-    if has_provider { Ok(()) } else { Err(AuthError::NoSignInProvider) }
+    lock_provider(conn, tenant).await?.map(|_| ()).ok_or(AuthError::NoSignInProvider)
 }
 
 /// Runs `statement`, a delete of what one user has; whether they had any.

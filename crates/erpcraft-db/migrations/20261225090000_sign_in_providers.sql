@@ -41,7 +41,12 @@
 -- - `lock_sign_in_provider` gives a sign-in the tenant's issuer and password rule with the row
 --   share-locked, so turning passwords off, or removing the provider, waits for a sign-in under
 --   way and then revokes its session. The application role may not lock the row itself (that needs
---   UPDATE), hence the SECURITY DEFINER function.
+--   UPDATE), hence the SECURITY DEFINER function. A tenant with no provider has no such row, so the
+--   function share-locks the tenant's own row first, and the first provider's insert updates that
+--   row (`sign_in_providers_wait_for_sign_ins`): a password sign-in that found no provider ends
+--   before there is one, and turning passwords off then revokes its session. An update and not a
+--   lock, for the reason given above. Removing a provider takes the provider's row alone, which a
+--   sign-in under way holds.
 -- - Grants: the application role reads the settings, the administrators, the windows and the
 --   links. It inserts links, and inserts, reads and deletes the two short-lived kinds of row. It
 --   cannot change a provider, the password rule, the administrators, a window or an existing link:
@@ -263,14 +268,28 @@ CREATE FUNCTION provider_links_need_open_window() RETURNS trigger
     END
     $$;
 
--- The issuer and the password rule of tenant `for_tenant`'s provider, its row share-locked until
--- the transaction ends; no row when it has none.
+-- Makes a tenant's first provider wait for the sign-ins under way that found none (see the head of
+-- this file).
+CREATE FUNCTION sign_in_providers_wait_for_sign_ins() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    AS $$
+    BEGIN
+        UPDATE tenants AS t SET name = t.name WHERE t.id = NEW.tenant_id;
+        RETURN NEW;
+    END
+    $$;
+
+-- The issuer and the password rule of tenant `for_tenant`'s provider, its row and the tenant's
+-- share-locked until the transaction ends; no row when it has none. The second statement sees what
+-- committed while the first waited.
 CREATE FUNCTION lock_sign_in_provider(for_tenant bigint)
     RETURNS TABLE (issuer text, password_sign_in boolean)
     LANGUAGE sql
     VOLATILE
     SECURITY DEFINER
     AS $$
+        SELECT t.id FROM tenants AS t WHERE t.id = for_tenant FOR SHARE;
         SELECT p.issuer::text, p.password_sign_in
           FROM sign_in_providers AS p
          WHERE p.tenant_id = for_tenant
@@ -288,6 +307,7 @@ BEGIN
         'keep_local_administrator()',
         'sign_in_providers_keep()',
         'provider_links_need_open_window()',
+        'sign_in_providers_wait_for_sign_ins()',
         'lock_sign_in_provider(bigint)'
     ] LOOP
         EXECUTE format(
@@ -301,10 +321,14 @@ REVOKE EXECUTE ON FUNCTION
     keep_local_administrator(),
     sign_in_providers_keep(),
     provider_links_need_open_window(),
+    sign_in_providers_wait_for_sign_ins(),
     lock_sign_in_provider(bigint)
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lock_sign_in_provider(bigint) TO erpcraft_app;
 
+CREATE TRIGGER sign_in_providers_wait_for_sign_ins
+    BEFORE INSERT ON sign_in_providers
+    FOR EACH ROW EXECUTE FUNCTION sign_in_providers_wait_for_sign_ins();
 CREATE TRIGGER sign_in_providers_insert_keeps_local_administrator
     AFTER INSERT ON sign_in_providers
     FOR EACH ROW WHEN (NOT NEW.password_sign_in)

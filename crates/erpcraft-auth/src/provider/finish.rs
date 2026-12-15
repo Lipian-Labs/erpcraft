@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Turning a one-time code into a session.
 //!
-//! The code is deleted by the statement that reads it, committed on its own, so it works once: a
-//! wrong verifier, or a failure after it, spends it too, and the user signs in again. The user is
-//! then looked at again as `sign_in/recheck.rs` does, their row and the provider's locked: a user
-//! disabled, a link removed or a provider changed since the code was made starts no session, and
-//! one that comes after waits and revokes the session.
+//! Everything is one transaction. The code is looked up for its user, then the user's row and the
+//! provider's are locked as `sign_in/recheck.rs` does, and only then is the code deleted, by the
+//! statement that reads it. Removing a link deletes its codes under the same user lock, and
+//! changing or removing the provider deletes them under the provider's, so a code that is still
+//! there under both was made under the link there is now: one whose link went meanwhile is
+//! refused, even if the user was linked again to another account.
+//!
+//! A code works once: a refusal commits too, so a wrong verifier spends it, and the user signs in
+//! again. Only a failure of the database leaves it as it was, until it expires. Whoever comes
+//! after, to disable the user, remove the link or change the provider, waits and revokes the
+//! session.
 
 use sqlx::PgConnection;
 use subtle::ConstantTimeEq;
 
-use super::lock::lock_provider;
+use super::lock::{LockedProvider, lock_provider};
 use super::types::FinishProvider;
 use crate::clock::Timestamp;
 use crate::error::{AuthError, TokenRefusal};
@@ -20,9 +26,13 @@ use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
 use crate::sign_in::lock_user;
 use crate::token::{PROVIDER_SESSION_LIFETIME, TokenHash, TokenKind};
 
+/// Whose code of tenant `$1` hashes to `$2`.
+const FIND_CODE: &str =
+    "SELECT user_id FROM provider_sign_in_codes WHERE tenant_id = $1 AND code_hash = $2";
+
 const TAKE_CODE: &str = "DELETE FROM provider_sign_in_codes \
       WHERE tenant_id = $1 AND code_hash = $2 \
-     RETURNING user_id, client_challenge::text, (extract(epoch FROM expires_at) * 1000000)::bigint";
+     RETURNING client_challenge::text, (extract(epoch FROM expires_at) * 1000000)::bigint";
 
 /// Whether user `$2` of tenant `$1` is linked to an account at issuer `$3`.
 const IS_LINKED: &str = "SELECT EXISTS ( \
@@ -33,20 +43,34 @@ impl AuthService {
     /// at most 12 hours from now however often it is refreshed.
     ///
     /// # Errors
-    /// [`AuthError::TokenRefused`]: `Unknown` for a code never given out, used already or given
-    /// with the wrong verifier, `Expired`, `UserDisabled`, `Revoked` when the link or the provider
-    /// is gone. Or [`AuthError::Database`], [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
+    /// [`AuthError::TokenRefused`]: `Unknown` for a code never given out, used already, given with
+    /// the wrong verifier or gone with its link, `Expired`, `UserDisabled`, `Revoked` when there
+    /// is no link or provider. Or [`AuthError::Database`], [`AuthError::Random`],
+    /// [`AuthError::TimeOutOfRange`].
     pub async fn finish_provider_sign_in(
         &self,
         tenant: TenantId,
         finish: FinishProvider<'_>,
     ) -> Result<SessionTokens, AuthError> {
-        let now = self.now();
-        let user_id = self.take_code((tenant, now), &finish).await?;
-        let principal = Principal { tenant_id: tenant, user_id };
+        let unknown = || AuthError::TokenRefused(TokenRefusal::Unknown);
+        let hash =
+            TokenHash::of_presented(TokenKind::ProviderCode, finish.code).ok_or_else(unknown)?;
         let mut tx = self.pool().begin().await?;
-        let verdict = recheck_linked(&mut tx, principal).await?;
-        verdict.map_err(AuthError::TokenRefused)?;
+        let user_id = find_code(&mut tx, (tenant, &hash)).await?.ok_or_else(unknown)?;
+        let principal = Principal { tenant_id: tenant, user_id };
+        let is_enabled = lock_user(&mut tx, principal).await?.ok_or_else(unknown)?;
+        let provider = lock_provider(&mut tx, tenant).await?;
+        // Read after the locks: waiting for them may have outlasted the code.
+        let now = self.now();
+        let mut verdict = take_code(&mut tx, (tenant, &hash, now), finish.code_verifier).await?;
+        if verdict.is_ok() {
+            verdict = may_sign_in(&mut tx, (principal, is_enabled), provider).await?;
+        }
+        if let Err(refusal) = verdict {
+            // The code stays spent.
+            tx.commit().await?;
+            return Err(AuthError::TokenRefused(refusal));
+        }
         let started = StartedWith::Provider { ends_at: later(now, PROVIDER_SESSION_LIFETIME)? };
         let client_address = finish.client_address;
         let start = SessionStart { principal, client_address, now, started };
@@ -54,47 +78,53 @@ impl AuthService {
         tx.commit().await?;
         Ok(tokens)
     }
-
-    /// Spends the code and gives its user, if it is one, in time, and the verifier is the one its
-    /// sign-in began with.
-    async fn take_code(
-        &self,
-        (tenant, now): (TenantId, Timestamp),
-        finish: &FinishProvider<'_>,
-    ) -> Result<UserId, AuthError> {
-        let refused = AuthError::TokenRefused;
-        let hash = TokenHash::of_presented(TokenKind::ProviderCode, finish.code)
-            .ok_or_else(|| refused(TokenRefusal::Unknown))?;
-        let row: Option<(i64, String, i64)> = sqlx::query_as(TAKE_CODE)
-            .bind(tenant.0)
-            .bind(hash.to_bytes())
-            .fetch_optional(self.pool())
-            .await?;
-        let (user, challenge, expires_at) = row.ok_or_else(|| refused(TokenRefusal::Unknown))?;
-        let presented = erpcraft_api::code_challenge(finish.code_verifier);
-        let is_the_clients: bool = presented.as_bytes().ct_eq(challenge.as_bytes()).into();
-        if !is_the_clients {
-            return Err(refused(TokenRefusal::Unknown));
-        }
-        if now >= Timestamp::from_unix_micros(expires_at) {
-            return Err(refused(TokenRefusal::Expired));
-        }
-        Ok(UserId(user))
-    }
 }
 
-/// Whether `principal` may still sign in through the tenant's provider, their row and the
-/// provider's locked until the caller's transaction ends.
-async fn recheck_linked(
+/// The user the code hashing to `hash` was made for, if there is such a code.
+async fn find_code(
     conn: &mut PgConnection,
-    principal: Principal,
+    (tenant, hash): (TenantId, &TokenHash),
+) -> Result<Option<UserId>, AuthError> {
+    let user: Option<i64> = sqlx::query_scalar(FIND_CODE)
+        .bind(tenant.0)
+        .bind(hash.to_bytes())
+        .fetch_optional(conn)
+        .await?;
+    Ok(user.map(UserId))
+}
+
+/// Spends the code: whether it was still there, the verifier is the one its sign-in began with,
+/// and it is in time at `now`.
+async fn take_code(
+    conn: &mut PgConnection,
+    (tenant, hash, now): (TenantId, &TokenHash, Timestamp),
+    code_verifier: &str,
 ) -> Result<Result<(), TokenRefusal>, AuthError> {
-    match lock_user(&mut *conn, principal).await? {
-        Some(true) => {}
-        Some(false) => return Ok(Err(TokenRefusal::UserDisabled)),
-        None => return Ok(Err(TokenRefusal::Unknown)),
+    let row: Option<(String, i64)> =
+        sqlx::query_as(TAKE_CODE).bind(tenant.0).bind(hash.to_bytes()).fetch_optional(conn).await?;
+    let Some((challenge, expires_at)) = row else {
+        return Ok(Err(TokenRefusal::Unknown));
+    };
+    let presented = erpcraft_api::code_challenge(code_verifier);
+    let is_the_clients: bool = presented.as_bytes().ct_eq(challenge.as_bytes()).into();
+    if !is_the_clients {
+        return Ok(Err(TokenRefusal::Unknown));
     }
-    let Some(provider) = lock_provider(&mut *conn, principal.tenant_id).await? else {
+    let is_in_time = now < Timestamp::from_unix_micros(expires_at);
+    Ok(if is_in_time { Ok(()) } else { Err(TokenRefusal::Expired) })
+}
+
+/// Whether `principal`, whose row and whose tenant's `provider` are locked, may still sign in
+/// through it.
+async fn may_sign_in(
+    conn: &mut PgConnection,
+    (principal, is_enabled): (Principal, bool),
+    provider: Option<LockedProvider>,
+) -> Result<Result<(), TokenRefusal>, AuthError> {
+    if !is_enabled {
+        return Ok(Err(TokenRefusal::UserDisabled));
+    }
+    let Some(provider) = provider else {
         return Ok(Err(TokenRefusal::Revoked));
     };
     let is_linked: bool = sqlx::query_scalar(IS_LINKED)

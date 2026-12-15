@@ -5,8 +5,9 @@
 //! The lock (`lock_sign_in_provider`, in the migration) holds until the caller's transaction ends.
 //! Turning passwords off, changing the provider and removing it update or delete that row first
 //! and revoke sessions after, so they wait for a sign-in under way and then revoke its session;
-//! a sign-in that waited for them reads the row as they left it. The user's row is always locked
-//! before this one.
+//! a sign-in that waited for them reads the row as they left it. A tenant with no provider has no
+//! such row: the same function locks the tenant's own row too, which its first provider waits for.
+//! The user's row is always locked before these.
 
 use sqlx::PgConnection;
 

@@ -86,7 +86,6 @@ impl AuthService {
     ) -> Result<IssuedToken, AuthError> {
         let email = identity.verified_email.as_deref().and_then(|text| Email::parse(text).ok());
         let account = Account { tenant: pending.tenant, identity, email };
-        let now = self.now();
         let mut tx = self.pool().begin().await?;
         let found = match find_candidate(&mut tx, &account).await? {
             Some(user) => {
@@ -105,6 +104,8 @@ impl AuthService {
         if !is_enabled {
             return Err(AuthError::InvalidCredentials(CredentialRefusal::UserDisabled));
         }
+        // Read after the locks: waiting for them may have outlasted the window.
+        let now = self.now();
         ensure_linked(&mut tx, &account, (user, now)).await?;
         let code =
             issue_code(&mut tx, (account.tenant, user, now), &pending.client_challenge).await?;

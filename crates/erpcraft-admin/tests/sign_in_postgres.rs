@@ -160,7 +160,10 @@ async fn a_provider_is_set_shown_changed_and_removed_each_change_with_its_event(
     assert_eq!(again.change, ProviderChange::Unchanged);
     let renamed = ProviderRequest { label: Some("Acme".to_owned()), ..provider(ISSUER) };
     let changed = set_provider(&f.admin, &renamed).await.unwrap();
-    assert_eq!(changed.change, ProviderChange::Changed);
+    assert_eq!(
+        (changed.change, changed.settings.label.as_str()),
+        (ProviderChange::Changed, "Acme")
+    );
     assert_eq!(show_provider(&f.admin, TENANT_NAME).await.unwrap(), Some(changed.settings));
     let removed = remove_provider(&f.admin, TENANT_NAME).await.unwrap();
     assert_eq!((removed.issuer.as_str(), removed.unlinked.len()), (ISSUER, 0));
