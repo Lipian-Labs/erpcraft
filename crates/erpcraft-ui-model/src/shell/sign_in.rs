@@ -10,13 +10,21 @@
 //! names the tenant it was asked for. With a provider, the form offers "Sign in with <provider>"
 //! beside the password, first when the tenant has turned passwords off (a local administrator
 //! still signs in with one). That sign-in waits for the browser, and Cancel gives it up.
+//!
+//! When the tenant's provider is an LDAP directory (#103) there is no browser: the email field
+//! is labelled "Email or user name", and "Sign in with <directory>" sends that field and the
+//! password to the server, which checks them against the directory. It is enabled, as the
+//! password's button is, once all three fields are filled; Enter does it then. "Sign in with
+//! password" goes on using the same two fields. The password is emptied when either is sent, so
+//! it is gone whatever the answer; a refusal, "not linked", the rate limit and "unavailable" each
+//! have their own text.
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
 
 use crate::{
     Action, ActionState, Answer, CommandError, Credentials, Failure, FieldState, Request,
-    RequestId, Route, SectionState, SignInMethods, SignInProvider, Snapshot,
+    RequestId, Route, SectionState, SignInMethods, SignInProvider, SignInProviderKind, Snapshot,
 };
 
 use super::home::HomeScreen;
@@ -38,6 +46,9 @@ const TENANT_MAX_LENGTH: u16 = 140;
 const EMAIL_MAX_LENGTH: u16 = 254;
 /// The longest password the form takes, in characters (erpcraft-auth's `MAX_PASSWORD_CHARS`).
 const PASSWORD_MAX_LENGTH: u16 = 128;
+/// The longest password a directory is asked about, in bytes (erpcraft-directory's
+/// `MAX_PASSWORD_BYTES`); the field takes as many characters when the tenant has a directory.
+const DIRECTORY_PASSWORD_MAX_LENGTH: u16 = 1_024;
 
 /// What the form shows of one of its fields besides the value.
 struct Spec {
@@ -105,13 +116,18 @@ impl SignInScreen {
 
     /// What the form shows.
     pub(super) fn snapshot(&self) -> Snapshot {
+        let email_label =
+            if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
+        let password_spec = Spec { max_length: self.password_max_length(), ..PASSWORD_SPEC };
+        let password = field(&password_spec, &self.password.0);
         let fields = vec![
             field(&TENANT_SPEC, &self.tenant),
-            field(&EMAIL_SPEC, &self.email),
+            FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
             FieldState {
                 value: Value::Null,
                 secret: true,
-                ..field(&PASSWORD_SPEC, &self.password.0)
+                error: password.error.clone().or_else(|| self.password_bytes_error()),
+                ..password
             },
         ];
         Snapshot {
@@ -127,19 +143,26 @@ impl SignInScreen {
 
     /// Sign in, enabled once all three fields hold text that fits. With a provider known for
     /// the tenant in the field, also "Sign in with <provider>", first when only local
-    /// administrators may use a password. Cancel while the browser is out.
+    /// administrators may use a password: through the browser, always enabled, or with the
+    /// directory, enabled as the password's is. Cancel while the browser is out.
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
-        let password = offer(Action::SignIn, self.credentials().is_some(), busy);
+        let is_filled = self.credentials().is_some();
+        let password = offer(Action::SignIn, is_filled, busy);
         let mut actions = match self.provider() {
             None => vec![password],
             Some((methods, provider)) => {
                 let password =
                     ActionState { label: text::SIGN_IN_WITH_PASSWORD.to_owned(), ..password };
-                let with_provider = ActionState {
-                    label: text::sign_in_with(&provider.label),
-                    ..offer(Action::SignInWithProvider, true, busy)
+                let way = match provider.kind {
+                    SignInProviderKind::Browser => offer(Action::SignInWithProvider, true, busy),
+                    SignInProviderKind::Directory => {
+                        let is_filled = self.directory_credentials().is_some();
+                        offer(Action::SignInWithDirectory, is_filled, busy)
+                    }
                 };
+                let with_provider =
+                    ActionState { label: text::sign_in_with(&provider.label), ..way };
                 if methods.password {
                     vec![password, with_provider]
                 } else {
@@ -214,10 +237,19 @@ impl SignInScreen {
             Action::SignInWithProvider => {
                 let tenant = self
                     .provider()
+                    .filter(|(_, provider)| matches!(provider.kind, SignInProviderKind::Browser))
                     .and_then(|_| tenant_name(&self.tenant))
                     .ok_or(CommandError::NotAvailable(action))?;
                 self.status.info(text::PROVIDER_WAITING);
                 Ask::new(Purpose::ProviderSignIn, Request::ProviderSignIn { tenant })
+            }
+            Action::SignInWithDirectory => {
+                let credentials = self
+                    .directory_credentials()
+                    .filter(|_| self.has_directory())
+                    .ok_or(CommandError::NotAvailable(action))?;
+                self.status.notice = None;
+                Ask::new(Purpose::DirectorySignIn, Request::DirectorySignIn(credentials))
             }
             _ => return Err(CommandError::NotAvailable(action)),
         };
@@ -239,7 +271,10 @@ impl SignInScreen {
     /// Reads the answer to a sign-in or the sign-out.
     pub(super) fn answer(&mut self, purpose: Purpose, outcome: Result<Answer, Failure>) -> Next {
         match (purpose, outcome) {
-            (Purpose::SignIn | Purpose::ProviderSignIn, Ok(Answer::SignedIn)) => {
+            (
+                Purpose::SignIn | Purpose::ProviderSignIn | Purpose::DirectorySignIn,
+                Ok(Answer::SignedIn),
+            ) => {
                 let ask = Ask::new(Purpose::RecordTypes, Request::RecordTypes);
                 Next::Replace(Screen::Home(HomeScreen::default()), Some(ask))
             }
@@ -256,6 +291,13 @@ impl SignInScreen {
                 }
                 Next::Stay(None)
             }
+            (Purpose::DirectorySignIn, Err(Failure::Refused(error))) => {
+                match text::directory_error(error.code) {
+                    Some(said) => self.status.error(said),
+                    None => self.status.error(error.message),
+                }
+                Next::Stay(None)
+            }
             (_, outcome) => {
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
@@ -263,13 +305,38 @@ impl SignInScreen {
         }
     }
 
-    /// The three fields as credentials, when each holds text that fits.
+    /// The three fields as credentials for ERPCraft's own password, when each holds text that fits.
     fn credentials(&self) -> Option<Credentials> {
+        self.credentials_up_to(PASSWORD_MAX_LENGTH)
+    }
+
+    /// The three fields as credentials for the directory, whose passwords may be longer and are
+    /// measured in bytes.
+    fn directory_credentials(&self) -> Option<Credentials> {
+        self.credentials_up_to(DIRECTORY_PASSWORD_MAX_LENGTH).filter(|credentials| {
+            credentials.password.len() <= usize::from(DIRECTORY_PASSWORD_MAX_LENGTH)
+        })
+    }
+
+    fn credentials_up_to(&self, password_max_length: u16) -> Option<Credentials> {
         Some(Credentials {
             tenant: tenant_name(&self.tenant)?,
             email: filled_text(&self.email, EMAIL_MAX_LENGTH)?,
-            password: filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?,
+            password: filled_text(&self.password.0, password_max_length)?,
         })
+    }
+
+    /// How many characters the password field takes: a directory's passwords may be longer.
+    fn password_max_length(&self) -> u16 {
+        if self.has_directory() { DIRECTORY_PASSWORD_MAX_LENGTH } else { PASSWORD_MAX_LENGTH }
+    }
+
+    /// Why a directory cannot be asked about a password that has few enough characters, but too
+    /// many bytes: letters beyond the plain ones take two to four each.
+    fn password_bytes_error(&self) -> Option<String> {
+        let bytes = self.password.0.as_str().map_or(0, str::len);
+        let is_too_long = bytes > usize::from(DIRECTORY_PASSWORD_MAX_LENGTH);
+        (self.has_directory() && is_too_long).then(|| text::PASSWORD_TOO_MANY_BYTES.to_owned())
     }
 
     /// The provider of the tenant the field names now, with that tenant's methods, if the
@@ -282,6 +349,12 @@ impl SignInScreen {
         }
         let provider = known.methods.provider.as_ref()?;
         Some((&known.methods, provider))
+    }
+
+    /// Whether the tenant the field names signs in with a directory, as the server said.
+    fn has_directory(&self) -> bool {
+        self.provider()
+            .is_some_and(|(_, provider)| matches!(provider.kind, SignInProviderKind::Directory))
     }
 
     /// Whether the form waits for the browser to come back.

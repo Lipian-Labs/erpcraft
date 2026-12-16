@@ -4,9 +4,8 @@
 
 use erpcraft_api::{ApiError, ErrorCode};
 use erpcraft_oidc::{OidcError, OidcErrorKind};
+use erpcraft_secrets::SecretError;
 use thiserror::Error;
-
-use super::secret::SecretError;
 
 /// What the client sees while the provider is out of reach.
 const UNREACHABLE_MESSAGE: &str =
@@ -19,6 +18,10 @@ const NOT_SET_UP_MESSAGE: &str = "Signing in through your organisation is not se
 /// Why the provider could not be used.
 #[derive(Debug, Error)]
 pub(crate) enum ProviderFailure {
+    /// The tenant's provider is a directory, which is not signed in at in the browser; only
+    /// reached when it was changed during a sign-in.
+    #[error("the tenant's sign-in provider is a directory, not an OpenID Connect provider")]
+    NotOpenIdConnect,
     /// The server does not know its own address, which the provider sends the browser back to.
     #[error("a tenant has a sign-in provider, but ERPCRAFT_PUBLIC_URL is not set")]
     NoPublicUrl,
@@ -64,6 +67,7 @@ mod tests {
         for failure in [
             ProviderFailure::NoPublicUrl,
             ProviderFailure::NoSecretsFolder,
+            ProviderFailure::NotOpenIdConnect,
             ProviderFailure::Secret(SecretError::BadName),
             ProviderFailure::Oidc(OidcError::ClientRefused),
         ] {

@@ -6,6 +6,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crate::clock::Timestamp;
+use crate::directory::DirectorySettings;
 use crate::ids::TenantId;
 
 /// The claim of the provider's ID token that names an account for good.
@@ -34,21 +35,83 @@ impl SubjectClaim {
     }
 }
 
-/// A tenant's provider.
+/// A tenant's provider: an OpenID Connect provider or an LDAP directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInProviderSettings {
-    /// The provider's issuer URL, exactly as its ID tokens carry it.
+    /// What ties account links to the provider: an OpenID Connect provider's issuer URL, exactly as
+    /// its ID tokens carry it, or `ldap:` and a directory's base DN in lower case.
     pub issuer: String,
-    /// ERPCraft's registration at the provider.
-    pub client_id: String,
-    /// The name the server looks the client secret up by; never the secret.
+    /// The name the server looks the secret up by (the client secret, or the directory's service
+    /// account password); never the secret.
     pub secret_name: String,
     /// What people call the provider.
     pub label: String,
-    /// The claim that names an account.
-    pub subject_claim: SubjectClaim,
     /// Whether everybody may sign in with a password, or only the local administrators.
     pub password_sign_in: bool,
+    /// Which kind of provider it is, with the settings only that kind has.
+    pub kind: ProviderKind,
+}
+
+impl SignInProviderSettings {
+    /// Whether the two would ask the same directory or provider in the same way: the same issuer,
+    /// secret and kind with its settings. The label and the password rule play no part.
+    pub(crate) fn asks_as(&self, other: &Self) -> bool {
+        self.issuer == other.issuer
+            && self.secret_name == other.secret_name
+            && self.kind == other.kind
+    }
+
+    /// The directory's settings, when the provider is a directory.
+    #[must_use]
+    pub const fn directory(&self) -> Option<&DirectorySettings> {
+        match &self.kind {
+            ProviderKind::Directory(directory) => Some(directory),
+            ProviderKind::OpenIdConnect { .. } => None,
+        }
+    }
+}
+
+/// Which kind of provider a tenant has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// An OpenID Connect provider: the person signs in at it in their browser.
+    OpenIdConnect {
+        /// ERPCraft's registration at the provider.
+        client_id: String,
+        /// The claim that names an account.
+        subject_claim: SubjectClaim,
+    },
+    /// An LDAP directory: the person types their directory name and password into ERPCraft.
+    Directory(DirectorySettings),
+}
+
+impl ProviderKind {
+    /// The `sign_in_providers.kind` column's value.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::OpenIdConnect { .. } => "oidc",
+            Self::Directory(_) => "ldap",
+        }
+    }
+
+    /// The claim that names an account, for an OpenID Connect provider.
+    #[must_use]
+    pub const fn subject_claim(&self) -> Option<SubjectClaim> {
+        match self {
+            Self::OpenIdConnect { subject_claim, .. } => Some(*subject_claim),
+            Self::Directory(_) => None,
+        }
+    }
+
+    /// Whether an account's id at `self` is its id at `other` too, given the same issuer: the same
+    /// claim, or a directory of the same kind, since each kind has an id attribute of its own.
+    pub(crate) fn names_accounts_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Directory(one), Self::Directory(two)) => one.kind == two.kind,
+            _ => self.subject_claim() == other.subject_claim(),
+        }
+    }
 }
 
 /// What a sign-in through the provider starts from: the client's side of it, and the provider's

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Running a command about how a tenant's users sign in, and writing its result lines.
 
-use erpcraft_auth::{LocalAdministrator, ProviderChange, ProviderSet, SignInProviderSettings};
+use erpcraft_auth::{
+    LocalAdministrator, ProviderChange, ProviderKind, ProviderSet, SignInProviderSettings,
+};
 
+use super::check_lines::check_lines;
+use super::directory::{check_directory, set_directory};
 use super::link::{OpenedLinks, open_links, remove_link};
 use super::local_admin::{add_local_admin, list_local_admins, remove_local_admin};
 use super::provider::{remove_provider, set_password_sign_in, set_provider, show_provider};
@@ -14,7 +18,8 @@ use crate::output::Output;
 use crate::time::iso_8601;
 use crate::user::Switched;
 
-/// Runs `command` and writes its result to `output`.
+/// Runs `command` and writes its result to `output`. `sign-in-directory check` exits with
+/// [`Exit::Failure`] after its lines when sign-in could not work.
 ///
 /// # Errors
 /// As the command's own function, or [`AdminError::Output`].
@@ -23,10 +28,18 @@ pub(crate) async fn run(
     command: &SignInCommand,
     output: &mut Output<'_>,
 ) -> Result<Exit, AdminError> {
-    for line in lines(admin, command).await? {
+    let (lines, exit) = match command {
+        SignInCommand::CheckDirectory(request) => {
+            let check = check_directory(admin, request).await?;
+            let exit = if check.can_sign_in() { Exit::Success } else { Exit::Failure };
+            (check_lines(&check), exit)
+        }
+        command => (lines(admin, command).await?, Exit::Success),
+    };
+    for line in lines {
         output.line(&line).map_err(AdminError::Output)?;
     }
-    Ok(Exit::Success)
+    Ok(exit)
 }
 
 /// Runs `command` and gives its result lines.
@@ -35,6 +48,11 @@ async fn lines(admin: &Admin, command: &SignInCommand) -> Result<Vec<String>, Ad
         SignInCommand::SetProvider(request) => {
             vec![set_line(&request.tenant, &set_provider(admin, request).await?)]
         }
+        SignInCommand::SetDirectory(request) => {
+            vec![set_line(&request.tenant, &set_directory(admin, request).await?)]
+        }
+        // `run` writes the check's lines itself, for its exit code.
+        SignInCommand::CheckDirectory(_) => Vec::new(),
         SignInCommand::ShowProvider { tenant } => {
             shown_lines(tenant, show_provider(admin, tenant).await?.as_ref())
         }
@@ -87,20 +105,40 @@ fn set_line(tenant: &str, set: &ProviderSet) -> String {
     }
 }
 
-/// `sign-in-provider show`: one setting a line, its name, a tab and its value.
+/// `sign-in-provider show`: one setting a line, its name, a tab and its value; each kind's own
+/// settings, and never a secret, only the names it is found by.
 fn shown_lines(tenant: &str, settings: Option<&SignInProviderSettings>) -> Vec<String> {
     let Some(settings) = settings else {
         return vec![format!("tenant {tenant} has no sign-in provider")];
     };
     let passwords = if settings.password_sign_in { "on" } else { "off" };
-    vec![
-        format!("issuer\t{}", settings.issuer),
-        format!("client-id\t{}", settings.client_id),
-        format!("secret-name\t{}", settings.secret_name),
-        format!("label\t{}", settings.label),
-        format!("account-claim\t{}", settings.subject_claim.as_str()),
-        format!("password-sign-in\t{passwords}"),
-    ]
+    let mut lines = match &settings.kind {
+        ProviderKind::OpenIdConnect { client_id, subject_claim } => vec![
+            "kind\topenid-connect".to_owned(),
+            format!("issuer\t{}", settings.issuer),
+            format!("client-id\t{client_id}"),
+            format!("secret-name\t{}", settings.secret_name),
+            format!("account-claim\t{}", subject_claim.as_str()),
+        ],
+        ProviderKind::Directory(directory) => {
+            let mut lines = vec![
+                "kind\tdirectory".to_owned(),
+                format!("directory\t{}", directory.kind.as_str()),
+                format!("security\t{}", directory.security.as_str()),
+            ];
+            lines.extend(directory.servers.iter().map(|server| format!("server\t{server}")));
+            lines.extend([
+                format!("base-dn\t{}", directory.base_dn),
+                format!("bind-dn\t{}", directory.bind_dn),
+                format!("secret-name\t{}", settings.secret_name),
+                format!("ca-name\t{}", directory.ca_name.as_deref().unwrap_or("none")),
+            ]);
+            lines
+        }
+    };
+    lines.push(format!("label\t{}", settings.label));
+    lines.push(format!("password-sign-in\t{passwords}"));
+    lines
 }
 
 /// The line `password-sign-in` ends with.
@@ -161,13 +199,18 @@ fn listed_line(listed: &LocalAdministrator) -> String {
 /// The line `sign-in-link open` ends with.
 fn opened_line(request: &OpenLinkRequest, opened: &OpenedLinks) -> Result<String, AdminError> {
     let (tenant, until) = (&request.tenant, iso_8601(opened.expires_at)?);
-    Ok(match &request.email {
-        Some(email) => format!(
+    Ok(match (&request.email, &request.directory_user) {
+        (Some(email), Some(_)) => format!(
+            "linking is open for {} in tenant {tenant} until {until}, for the directory account \
+             named alone: their next sign-in with it links them",
+            email.trim().to_lowercase()
+        ),
+        (Some(email), None) => format!(
             "linking is open for {} in tenant {tenant} until {until}: their next sign-in through \
              the provider links them",
             email.trim().to_lowercase()
         ),
-        None => format!(
+        (None, _) => format!(
             "linking is open for {} user(s) with no link in tenant {tenant} until {until}: the \
              next sign-in of each through the provider links them",
             opened.users.len()
@@ -191,18 +234,22 @@ fn unlinked_line(named: &UserRef, switched: &Switched) -> String {
 #[cfg(test)]
 mod tests {
     use erpcraft_auth::clock::Timestamp;
-    use erpcraft_auth::{SubjectClaim, UserId};
+    use erpcraft_auth::{
+        DirectoryKind, DirectorySecurity, DirectorySettings, SubjectClaim, UserId,
+    };
 
     use super::*;
 
     fn settings() -> SignInProviderSettings {
         SignInProviderSettings {
             issuer: "https://id.example".to_owned(),
-            client_id: "erpcraft".to_owned(),
             secret_name: "acme".to_owned(),
             label: "Acme account".to_owned(),
-            subject_claim: SubjectClaim::Sub,
             password_sign_in: false,
+            kind: ProviderKind::OpenIdConnect {
+                client_id: "erpcraft".to_owned(),
+                subject_claim: SubjectClaim::Sub,
+            },
         }
     }
 
@@ -232,12 +279,46 @@ mod tests {
         assert_eq!(
             shown_lines("Acme", Some(&settings())),
             [
+                "kind\topenid-connect",
                 "issuer\thttps://id.example",
                 "client-id\terpcraft",
                 "secret-name\tacme",
-                "label\tAcme account",
                 "account-claim\tsub",
+                "label\tAcme account",
                 "password-sign-in\toff",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_directory_is_shown_with_its_own_settings_and_no_secret() {
+        let directory = DirectorySettings {
+            kind: DirectoryKind::ActiveDirectory,
+            security: DirectorySecurity::Ldaps,
+            servers: vec!["dc1.example.com".to_owned(), "dc2.example.com:636".to_owned()],
+            base_dn: "DC=example,DC=com".to_owned(),
+            bind_dn: "CN=erpcraft-reader,DC=example,DC=com".to_owned(),
+            ca_name: None,
+        };
+        let settings = SignInProviderSettings {
+            password_sign_in: true,
+            kind: ProviderKind::Directory(directory),
+            ..settings()
+        };
+        assert_eq!(
+            shown_lines("Acme", Some(&settings)),
+            [
+                "kind\tdirectory",
+                "directory\tactive-directory",
+                "security\tldaps",
+                "server\tdc1.example.com",
+                "server\tdc2.example.com:636",
+                "base-dn\tDC=example,DC=com",
+                "bind-dn\tCN=erpcraft-reader,DC=example,DC=com",
+                "secret-name\tacme",
+                "ca-name\tnone",
+                "label\tAcme account",
+                "password-sign-in\ton",
             ]
         );
     }
@@ -261,7 +342,12 @@ mod tests {
         // 2026-01-15T09:30:00Z (the derivation is in erpcraft-server's `auth/time.rs`).
         let expires_at = Timestamp::from_unix_micros(1_768_469_400_000_000);
         let opened = OpenedLinks { users: vec![UserId(7), UserId(8)], expires_at };
-        let all = OpenLinkRequest { tenant: "Acme".to_owned(), email: None, days: 7 };
+        let all = OpenLinkRequest {
+            tenant: "Acme".to_owned(),
+            email: None,
+            directory_user: None,
+            days: 7,
+        };
         let line = opened_line(&all, &opened).unwrap();
         let expected = "linking is open for 2 user(s) with no link in tenant Acme until \
                         2026-01-15T09:30:00Z";
@@ -269,5 +355,8 @@ mod tests {
         let one = OpenLinkRequest { email: Some(" Ana@Example.com".to_owned()), ..all };
         let line = opened_line(&one, &opened).unwrap();
         assert!(line.starts_with("linking is open for ana@example.com in tenant Acme"), "{line}");
+        let named = OpenLinkRequest { directory_user: Some("ana".to_owned()), ..one };
+        let line = opened_line(&named, &opened).unwrap();
+        assert!(line.contains("for the directory account named alone"), "{line}");
     }
 }

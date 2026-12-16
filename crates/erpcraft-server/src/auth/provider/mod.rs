@@ -7,15 +7,14 @@
 //! - `callback.rs`: where the provider sends the browser back.
 //! - `browser.rs`: the callback's two answers: a redirect to the client on the person's own
 //!   machine, and a small page for when there is no client to send the browser to.
-//! - `setup.rs`: a tenant's provider put together with this server's address and the secret.
-//! - `secret.rs`: reading a secret from its file.
+//! - `setup.rs`: a tenant's provider put together with this server's address and the secret
+//!   (read by erpcraft-secrets).
 //! - `failure.rs`: what goes wrong between this server and a provider.
 
 mod browser;
 mod callback;
 mod failure;
 mod routes;
-mod secret;
 mod setup;
 
 pub(crate) use failure::ProviderFailure;

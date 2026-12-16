@@ -6,12 +6,14 @@ use erpcraft_audit::AuditLogError;
 use erpcraft_auth::AuthError;
 use erpcraft_db::{RemoteEndpoint, TlsCheckError};
 use erpcraft_meta::MetaError;
+use erpcraft_secrets::SecretError;
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 
 use crate::cli::UsageError;
 use crate::connect::DATABASE_URL_VAR;
 use crate::exit::Exit;
+use crate::operator::SECRETS_DIR_VAR;
 use crate::password::PasswordError;
 use crate::privileges::MissingPrivilege;
 
@@ -173,6 +175,53 @@ pub enum AdminError {
     /// erpcraft-auth refused the user or the password, or failed.
     #[error(transparent)]
     Auth(AuthError),
+    /// `sign-in-directory check` or `sign-in-link open --directory-user` without the folder of
+    /// secrets.
+    #[error(
+        "{var} is not set: asking the directory needs the service account's password from that \
+         folder, as the server does",
+        var = SECRETS_DIR_VAR
+    )]
+    SecretsDirMissing,
+    /// The service account's password or the CA certificates could not be read; the error names
+    /// the secret, never its contents or the folder.
+    #[error(transparent)]
+    Secret(SecretError),
+    /// The tenant's sign-in provider is not a directory, or it has none.
+    #[error("the tenant {0:?} has no sign-in directory; set one with `sign-in-directory set`")]
+    NoDirectory(String),
+    /// `sign-in-directory check --user` or `sign-in-link open --directory-user` with
+    /// a name sign-in refuses before it asks any directory.
+    #[error(
+        "the directory user name is not one anybody can sign in with: it is empty, too long (at most 140 \
+         characters after a `DOMAIN\\`, 256 in all) or holds a control character"
+    )]
+    DirectoryUserName,
+    /// `sign-in-link open --directory-user` for a name the directory has no one usable entry for,
+    /// or no server answered.
+    #[error(
+        "the directory account was not found, so linking was not opened; run `sign-in-directory \
+         check --user` with the same name to see why"
+    )]
+    DirectoryAccountNotFound,
+    /// `sign-in-link open --directory-user` while somebody changed the tenant's directory.
+    #[error(
+        "the tenant's directory was changed meanwhile, so linking was not opened; run it again"
+    )]
+    DirectoryChanged,
+    /// `sign-in-link open --directory-user` with an account that could not become the user's.
+    #[error(
+        "the directory account does not go with this user, so linking was not opened: its mail \
+         is not the user's email, or it is linked to another user; run `sign-in-directory check \
+         --user` with the same name to see which"
+    )]
+    DirectoryAccountMismatch,
+    /// The stored settings name a directory kind or a security this program does not know.
+    #[error(
+        "the stored directory settings name a kind or security this program does not know; is \
+         the program older than the database?"
+    )]
+    DirectoryUnknown,
     /// A result or the usage could not be written to standard output.
     #[error("standard output could not be written")]
     Output(#[source] std::io::Error),

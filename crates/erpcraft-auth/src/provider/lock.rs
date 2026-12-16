@@ -7,7 +7,8 @@
 //! and revoke sessions after, so they wait for a sign-in under way and then revoke its session;
 //! a sign-in that waited for them reads the row as they left it. A tenant with no provider has no
 //! such row: the same function locks the tenant's own row too, which its first provider waits for.
-//! The user's row is always locked before these.
+//! The user's row is always locked before these, and so are the advisory locks of a sign-in's name
+//! and address.
 
 use sqlx::PgConnection;
 
@@ -24,7 +25,7 @@ const IS_LOCAL_ADMIN: &str = "SELECT EXISTS ( \
 
 /// What a sign-in needs of the tenant's provider.
 #[derive(Debug)]
-pub(super) struct LockedProvider {
+pub(crate) struct LockedProvider {
     pub(super) issuer: String,
     pub(super) password_sign_in: bool,
 }
@@ -34,7 +35,7 @@ pub(super) struct LockedProvider {
 ///
 /// # Errors
 /// [`AuthError::Database`].
-pub(super) async fn lock_provider(
+pub(crate) async fn lock_provider(
     conn: &mut PgConnection,
     tenant: TenantId,
 ) -> Result<Option<LockedProvider>, AuthError> {

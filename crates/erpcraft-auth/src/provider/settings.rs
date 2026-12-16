@@ -6,14 +6,17 @@
 //!   and work only on a connection acting as the tables' owner (`erpcraft-admin`'s).
 //! - Another issuer, or another claim, names other accounts: the links made for the old one, the
 //!   open windows and the sessions started through it go. Another client id, secret name or label
-//!   leaves them, since the accounts are the same.
+//!   leaves them, since the accounts are the same. A directory's issuer is made from its base DN,
+//!   and each kind has ids of its own, so the same holds for directories: another base or kind
+//!   loses the links, other servers, another service account or CA keep them.
 //! - Passwords can be turned off only while the tenant keeps a local administrator who could use
 //!   one; Postgres decides that (`keep_local_administrator`), under a lock on the provider's row.
 
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::new_provider::NewSignInProvider;
-use super::types::{SignInProviderSettings, SubjectClaim};
+use super::stored::{Lock, Write, read_settings, remove_directory, write_settings};
+use super::types::SignInProviderSettings;
 use crate::error::AuthError;
 use crate::ids::{TenantId, UserId};
 use crate::service::{AuthService, guarded_write, is_refused_by};
@@ -21,23 +24,6 @@ use crate::session::{revoke_password_sessions, revoke_provider_sessions};
 
 /// The constraint that keeps a provider while passwords are off.
 const KEEP_PROVIDER: &str = "sign_in_providers_keep";
-
-const READ: &str = "SELECT issuer::text, client_id::text, secret_name::text, label::text, \
-            subject_claim::text, password_sign_in \
-       FROM sign_in_providers WHERE tenant_id = $1";
-
-/// As [`READ`], the row locked against every sign-in and every other change.
-const READ_FOR_UPDATE: &str = "SELECT issuer::text, client_id::text, secret_name::text, \
-            label::text, subject_claim::text, password_sign_in \
-       FROM sign_in_providers WHERE tenant_id = $1 FOR UPDATE";
-
-const INSERT: &str = "INSERT INTO sign_in_providers \
-       (tenant_id, issuer, client_id, secret_name, label, subject_claim) \
-     VALUES ($1, $2, $3, $4, $5, $6)";
-
-const UPDATE: &str = "UPDATE sign_in_providers \
-        SET issuer = $2, client_id = $3, secret_name = $4, label = $5, subject_claim = $6 \
-      WHERE tenant_id = $1";
 
 const DELETE: &str = "DELETE FROM sign_in_providers WHERE tenant_id = $1 RETURNING issuer::text";
 
@@ -54,8 +40,8 @@ const DELETE_UNDER_WAY: [&str; 3] = [
     "DELETE FROM provider_sign_in_codes WHERE tenant_id = $1",
 ];
 
-/// A row of [`READ`].
-type SettingsRow = (String, String, String, String, String, bool);
+/// The sign-ins a directory is being asked about: one that finds its row gone starts no session.
+const DELETE_ASKED: &str = "DELETE FROM directory_sign_ins WHERE tenant_id = $1";
 
 /// What setting a provider did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,9 +96,7 @@ impl AuthService {
         conn: &mut PgConnection,
         tenant: TenantId,
     ) -> Result<Option<SignInProviderSettings>, AuthError> {
-        let row: Option<SettingsRow> =
-            sqlx::query_as(READ).bind(tenant.0).fetch_optional(conn).await?;
-        Ok(row.map(settings_of))
+        read_settings(conn, (tenant, Lock::None)).await
     }
 
     /// Sets `tenant`'s provider, as the tables' owner, inside the caller's transaction. The
@@ -128,22 +112,39 @@ impl AuthService {
         (tenant, new): (TenantId, &NewSignInProvider<'_>),
     ) -> Result<ProviderSet, AuthError> {
         let conn: &mut PgConnection = tx;
-        let row: Option<SettingsRow> =
-            sqlx::query_as(READ_FOR_UPDATE).bind(tenant.0).fetch_optional(&mut *conn).await?;
-        let Some(old) = row.map(settings_of) else {
-            let settings = new.check(None).map_err(AuthError::InvalidProvider)?;
-            write_settings(conn, INSERT, (tenant, &settings)).await?;
-            let change = ProviderChange::Set;
-            return Ok(ProviderSet { settings, change, unlinked: Vec::new() });
+        let old = read_settings(&mut *conn, (tenant, Lock::ForUpdate)).await?;
+        let settings = new.check(old.as_ref()).map_err(AuthError::InvalidProvider)?;
+        self.store_settings(conn, (tenant, old), settings).await
+    }
+
+    /// Stores `settings` as `tenant`'s provider, whose settings were `old` when its row was read
+    /// locked for update, inside the caller's transaction: what setting a provider of either kind
+    /// comes to once its settings are checked. With another issuer, claim or kind of directory, the
+    /// links, windows and provider sessions of the old one go.
+    ///
+    /// # Errors
+    /// [`AuthError::Database`].
+    pub(crate) async fn store_settings(
+        &self,
+        conn: &mut PgConnection,
+        (tenant, old): (TenantId, Option<SignInProviderSettings>),
+        settings: SignInProviderSettings,
+    ) -> Result<ProviderSet, AuthError> {
+        let Some(old) = old else {
+            write_settings(conn, (tenant, Write::Insert), &settings).await?;
+            return Ok(ProviderSet { settings, change: ProviderChange::Set, unlinked: Vec::new() });
         };
-        let settings = new.check(Some(&old)).map_err(AuthError::InvalidProvider)?;
         if settings == old {
             let change = ProviderChange::Unchanged;
             return Ok(ProviderSet { settings, change, unlinked: Vec::new() });
         }
-        write_settings(&mut *conn, UPDATE, (tenant, &settings)).await?;
+        write_settings(&mut *conn, (tenant, Write::Update), &settings).await?;
+        if !settings.asks_as(&old) {
+            // Also when these settings come back before the old directory has answered.
+            sqlx::query(DELETE_ASKED).bind(tenant.0).execute(&mut *conn).await?;
+        }
         let names_same_accounts =
-            settings.issuer == old.issuer && settings.subject_claim == old.subject_claim;
+            settings.issuer == old.issuer && settings.kind.names_accounts_as(&old.kind);
         let unlinked = if names_same_accounts {
             Vec::new()
         } else {
@@ -174,6 +175,9 @@ impl AuthService {
             }
             Err(error) => return Err(AuthError::Database(error)),
         };
+        // After the provider's row, so a refusal above has changed nothing.
+        remove_directory(&mut *conn, tenant).await?;
+        sqlx::query(DELETE_ASKED).bind(tenant.0).execute(&mut *conn).await?;
         let unlinked = self.forget_accounts(conn, tenant).await?;
         Ok(ProviderRemoved { issuer, unlinked })
     }
@@ -222,37 +226,5 @@ impl AuthService {
         }
         revoke_provider_sessions(conn, (tenant, None), self.now()).await?;
         Ok(unlinked.into_iter().map(UserId).collect())
-    }
-}
-
-/// Runs `statement` ([`INSERT`] or [`UPDATE`]) with `settings`, but for the password rule.
-async fn write_settings(
-    conn: &mut PgConnection,
-    statement: &'static str,
-    (tenant, settings): (TenantId, &SignInProviderSettings),
-) -> Result<(), AuthError> {
-    sqlx::query(statement)
-        .bind(tenant.0)
-        .bind(&settings.issuer)
-        .bind(&settings.client_id)
-        .bind(&settings.secret_name)
-        .bind(&settings.label)
-        .bind(settings.subject_claim.as_str())
-        .execute(conn)
-        .await?;
-    Ok(())
-}
-
-fn settings_of(
-    (issuer, client_id, secret_name, label, claim, password_sign_in): SettingsRow,
-) -> SignInProviderSettings {
-    let subject_claim = SubjectClaim::from_column(&claim);
-    SignInProviderSettings {
-        issuer,
-        client_id,
-        secret_name,
-        label,
-        subject_claim,
-        password_sign_in,
     }
 }

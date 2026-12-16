@@ -2,6 +2,8 @@
 //! Every text the screens show that does not come from the server or a record type, in one
 //! place, so a translation later has one file to replace.
 
+use erpcraft_api::ErrorCode;
+
 use crate::{Action, ProviderSignInError};
 
 use super::value_check::Issue;
@@ -14,6 +16,9 @@ pub(super) const HOME_TITLE: &str = "Record types";
 pub(super) const TENANT_LABEL: &str = "Tenant";
 /// The sign-in form's email field.
 pub(super) const EMAIL_LABEL: &str = "Email";
+/// The sign-in form's email field when the tenant signs in with a directory, which takes the
+/// directory's user name too.
+pub(super) const EMAIL_OR_USER_NAME_LABEL: &str = "Email or user name";
 /// The sign-in form's password field.
 pub(super) const PASSWORD_LABEL: &str = "Password";
 /// The home table's first column: a record type's label.
@@ -96,6 +101,29 @@ pub(super) fn provider_error(error: ProviderSignInError) -> &'static str {
     }
 }
 
+/// What the form says when the server refused a sign-in with the directory, by the refusal's
+/// code; `None` for a code with no text of its own here, whose message the server's is.
+pub(super) fn directory_error(code: ErrorCode) -> Option<&'static str> {
+    Some(match code {
+        ErrorCode::Unauthenticated => {
+            "The user name or password is wrong, or the account may not sign in now. Check them and try again."
+        }
+        ErrorCode::Forbidden => {
+            "Your directory account and password are right, but the account is not linked to a user here. Ask an administrator to link your account, then sign in again."
+        }
+        ErrorCode::RateLimited => {
+            "Too many sign-in attempts. Wait a few minutes before trying again: each wrong password also counts towards your directory's own lock-out."
+        }
+        ErrorCode::Unavailable => {
+            "Your organisation's directory could not be reached or did not answer as it should. Try again later; a local administrator can still sign in with a password."
+        }
+        ErrorCode::NotFound => {
+            "This tenant no longer signs in with a directory. Sign in with a password, or ask an administrator."
+        }
+        _ => return None,
+    })
+}
+
 /// An action's label, as a button shows it.
 pub(super) fn action_label(action: Action) -> &'static str {
     match action {
@@ -111,8 +139,13 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::Retry => "Try again",
         Action::SignInWithProvider => "Sign in with your organisation",
         Action::Cancel => "Cancel",
+        Action::SignInWithDirectory => "Sign in with your directory",
     }
 }
+
+/// The password field's error when a directory's limit, which is in bytes, is passed.
+pub(super) const PASSWORD_TOO_MANY_BYTES: &str =
+    "This password is too long for a directory sign-in.";
 
 /// Why a field's type does not take what it holds, as the field's error shows it.
 pub(super) fn issue_text(issue: Issue) -> String {

@@ -22,7 +22,7 @@
 use erpcraft_api::{ApiError, FieldKind, RecordTypeDescription, RecordTypeSummary};
 /// How a tenant signs in, and why a sign-in through its provider came back without a code.
 /// Re-exported from `erpcraft-api`.
-pub use erpcraft_api::{ProviderSignInError, SignInMethods, SignInProvider};
+pub use erpcraft_api::{ProviderSignInError, SignInMethods, SignInProvider, SignInProviderKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -221,6 +221,10 @@ pub enum Action {
     SignInWithProvider,
     /// Stop waiting for the browser: the sign-in through the provider is given up.
     Cancel,
+    /// Sign in with the tenant's LDAP directory, with the form's user name and password; no
+    /// browser. Its label names the directory ("Sign in with Contoso"). Enter on the sign-in
+    /// form does this action when the form offers it enabled.
+    SignInWithDirectory,
 }
 
 /// What a user, or anything standing in for one, can do.
@@ -376,6 +380,11 @@ pub enum Request {
         /// The tenant's name.
         tenant: String,
     },
+    /// Sign in with the tenant's directory: the form's tenant, its second field (the directory
+    /// user name, or an email, as typed: the `email` field here) and its password. Answered with
+    /// [`Answer::SignedIn`], or [`Failure::Refused`] with the server's code: `UNAUTHENTICATED`,
+    /// `FORBIDDEN` (the account goes with no user), `NOT_FOUND`, `RATE_LIMITED`, `UNAVAILABLE`.
+    DirectorySignIn(Credentials),
     /// Give up the [`Request::ProviderSignIn`] numbered `sign_in`: stop waiting for the
     /// browser, exchange no code, and end a session its exchange may already have made. The
     /// screen has stopped waiting for it already, so its answer, and this one's, are dropped.
@@ -481,7 +490,8 @@ pub enum Event {
 /// What a successful request gave, one variant per [`Request`] that gives something.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// [`Request::SignIn`] or [`Request::ProviderSignIn`] worked. The tokens stay with the
+    /// [`Request::SignIn`], [`Request::ProviderSignIn`] or [`Request::DirectorySignIn`] worked.
+    /// The tokens stay with the
     /// client: the shell never sees them.
     SignedIn,
     /// [`Request::SignInMethods`].

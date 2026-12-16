@@ -9,6 +9,9 @@ mod password_check;
 mod pending;
 mod recheck;
 
+pub(crate) use attempts::{
+    Attempt, Outcome, limit_refusal, lock, lock_address, record, under_way_since,
+};
 pub use flow::SignIn;
 pub use password_check::{CurrentPassword, PasswordCheck, VerifiedPassword};
 pub use pending::PendingRefusal;

@@ -17,6 +17,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::directory_sign_in::SignInProviderKind;
+
 /// Which ways a tenant signs in: `POST` with [`SignInMethodsRequest`], answered with
 /// [`SignInMethods`].
 pub const SIGN_IN_METHODS_PATH: &str = "/api/v1/auth/methods";
@@ -69,6 +71,10 @@ pub struct SignInMethods {
 pub struct SignInProvider {
     /// What people call it: the form offers "Sign in with <label>".
     pub label: String,
+    /// How it is used: in the browser, or with a directory name and password typed into the
+    /// form. An answer without it (a server from before directories) is a browser provider.
+    #[serde(default)]
+    pub kind: SignInProviderKind,
 }
 
 /// What a client sends to start a sign-in through the tenant's provider.
@@ -255,6 +261,20 @@ mod tests {
         }
         assert_eq!(ProviderSignInError::NotLinked.as_str(), "not_linked");
         assert_eq!(ProviderSignInError::from_word("Refused"), None);
+    }
+
+    #[test]
+    fn a_provider_without_a_kind_is_a_browser_provider() {
+        let old: SignInMethods =
+            serde_json::from_str(r#"{"password":true,"provider":{"label":"Contoso"}}"#).unwrap();
+        let provider = old.provider.unwrap();
+        assert_eq!(provider.label, "Contoso");
+        assert_eq!(provider.kind, SignInProviderKind::Browser);
+        let label = "Contoso".to_owned();
+        let directory = SignInProvider { label, kind: SignInProviderKind::Directory };
+        let written = serde_json::to_string(&directory).unwrap();
+        assert_eq!(written, r#"{"label":"Contoso","kind":"directory"}"#);
+        assert_eq!(serde_json::from_str::<SignInProvider>(&written).unwrap(), directory);
     }
 
     #[test]

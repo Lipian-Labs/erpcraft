@@ -29,4 +29,26 @@ pub enum ProviderFieldError {
     /// The label is empty, too long or holds a control character.
     #[error("the label must be 1 to 60 characters, with no line break or other control character")]
     Label,
+    /// A directory's servers are none, too many, or one is not `host` or `host:port`.
+    #[error(
+        "give 1 to 5 servers, each a host name or IPv4 address with an optional port from 1 to \
+         65535 (`dc1.example.com`, `dc1.example.com:3269`), with no `ldap://` in front; IPv6 \
+         addresses are not supported"
+    )]
+    Servers,
+    /// A directory's base DN has another shape.
+    #[error(
+        "the base DN must be 1 to 250 characters with at least one `=` (`DC=example,DC=com`), no \
+         space at either end and no line break or other control character"
+    )]
+    BaseDn,
+    /// The DN of a directory's service account has another shape.
+    #[error(
+        "the service account's DN must be 1 to 250 characters with at least one `=`, no space at \
+         either end and no line break or other control character"
+    )]
+    BindDn,
+    /// The name of a directory's file of certificates has another shape.
+    #[error("the CA file's name must be 1 to 63 of a-z, 0-9, `-` and `_`")]
+    CaName,
 }

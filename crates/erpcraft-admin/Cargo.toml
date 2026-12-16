@@ -28,8 +28,13 @@ erpcraft-auth = { path = "../erpcraft-auth" }
 erpcraft-core = { path = "../erpcraft-core" }
 # The migrations (`MIGRATOR`).
 erpcraft-db = { path = "../erpcraft-db" }
+# `sign-in-directory check`: the same LDAP client the server signs people in with.
+erpcraft-directory = { path = "../erpcraft-directory" }
 # The error a record-type definition is refused with (`MetaError`).
 erpcraft-meta = { path = "../erpcraft-meta" }
+# `sign-in-directory check` reads the service account's password and the CA certificates from the
+# folder of secrets by the same rules as the server.
+erpcraft-secrets = { path = "../erpcraft-secrets" }
 # The times `agent-key list` shows, in ISO 8601, with the version and features erpcraft-server has.
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 # The password prompt without echo, on Linux, macOS and Windows (Apache-2.0).
@@ -53,10 +58,17 @@ tokio = { version = "1.54.1", features = ["macros", "rt"] }
 zeroize = "1.8.2"
 
 [dev-dependencies]
+# erpcraft-directory's fake directory (`tests/directory_postgres.rs` includes it): its BER, its
+# certificates and its TLS.
+bytes = "1.12.2"
 # The code challenge of the sign-ins the tests make through a provider.
 erpcraft-api = { path = "../erpcraft-api" }
-# The shared migrated-database helper from erpcraft-db's tests needs tokio's lock.
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+lber = "0.5.1"
+rcgen = "0.14.12"
+# The shared migrated-database helper from erpcraft-db's tests needs tokio's lock; the fake
+# directory needs the rest.
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-native-tls = "0.3.1"
 
 [[test]]
 name = "admin_postgres"
@@ -72,6 +84,10 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "sign_in_postgres"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "directory_postgres"
 required-features = ["postgres-tests"]
 
 [lints]

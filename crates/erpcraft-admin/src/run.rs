@@ -4,6 +4,7 @@
 //! own standard streams and terminal.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use sqlx::Connection as _;
 use sqlx::postgres::PgPool;
@@ -31,6 +32,9 @@ pub struct Invocation {
     /// The operating-system account's name, from the environment (`operator::os_user_from`);
     /// empty when the environment names none.
     pub os_user: String,
+    /// The value of `ERPCRAFT_SECRETS_DIR`, if set: `sign-in-directory check` and
+    /// `sign-in-link open --directory-user` read it.
+    pub secrets_dir: Option<OsString>,
 }
 
 /// Where the run writes, and where a password is typed.
@@ -73,7 +77,8 @@ async fn execute(invocation: Invocation, console: &mut Console<'_>) -> Result<Ex
         command => {
             let operator = operator_named(&invocation.os_user)?;
             let pool = connect(options_from(invocation.database_url)?).await?;
-            let admin = Admin { pool, operator };
+            let secrets_dir = invocation.secrets_dir.map(PathBuf::from);
+            let admin = Admin { pool, operator, secrets_dir };
             let result = dispatch(&admin, command, console).await;
             admin.pool.close().await;
             result
@@ -239,6 +244,7 @@ mod tests {
             args: args.iter().map(OsString::from).collect(),
             database_url: None,
             os_user: "ana".to_owned(),
+            secrets_dir: None,
         };
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         let exit = runtime.block_on(run(invocation, &mut console));

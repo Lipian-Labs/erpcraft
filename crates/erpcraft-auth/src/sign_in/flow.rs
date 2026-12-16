@@ -224,6 +224,8 @@ mod tests {
             CredentialRefusal::WrongPassword,
             CredentialRefusal::UserDisabled,
             CredentialRefusal::PasswordSignInOff,
+            CredentialRefusal::DirectoryRefused,
+            CredentialRefusal::UnusableName,
         ]
         .map(|refusal| AuthError::InvalidCredentials(refusal).to_string())
         .to_vec();

@@ -11,6 +11,7 @@ pub use command::{
 };
 pub use parse::{UsageError, parse};
 pub use sign_in_command::{
-    DEFAULT_LINK_DAYS, MAX_LINK_DAYS, OpenLinkRequest, ProviderRequest, SignInCommand,
+    CheckRequest, DEFAULT_LINK_DAYS, DirectoryRequest, MAX_LINK_DAYS, OpenLinkRequest,
+    ProviderRequest, SignInCommand,
 };
 pub use usage::USAGE;

@@ -5,7 +5,8 @@
 //!   have moved to somebody else.
 //! - An account with no link becomes a user's only with three things at once: the provider has
 //!   verified an email equal to the user's, an administrator has opened linking for that user and
-//!   the window has not ended, and the user has no link. So a user's email on another account, or
+//!   the window has not ended, and the user has no link. When the administrator named the account
+//!   the window is for, it must be that one too. So a user's email on another account, or
 //!   an email given to somebody new, opens nothing.
 //! - The user's row is locked first, then the provider's (`lock.rs`), then the link is read again
 //!   under the locks. Two sign-ins racing for one link run one after the other, or meet at the
@@ -13,6 +14,8 @@
 //! - The link's security event is written here, by the same transaction: the user's own sign-in
 //!   makes the link, and nobody else is there to write it. (erpcraft-audit, which writes the other
 //!   events, depends on this crate.)
+//! - A sign-in through a directory (`crate::directory`) finds its user by the same
+//!   [`resolve_account`], with the directory's stable id as the subject and its mail as the email.
 
 use sqlx::PgConnection;
 
@@ -36,13 +39,15 @@ const FIND_LINKED: &str = "SELECT user_id FROM provider_links \
 const FIND_BY_EMAIL: &str = "SELECT id FROM \"user\" WHERE tenant_id = $1 AND email = $2";
 
 /// Links user `$2` of tenant `$1` to subject `$4` at issuer `$3`, at `$5`, only while linking is
-/// open for them and their email is `$6`; nothing if they, or the subject, have a link.
+/// open for them, and for that subject if the window names one, and their email is `$6`; nothing if
+/// they, or the subject, have a link.
 const LINK: &str = "INSERT INTO provider_links (tenant_id, user_id, issuer, subject, linked_at) \
      SELECT w.tenant_id, w.user_id, $3, $4, \
             'epoch'::timestamptz + $5::bigint * interval '1 microsecond' \
        FROM provider_link_windows AS w \
        JOIN \"user\" AS u ON u.tenant_id = w.tenant_id AND u.id = w.user_id \
       WHERE w.tenant_id = $1 AND w.user_id = $2 AND u.email = $6 \
+        AND (w.subject IS NULL OR w.subject = $4) \
         AND w.expires_at > 'epoch'::timestamptz + $5::bigint * interval '1 microsecond' \
      ON CONFLICT DO NOTHING";
 
@@ -84,33 +89,57 @@ impl AuthService {
         pending: &PendingProviderSignIn,
         identity: &ProviderIdentity,
     ) -> Result<IssuedToken, AuthError> {
-        let email = identity.verified_email.as_deref().and_then(|text| Email::parse(text).ok());
-        let account = Account { tenant: pending.tenant, identity, email };
+        if identity.issuer != pending.issuer {
+            return Err(AuthError::NoSignInProvider);
+        }
         let mut tx = self.pool().begin().await?;
-        let found = match find_candidate(&mut tx, &account).await? {
+        let (user, now) = self.resolve_account(&mut tx, (pending.tenant, identity)).await?;
+        let challenge = &pending.client_challenge;
+        let code = issue_code(&mut tx, (pending.tenant, user, now), challenge).await?;
+        tx.commit().await?;
+        Ok(code)
+    }
+}
+
+impl AuthService {
+    /// The user of `tenant` that `identity` is, linked to it now if their account has no link and
+    /// may have one (see the module documentation), with their row and the provider's locked
+    /// until the caller's transaction ends, and the time read once both locks are held: what a
+    /// sign-in through an OpenID Connect provider and one through a directory both come to once
+    /// the account is verified. The time is read after the locks, so a window that ended while
+    /// this waited for them links nobody; use it for whatever follows. Writes nothing but the link
+    /// and its event.
+    ///
+    /// # Errors
+    /// [`AuthError::ProviderAccountNotLinked`] when no user goes with the account,
+    /// [`AuthError::NoSignInProvider`] when the tenant's issuer is not the identity's,
+    /// [`AuthError::InvalidCredentials`] (`UserDisabled`), or [`AuthError::Database`].
+    pub(crate) async fn resolve_account(
+        &self,
+        conn: &mut PgConnection,
+        (tenant, identity): (TenantId, &ProviderIdentity),
+    ) -> Result<(UserId, Timestamp), AuthError> {
+        let email = identity.verified_email.as_deref().and_then(|text| Email::parse(text).ok());
+        let account = Account { tenant, identity, email };
+        let found = match find_candidate(&mut *conn, &account).await? {
             Some(user) => {
-                let principal = Principal { tenant_id: account.tenant, user_id: user };
-                lock_user(&mut tx, principal).await?.map(|is_enabled| (user, is_enabled))
+                let principal = Principal { tenant_id: tenant, user_id: user };
+                lock_user(&mut *conn, principal).await?.map(|is_enabled| (user, is_enabled))
             }
             None => None,
         };
         // Looked at even with no user found: a provider that changed is refused as that.
-        let provider = lock_provider(&mut tx, account.tenant).await?;
-        let issuer = provider.map(|provider| provider.issuer);
-        if issuer.as_ref() != Some(&pending.issuer) || issuer.as_ref() != Some(&identity.issuer) {
+        let provider = lock_provider(&mut *conn, tenant).await?;
+        if provider.is_none_or(|provider| provider.issuer != identity.issuer) {
             return Err(AuthError::NoSignInProvider);
         }
+        let now = self.now();
         let (user, is_enabled) = found.ok_or(AuthError::ProviderAccountNotLinked)?;
         if !is_enabled {
             return Err(AuthError::InvalidCredentials(CredentialRefusal::UserDisabled));
         }
-        // Read after the locks: waiting for them may have outlasted the window.
-        let now = self.now();
-        ensure_linked(&mut tx, &account, (user, now)).await?;
-        let code =
-            issue_code(&mut tx, (account.tenant, user, now), &pending.client_challenge).await?;
-        tx.commit().await?;
-        Ok(code)
+        ensure_linked(conn, &account, (user, now)).await?;
+        Ok((user, now))
     }
 }
 

@@ -31,6 +31,9 @@
 //!   [`Client::finish_provider_sign_in`] exchanges the one-time code the browser brought back
 //!   for a session, kept as [`Client::sign_in`] keeps one. The listener the browser comes back
 //!   to is the program's own.
+//! - **Signing in with a directory.** When the tenant's provider is an LDAP directory,
+//!   [`Client::directory_sign_in`] sends the directory's user name and password to the server
+//!   and keeps the session it answers with; no browser takes part.
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.
@@ -69,6 +72,7 @@ mod bound;
 mod changes;
 mod client;
 mod credentials;
+mod directory;
 mod elapsed;
 mod error;
 mod key;

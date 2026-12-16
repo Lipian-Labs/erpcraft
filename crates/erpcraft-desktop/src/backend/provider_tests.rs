@@ -21,6 +21,7 @@ use erpcraft_client::{Client, RetryPolicy};
 use erpcraft_ui::{Backend, Outcome, PendingOutcome};
 use erpcraft_ui_model::{
     Answer, Credentials, Effect, Failure, Request, RequestId, SignInMethods, SignInProvider,
+    SignInProviderKind,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
@@ -34,6 +35,7 @@ const START: &str = "POST /api/v1/auth/provider/start";
 const FINISH: &str = "POST /api/v1/auth/provider/finish";
 const METHODS: &str = "POST /api/v1/auth/methods";
 const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
+const DIRECTORY: &str = "POST /api/v1/auth/directory/sign-in";
 const SIGN_OUT: &str = "POST /api/v1/auth/sign-out";
 
 /// The provider's page the server names, before the query it adds.
@@ -130,6 +132,7 @@ fn reply(request: &Seen, provider_page: &str, gate: &mut Option<Gate>) -> (&'sta
         }
         METHODS => ("200 OK", envelope(r#"{"password":false,"provider":{"label":"Contoso"}}"#)),
         SIGN_IN => ("200 OK", session("password-access")),
+        DIRECTORY => ("200 OK", session("directory-access")),
         SIGN_OUT => ("204 No Content", String::new()),
         _ => ("404 Not Found", String::new()),
     }
@@ -522,7 +525,8 @@ fn the_methods_need_no_session_and_leave_the_session_count_alone() {
     let harness = Harness::start(Setup::new(|_, _| Vec::new()));
     let before = harness.backend.sessions.load(Ordering::SeqCst);
     let outcome = harness.run(effect(1, Request::SignInMethods { tenant: "acme".to_owned() }));
-    let provider = Some(SignInProvider { label: "Contoso".to_owned() });
+    let provider =
+        Some(SignInProvider { label: "Contoso".to_owned(), kind: SignInProviderKind::Browser });
     assert_eq!(outcome, Ok(Answer::SignInMethods(SignInMethods { password: false, provider })));
     assert_eq!(harness.backend.sessions.load(Ordering::SeqCst), before);
     let seen = harness.requests();
@@ -549,4 +553,20 @@ fn a_late_cancel_leaves_a_newer_session_alone() {
     assert_eq!(harness.run(cancel(3, 1)), Ok(Answer::Done));
     assert!(harness.client.is_signed_in());
     assert_eq!(targets(&harness.requests()), [START, FINISH, SIGN_IN]);
+}
+
+#[test]
+fn a_late_cancel_leaves_a_newer_directory_session_alone() {
+    let harness = Harness::start(Setup::new(|port, state| vec![come_back(port, state)]));
+    assert_eq!(harness.run(provider_sign_in(1)), Ok(Answer::SignedIn));
+    let credentials = Credentials {
+        tenant: "acme".to_owned(),
+        email: "ana".to_owned(),
+        password: "secret".to_owned(),
+    };
+    let directory = effect(2, Request::DirectorySignIn(credentials));
+    assert_eq!(harness.run(directory), Ok(Answer::SignedIn));
+    assert_eq!(harness.run(cancel(3, 1)), Ok(Answer::Done));
+    assert!(harness.client.is_signed_in());
+    assert_eq!(targets(&harness.requests()), [START, FINISH, DIRECTORY]);
 }

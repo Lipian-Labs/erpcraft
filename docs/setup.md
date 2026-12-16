@@ -218,7 +218,7 @@ erpcraft-admin agent-key revoke --tenant "Acme Ltd" --id 3
 
 ## 11. Sign in through your organisation's directory (optional)
 
-If your organisation has Microsoft Entra ID, or any other OpenID Connect provider, its people can sign in to ERPCraft with the account they already have. They sign in on the provider's own page in their browser, by the organisation's own rules (two-factor sign-in, for example), and ERPCraft never sees that password. Each user must already exist in ERPCraft (step 6). [The plan](plan.md), "Signing in through an organisation's directory", says how it works and why.
+If your organisation has Microsoft Entra ID, or any other OpenID Connect provider, its people can sign in to ERPCraft with the account they already have. They sign in on the provider's own page in their browser, by the organisation's own rules (two-factor sign-in, for example), and ERPCraft never sees that password. Each user must already exist in ERPCraft (step 6). [The plan](plan.md), "Signing in through an organisation's directory", says how it works and why. An organisation with only an LDAP directory (Active Directory on its own domain controllers, OpenLDAP, FreeIPA, 389 Directory Server) can use that instead: see "Or connect an LDAP directory" below; linking, turning passwords off and people leaving work the same way for both.
 
 The server needs an address browsers can reach, its public URL: `https://erp.example.com` below. Plain `http` is taken only for this machine (`http://127.0.0.1:8080`), to try it out.
 
@@ -272,6 +272,71 @@ erpcraft-admin sign-in-provider show --tenant "Acme Ltd"
 
 The label is what people read on the sign-in button. Nothing else changes yet: passwords still work.
 
+### Or connect an LDAP directory
+
+A tenant has one way to sign in besides passwords: an OpenID Connect provider as above, or an LDAP directory. With a directory there is no browser and no public URL: people type their directory user name (or their email) and directory password in ERPCraft's own sign-in form, and the server checks them against the directory. It finds the person with a read-only service account, then checks the password by signing in to the directory as them. Everything is over TLS, LDAPS or StartTLS, and the server trusts only the directory's own CA when you give it one; plain LDAP is never used.
+
+**Upgrade first.** Every server, every `erpcraft-admin` and every desktop program must be a version that knows directories before you connect one. An older server renews a directory session without asking the directory, an older `erpcraft-admin` cannot write a provider any more, and an older desktop program offers the browser, which a directory does not use. Before going back to an older version, do this for every tenant in the database that has a directory, with the current `erpcraft-admin`: let passwords in again (`erpcraft-admin password-sign-in on`), since a directory can't be removed while they are off, then remove the directory (`erpcraft-admin sign-in-provider remove`), which ends its sessions, and see that `erpcraft-admin sign-in-provider show` says the tenant has no provider. Start an older server only once all of them are done: it serves every tenant, and would go on renewing the sessions of one that was left.
+
+**What to know first.**
+
+- A wrong password typed into ERPCraft counts in the directory's own lock-out too. ERPCraft limits wrong passwords per account and per address as it does for its own passwords; keep the directory's lock-out threshold (in Active Directory, the "Account lockout threshold" of the domain's password policy) higher than that, so ERPCraft usually turns a guesser away before the directory locks the real person out. ERPCraft refuses a name after 5 wrong passwords within 15 minutes, but in Active Directory one account has two names that count apart here, `ana` (the same as `EXAMPLE\ana`) and `ana@example.com`: set the threshold above 10. The time the directory counts over matters as much (in Active Directory, "Reset account lockout counter after"): the longer it is, the more wrong passwords add up there. ERPCraft counts for each tenant alone, so where several tenants use the same directory, multiply the 10 by how many of them can reach the same people. None of this stops a patient guesser: one wrong password every 14 minutes stays under ERPCraft's limit and still reaches the directory's.
+- A directory sign-in brings no second factor: it is the password alone. Where two-factor sign-in matters, use an OpenID Connect provider instead.
+- ERPCraft links a directory account to a user by its email (`mail`) the first time, as for a provider. Where people may change their own `mail` in the directory, someone could give their own entry a colleague's address while linking is open and be linked to that colleague's user. There, name each person's directory account when you open linking (`sign-in-link open --email ana@example.com --directory-user ana`), and never use `--all`: then no other account can be linked.
+
+**1. A read-only service account.** In Active Directory, create an ordinary user (for example `erpcraft-reader` in a service OU), with a long random password that does not expire, member of no group but Domain Users. It needs only to read people's entries, which Domain Users may by default. In OpenLDAP, FreeIPA or 389 DS, create an entry with a password that may search and read the people below the base (FreeIPA: a system account under `cn=sysaccounts,cn=etc`). It must not be able to change anything.
+
+Besides names, mail and the stable id, it must be able to read the attributes that say an account is closed, or an open session goes on after the account is: in OpenLDAP `pwdAccountLockedTime` and `pwdEndTime`; in 389 DS `nsAccountLock` and `accountUnlockTime`. Active Directory and FreeIPA allow what is needed by default. In 389 DS this permission on the suffix is enough:
+
+```
+aci: (targetattr = "objectClass || uid || mail || nsUniqueId || nsAccountLock || accountUnlockTime")(version 3.0; acl "ERPCraft reads people"; allow (read, search, compare) userdn="ldap:///cn=erpcraft-reader,dc=example,dc=com";)
+```
+
+`check` (step 5) says so when 389 DS or FreeIPA hides one of them, but only for the first server that works, where it looks the person up. Give the account the same permissions on every server. OpenLDAP cannot be asked, so look yourself: on each server, as the service account, read the entry of a person who is locked and one that has an end date, and see that `pwdAccountLockedTime` and `pwdEndTime` are shown. One that is missing where you know it is set is hidden from the account.
+
+**2. Its password as a file**, in the folder of secrets, as for a client secret:
+
+```sh
+sudo install -d -o root -g erpcraft -m 750 /etc/erpcraft /etc/erpcraft/secrets
+sudo install -o root -g erpcraft -m 640 /dev/null /etc/erpcraft/secrets/acme-directory
+sudoedit /etc/erpcraft/secrets/acme-directory   # the service account's password, and nothing else
+```
+
+Add `export ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets` to the server's environment (step 7) and start it again. `ERPCRAFT_PUBLIC_URL` is not needed for a directory.
+
+**3. The directory's CA certificate**, so the server trusts the domain controllers' certificates and nothing else. In Active Directory with its own certificate authority (AD CS): on a machine of the domain, open `certlm.msc`, find the root CA under "Trusted Root Certification Authorities", "Certificates", and export it ("All Tasks", "Export") as "Base-64 encoded X.509 (.CER)"; or run `certutil -ca.cert acme-ca.cer` on the CA. In OpenLDAP or 389 DS, it is the CA file the server's TLS is set up with; in FreeIPA, `/etc/ipa/ca.crt`. Put it in the same folder:
+
+```sh
+sudo install -o root -g erpcraft -m 640 acme-ca.cer /etc/erpcraft/secrets/acme-ca
+```
+
+Without a CA file the system's certificate authorities are trusted instead, which is right only when the directory's certificates come from a public CA. The certificate's names are checked: name each server as its certificate does (`dc1.example.com`), never by address.
+
+**4. Name the directory for the tenant.** Give at least two domain controllers, so sign-in goes on while one is down; they are tried in order. LDAPS is port 636 and the default; `--start-tls` uses port 389 with StartTLS instead.
+
+```sh
+erpcraft-admin sign-in-directory set --tenant "Acme Ltd" --kind active-directory \
+  --server dc1.example.com --server dc2.example.com \
+  --base-dn "OU=People,DC=example,DC=com" \
+  --bind-dn "CN=erpcraft-reader,OU=Service,DC=example,DC=com" \
+  --secret-name acme-directory --ca-name acme-ca \
+  --label "Acme account"
+```
+
+In Active Directory people sign in with their account name (`ana`), `EXAMPLE\ana` or `ana@example.com` (their user principal name). For OpenLDAP the same with `--kind openldap`, its servers, the base where people are (`ou=people,dc=example,dc=com`) and the service account's DN; people sign in with their `uid`. `--kind freeipa` and `--kind 389ds` work as OpenLDAP does. A directory replaces any provider the tenant had, and the links to it.
+
+**5. Try it.** `check` tries every server and says for each whether it was reached, whether its certificate was trusted, whether the service account signed in and whether the base was found, and what to change where it failed. With `--user` it also looks one person up: whether the directory has exactly one entry for that name, with a stable id and one email, whether it is disabled, expired or locked, and which user of the tenant they would sign in as: the one linked to that account, or else the one with that email if linking is open for them. Until you have opened linking (step 6) it therefore says that sign-in cannot work for them and names the command. It changes nothing, sends no password but the service account's, and exits with 1 when sign-in could not work.
+
+It reads `ERPCRAFT_SECRETS_DIR` as the server does. Run it as an account that may read that folder: root, or your own account as a member of the `erpcraft` group (`sudo usermod -aG erpcraft <you>`, then sign in again). Don't loosen the folder's permissions for it, and keep `ERPCRAFT_ADMIN_DATABASE_URL` in that shell only, never in the server's environment:
+
+```sh
+ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets erpcraft-admin sign-in-directory check --tenant "Acme Ltd" --user ana
+```
+
+**6. Open linking**, as below ("Link each user once"): each person's first sign-in through the directory links their directory account to their ERPCraft user when linking is open for them and the entry's `mail` is the user's email. Then turn passwords off as below.
+
+Disabling, expiring or locking a person in the directory stops their next sign-in, and their open sessions end when the server next checks the directory, at the session's refresh. Two things a directory tells nobody but the person signing in: in FreeIPA a lock-out after wrong passwords, in 389 DS a password or account that expired by policy. They stop the next sign-in, but an open session goes on until its 12 hours are over, so to end someone's sessions there, disable the account. A change of the service account's password needs only the file changed; the next sign-in reads it.
+
 ### Link each user once
 
 ERPCraft never takes an email alone for proof of who someone is. The first time a person signs in through the provider, their account there is linked to their ERPCraft user, and only if you have opened linking for that user and the provider's email is the user's. Open it for one user or for all, and tell them to sign in within the time given (7 days unless you say otherwise):
@@ -281,13 +346,19 @@ erpcraft-admin sign-in-link open --tenant "Acme Ltd" --email ana@example.com
 erpcraft-admin sign-in-link open --tenant "Acme Ltd" --all --days 14
 ```
 
+With a directory, name the person's account there too. `erpcraft-admin` looks it up, refuses if its `mail` is not the user's email, and lets that account alone be linked, whatever another entry's `mail` says. Run it with `ERPCRAFT_SECRETS_DIR` set, as for `check`:
+
+```sh
+ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets erpcraft-admin sign-in-link open --tenant "Acme Ltd" --email ana@example.com --directory-user ana
+```
+
 From then on the person is known by their account at the provider, whatever happens to their email there. If a link is wrong, or a person has a new account, remove the link and open linking again:
 
 ```sh
 erpcraft-admin sign-in-link remove --tenant "Acme Ltd" --email ana@example.com
 ```
 
-Someone told that their account is not linked had linking closed, or their email at the provider is not the one their ERPCraft user has. For any other failure look in the server's log, which has the cause under the request id.
+Someone told that their account is not linked had linking closed, or their email at the provider (or their `mail` in the directory) is not the one their ERPCraft user has. For any other failure look in the server's log, which has the cause under the request id.
 
 ### Turn passwords off
 

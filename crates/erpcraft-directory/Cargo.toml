@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "erpcraft-directory"
+description = "Sign-in through an organisation's LDAP directory (Active Directory, OpenLDAP, FreeIPA, 389 Directory Server): the person found by a service account and their password checked by a bind, over LDAPS or StartTLS only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The service account's password and the password typed, wiped when dropped.
+erpcraft-secrets = { path = "../erpcraft-secrets" }
+# A panic inside ldap3 (it has some on answers it cannot read) caught at the server it came from;
+# the futures-util ldap3 itself depends on.
+futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
+# LDAP (MIT or Apache-2.0). Without its default features (the blocking client and nothing else
+# we need); `tls-native` is the platform's TLS, as the rest of the workspace has it.
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-native"] }
+# The TLS connector given to ldap3: this directory's CA certificates only, when it has them.
+native-tls = "0.2.18"
+thiserror = "2"
+# The connection task, and the time limits around what ldap3 does not limit itself.
+tokio = { version = "1.54.1", features = ["rt", "time"] }
+
+[dev-dependencies]
+# The fake directory's BER (`tests/common/`), the same version ldap3 speaks.
+bytes = "1.12.2"
+lber = "0.5.1"
+# The fake directory's certificates, made when a test runs.
+rcgen = "0.14.12"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# The fake directory's TLS, the platform's as the client's.
+tokio-native-tls = "0.3.1"
+
+[lints]
+workspace = true

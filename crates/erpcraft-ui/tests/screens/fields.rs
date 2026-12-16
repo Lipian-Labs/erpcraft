@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A field's input beyond its kind: a required field named as required for assistive
-//! technology, and a field that turns secret masked.
+//! technology, a field that turns secret masked, and a secret whose greatest length changes kept.
 
 use erpcraft_api::FieldKind;
 use erpcraft_ui::{action_id, field_id};
-use erpcraft_ui_model::{Action, Effect, FieldState, Request, RequestId, SectionState, Snapshot};
+use erpcraft_ui_model::{
+    Action, Command, Effect, FieldState, Request, RequestId, SectionState, Snapshot,
+};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, Role, TestAppContext};
+
+use serde_json::json;
 
 use crate::snapshots::{company_form, field};
 use crate::support::{Script, open};
@@ -76,4 +80,43 @@ fn a_field_that_turns_secret_is_masked(cx: &mut TestAppContext) {
         assert_eq!(window.find(field_id("abbr")).role(), Some(Role::PasswordInput));
     })
     .unwrap();
+}
+
+/// The company's form with a secret of at most `max_length` characters: the sign-in form's
+/// password, whose length grows once the tenant is known to have a directory.
+fn with_password(max_length: u16) -> Snapshot {
+    let mut snapshot = company_form();
+    let password = FieldState {
+        secret: true,
+        ..field("password", "Password", FieldKind::Data { max_length })
+    };
+    snapshot.sections.push(SectionState { label: None, fields: vec![password] });
+    snapshot
+}
+
+#[gpui_kit::test]
+fn a_secret_half_typed_is_kept_when_its_greatest_length_changes(cx: &mut TestAppContext) {
+    // The first character sends a request, whose answer brings the longer field: on the sign-in
+    // form the question is how the tenant signs in.
+    let ask = Effect { id: RequestId(1), request: Request::RecordTypes, retry_of: None };
+    let script = Script {
+        reply: Ok(vec![ask]),
+        after_event: Some(with_password(1_024)),
+        ..Script::showing(with_password(128))
+    };
+    let (window, log) = open(cx, script);
+    let type_in = |text: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(field_id("password"), cx);
+            window.press("end", cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    type_in("p", cx);
+    type_in("w", cx);
+    let typed = Command::SetField { name: "password".to_owned(), value: json!("pw") };
+    assert_eq!(log.borrow().commands.last(), Some(&typed));
 }

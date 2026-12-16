@@ -34,6 +34,7 @@ impl Kind {
             | Request::ReplaceSingle { .. }
             | Request::Delete { .. } => Self::Write,
             Request::SignIn(_)
+            | Request::DirectorySignIn(_)
             | Request::SignOut
             | Request::SignInMethods { .. }
             | Request::ProviderSignIn { .. }

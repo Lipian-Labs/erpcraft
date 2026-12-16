@@ -3,7 +3,9 @@
 //! snapshot on every frame, sends every interaction through [`Screens::dispatch`], and runs the
 //! effects the model asks for on GPUI's foreground executor, feeding each outcome back.
 
-use erpcraft_ui_model::{Action, Command, CommandError, Effect, Event, Route, Snapshot};
+use erpcraft_ui_model::{
+    Action, ActionState, Command, CommandError, Effect, Event, Route, Snapshot,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Window};
 use serde_json::Value;
@@ -105,10 +107,13 @@ impl Screens {
         cx.notify();
     }
 
-    /// Enter in an input: on the sign-in form it sends the form.
+    /// Enter in an input: on the sign-in form it sends the form, with the directory when the
+    /// form offers that enabled, else with the password.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.model.snapshot().route == Route::SignIn {
-            self.dispatch(Command::Invoke { action: Action::SignIn }, cx);
+        let snapshot = self.model.snapshot();
+        if snapshot.route == Route::SignIn {
+            let action = enter_action(&snapshot.actions);
+            self.dispatch(Command::Invoke { action }, cx);
         }
     }
 
@@ -141,6 +146,14 @@ impl Render for Screens {
         let painter = Painter::new(&snapshot, &self.widgets, self.refusal.as_ref());
         painter.screen(cx)
     }
+}
+
+/// What Enter does on the sign-in form: the directory's button when it is drawn enabled (the
+/// user name and password are filled), otherwise the password's, as before directories.
+fn enter_action(actions: &[ActionState]) -> Action {
+    let has_directory =
+        actions.iter().any(|state| state.action == Action::SignInWithDirectory && state.enabled);
+    if has_directory { Action::SignInWithDirectory } else { Action::SignIn }
 }
 
 /// The value `snapshot` shows for the field `name`, if it has one.
