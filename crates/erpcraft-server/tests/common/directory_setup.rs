@@ -19,6 +19,7 @@ use erpcraft_api::{DIRECTORY_SIGN_IN_PATH, SIGN_IN_METHODS_PATH};
 use erpcraft_auth::clock::SystemClock;
 use erpcraft_auth::{
     AuthService, DirectoryKind, DirectorySecurity, NewSignInDirectory, ProviderSet, TenantId,
+    begin_for_tenant,
 };
 use erpcraft_server::{Config, SignInConfig, TENANT_HEADER};
 use serde_json::{Value, json};
@@ -98,7 +99,9 @@ impl DirectoryStage {
             ca_name: Some(CA_NAME),
             label: Some(LABEL),
         };
-        let mut tx = self.fixture.db.pool.begin().await.expect("begin");
+        // As erpcraft-admin does: the owner's transaction sets the tenant too (#21).
+        let begun = begin_for_tenant(&self.fixture.db.pool, TenantId(TENANT)).await;
+        let mut tx = begun.expect("begin");
         let set = self.owner.set_sign_in_directory_on(&mut tx, (TenantId(TENANT), &new)).await;
         let set = set.expect("set the directory up");
         tx.commit().await.expect("commit the directory");

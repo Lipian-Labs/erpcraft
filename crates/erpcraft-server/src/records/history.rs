@@ -68,7 +68,9 @@ async fn history_page(
     let Query(query) = query.map_err(|source| ServerError::malformed(BAD_QUERY, source))?;
     let page =
         Page { before: before_of(query.cursor.as_deref())?, limit: history_limit(query.limit)? };
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let record_id = record_id(state, &mut tx, context).await?;
     let request = HistoryRequest {
         principal: context.principal,

@@ -44,7 +44,7 @@ impl AuthService {
         attempt: DirectoryAttempt,
         outcome: DirectoryOutcome<'_>,
     ) -> Result<SessionTokens, AuthError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(attempt.tenant).await?;
         match outcome {
             DirectoryOutcome::Unavailable => {
                 delete_under_way(&mut tx, &attempt).await?;
@@ -92,7 +92,7 @@ impl AuthService {
         if !is_under_way || !is_same {
             // A link made just now rests on the word of a directory no longer asked: it goes too.
             tx.rollback().await?;
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin(tenant).await?;
             delete_under_way(&mut tx, attempt).await?;
             return not_counted(tx, AuthError::NoSignInProvider).await;
         }

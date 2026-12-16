@@ -3,6 +3,8 @@
 //! the provider to a user. The link itself is made by the user's own sign-in (`accept.rs`), while
 //! a window is open. Written only as the tables' owner, inside the caller's transaction. Opening
 //! takes the provider's lock (`lock.rs`), so no window outlives the provider it was opened for.
+//! That lock checks the tenant setting for every caller, the owner too (#21), so the caller's
+//! transaction must have set the tenant (`crate::set_tenant`).
 
 use std::time::Duration;
 

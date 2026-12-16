@@ -121,7 +121,8 @@ async fn rights_of(
     principal: Principal,
 ) -> Result<Vec<(&RecordType, TypeRights)>, ServerError> {
     let schema = state.records().schema();
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx =
+        begin_read_only(state.pool(), principal.tenant_id).await.map_err(ServerError::Database)?;
     let rights = erpcraft_permissions::record_type_rights(&mut tx, schema, principal)
         .await
         .map_err(ServerError::Permissions)?;

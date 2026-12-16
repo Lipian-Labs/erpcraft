@@ -55,7 +55,7 @@ impl AuthService {
         let unknown = || AuthError::TokenRefused(TokenRefusal::Unknown);
         let hash =
             TokenHash::of_presented(TokenKind::ProviderCode, finish.code).ok_or_else(unknown)?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         let user_id = find_code(&mut tx, (tenant, &hash)).await?.ok_or_else(unknown)?;
         let principal = Principal { tenant_id: tenant, user_id };
         let is_enabled = lock_user(&mut tx, principal).await?.ok_or_else(unknown)?;

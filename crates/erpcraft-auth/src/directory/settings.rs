@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Setting a tenant's directory, as the tables' owner. Reading, removing and the password rule are
-//! the provider's (`provider/settings.rs`), the same for both kinds.
+//! the provider's (`provider/settings.rs`), the same for both kinds. As there, the caller's
+//! transaction must have set the tenant (`crate::set_tenant`, #21).
 
 use sqlx::{PgConnection, Postgres, Transaction};
 

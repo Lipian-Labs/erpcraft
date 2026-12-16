@@ -5,9 +5,13 @@
 //! Its methods live with their subject (`user::store`, `sign_in::flow`, `session::store`,
 //! `api_key::store`, `agent_key::store`, `provider`); this file holds what they share.
 //!
-//! - Every method takes the tenant, and every query names it: there is no row-level security
-//!   yet (#91), so `WHERE tenant_id = …` is the isolation. Tokens are looked up by
-//!   `(tenant_id, hash)`, so another tenant's token is simply not found.
+//! - Every method takes the tenant, and every query names it (`WHERE tenant_id = …`). Tokens are
+//!   looked up by `(tenant_id, hash)`, so another tenant's token is simply not found.
+//! - Behind that, Postgres's row-level security (#21): every statement runs in a transaction
+//!   begun by [`AuthService::begin`], which sets the tenant first (`crate::tenant_scope`); none
+//!   runs on the pool or a bare connection. A sequence whose first steps must last whatever
+//!   follows commits them in a transaction of their own. The methods that take the caller's
+//!   connection or transaction (`*_on`) rely on the caller having set the tenant there.
 //! - The service reads its [`Clock`] once per call and writes that time into every row, so a
 //!   test moves a fake clock instead of sleeping.
 //! - Times cross into SQL as `bigint` microseconds since the epoch (sqlx is built without
@@ -21,10 +25,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgPool;
+use sqlx::{Postgres, Transaction};
 
 use crate::clock::{Clock, Timestamp};
 use crate::error::AuthError;
+use crate::ids::TenantId;
 use crate::password::{StoredHash, dummy_hash};
+use crate::tenant_scope::{begin_for_tenant, set_tenant};
 
 /// Postgres's SQLSTATE for a unique key refusing a row.
 const UNIQUE_VIOLATION: &str = "23505";
@@ -61,9 +68,30 @@ impl AuthService {
         Ok(Self { pool, clock, dummy_hash: dummy_hash()? })
     }
 
-    /// The connection pool.
-    pub(crate) fn pool(&self) -> &PgPool {
-        &self.pool
+    /// A transaction (`READ COMMITTED`, the connection's default) acting for `tenant`.
+    ///
+    /// # Errors
+    /// The database's error.
+    pub(crate) async fn begin(
+        &self,
+        tenant: TenantId,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        begin_for_tenant(&self.pool, tenant).await
+    }
+
+    /// As [`AuthService::begin`], at `READ COMMITTED` set explicitly, whatever the server's
+    /// default: the isolation level first, as it must come before any query, then the tenant.
+    ///
+    /// # Errors
+    /// The database's error.
+    pub(crate) async fn begin_read_committed(
+        &self,
+        tenant: TenantId,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+        set_tenant(&mut tx, tenant).await?;
+        Ok(tx)
     }
 
     /// The current time, read once per call.

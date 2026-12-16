@@ -2,8 +2,9 @@
 //! The SQL the service shares: reading attachment rows, and the lock that keeps an upload and
 //! the sweep of the same content apart.
 //!
-//! Every query names the tenant (there is no row-level security yet, #91) and binds every value;
-//! the SQL itself is fixed text.
+//! Every query names the tenant and binds every value; the SQL itself is fixed text. Behind the
+//! `WHERE tenant_id`, row-level security (#21) shows the caller's transaction only the rows of the
+//! tenant it set.
 
 use erpcraft_auth::TenantId;
 use sqlx::postgres::PgRow;

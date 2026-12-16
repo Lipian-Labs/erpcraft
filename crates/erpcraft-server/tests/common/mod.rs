@@ -78,6 +78,8 @@ pub struct User {
     pub principal: Principal,
     pub email: String,
     pub api_key: String,
+    /// The tenant's name, as sign-in and the tenant header carry it.
+    pub tenant_name: String,
 }
 
 /// A response, its body read as JSON (`Value::Null` when empty).
@@ -163,7 +165,14 @@ impl Fixture {
 
     /// A user of the seeded tenant with `roles` (by name), a password and an API key.
     pub async fn user(&self, email: &str, roles: &[&str]) -> User {
-        let tenant = TenantId(TENANT);
+        self.user_in((TENANT, TENANT_NAME), (email, roles)).await
+    }
+
+    /// A user of tenant `id` named `name` with `roles` (by name, the tenant's own), a password and
+    /// an API key. Set up through the fixture's sign-in service, which sets the tenant on each of
+    /// its transactions, and the superuser's pool for the roles.
+    pub async fn user_in(&self, (id, name): (i64, &str), (email, roles): (&str, &[&str])) -> User {
+        let tenant = TenantId(id);
         let new_user = NewUser {
             email,
             full_name: "Test User",
@@ -181,11 +190,11 @@ impl Fixture {
                 "INSERT INTO user__roles (tenant_id, parent, idx, \"role\") \
                  SELECT $1, $2, $3, id FROM \"role\" WHERE tenant_id = $1 AND role_name = $4",
             )
-            .bind(TENANT)
+            .bind(id)
             .bind(user_id.0)
             .bind(idx)
             .bind(*role)
-            .execute(&self.pool)
+            .execute(&self.db.pool)
             .await
             .expect("give the role");
         }
@@ -194,6 +203,7 @@ impl Fixture {
             principal: Principal { tenant_id: tenant, user_id },
             email: email.to_owned(),
             api_key: key.key.expose().to_owned(),
+            tenant_name: name.to_owned(),
         }
     }
 
@@ -236,7 +246,7 @@ impl Fixture {
         .bind(TENANT)
         .bind(user.principal.user_id.0)
         .bind(company)
-        .execute(&self.pool)
+        .execute(&self.db.pool)
         .await
         .expect("add the user permission");
     }
@@ -317,7 +327,7 @@ pub fn request(
     if let Some(user) = user {
         builder = builder
             .header(header::AUTHORIZATION, format!("Bearer {}", user.api_key))
-            .header(TENANT_HEADER, tenant_header());
+            .header(TENANT_HEADER, encode_tenant_name(&user.tenant_name));
     }
     if let Some(key) = key {
         builder = builder.header(IDEMPOTENCY_KEY_HEADER, key);

@@ -19,6 +19,11 @@
 //!
 //! Every server process runs its own reader over the same table, so a change made through any
 //! process reaches the connections of every process.
+//!
+//! Row-level security (#21) hides every tenant's audit rows from a transaction that set no
+//! tenant, so the reader reads through the owner's functions for every tenant
+//! (`source::AllTenants`), on the pool with no tenant set; each connection then sends a row only
+//! to subscriptions of the row's tenant, and checks it in a transaction for that tenant.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +33,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::cursor::Position;
 use super::row::{FeedRow, parse_row, position_of};
-use super::source::{Slice, any_after, frontier, released};
+use super::source::{AllTenants, any_after, frontier, released_all};
 use crate::config::FeedConfig;
 
 /// The channel the audit log's trigger notifies.
@@ -225,7 +230,8 @@ async fn listen(pool: &PgPool) -> Option<PgListener> {
 /// Reads every released row after `position`, sends each, and moves `position` past it.
 async fn read_round(reader: &Reader, position: &mut Position) -> Round {
     loop {
-        let rows = match released(&reader.pool, Slice::all(*position, PAGE_ROWS)).await {
+        let slice = AllTenants { after: *position, limit: PAGE_ROWS };
+        let rows = match released_all(&reader.pool, slice).await {
             Ok(rows) => rows,
             Err(error) => return failed(&error),
         };

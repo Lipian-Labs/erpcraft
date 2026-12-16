@@ -98,8 +98,8 @@ impl PendingRefusal {
     }
 
     /// The check's connection, inside its `READ COMMITTED` transaction and under the email's
-    /// lock, for the caller's look before it decides. Whatever is written on it is recorded or
-    /// rolled back with the refusal.
+    /// lock, for the caller's look before it decides; the transaction has set the user's tenant
+    /// (#21). Whatever is written on it is recorded or rolled back with the refusal.
     pub fn connection(&mut self) -> &mut PgConnection {
         &mut self.tx
     }

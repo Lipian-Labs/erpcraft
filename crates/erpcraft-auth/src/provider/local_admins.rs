@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A tenant's local administrators: the users who may sign in with a password while the tenant
 //! has turned that off, so that a provider that fails locks nobody out for good. Written only as
-//! the tables' owner, inside the caller's transaction.
+//! the tables' owner, inside the caller's transaction, which must have set the tenant
+//! (`crate::set_tenant`): removing one takes the provider's lock, which checks it (#21).
 
 use sqlx::{PgConnection, Postgres, Transaction};
 

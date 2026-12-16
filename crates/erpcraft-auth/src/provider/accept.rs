@@ -92,7 +92,7 @@ impl AuthService {
         if identity.issuer != pending.issuer {
             return Err(AuthError::NoSignInProvider);
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(pending.tenant).await?;
         let (user, now) = self.resolve_account(&mut tx, (pending.tenant, identity)).await?;
         let challenge = &pending.client_challenge;
         let code = issue_code(&mut tx, (pending.tenant, user, now), challenge).await?;

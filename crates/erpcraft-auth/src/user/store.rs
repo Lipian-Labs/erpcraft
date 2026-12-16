@@ -26,7 +26,9 @@
 //!   autocommit, where the account write could commit and the session revocation after it fail
 //!   (a new password in force with the old sessions alive), or the row lock end before the
 //!   revocation. A password is checked and hashed first, by
-//!   [`AuthService::prepare_password`], outside any transaction.
+//!   [`AuthService::prepare_password`], outside any transaction. The caller's transaction must
+//!   have set the tenant (`crate::set_tenant`, #21): under row-level security nothing is seen
+//!   otherwise, and `user_set_password_hash` refuses.
 //! - A user changing their own password proves the current one first, in a transaction of its
 //!   own shaped as a sign-in ([`AuthService::check_current_password`]), and the write is tied to
 //!   that proof ([`AuthService::ensure_password_unchanged_on`]).
@@ -81,7 +83,7 @@ impl AuthService {
         tenant: TenantId,
         new_user: &NewUser<'_>,
     ) -> Result<UserId, AuthError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         let user = self.create_user_on(&mut tx, (tenant, new_user)).await?;
         tx.commit().await?;
         Ok(user)
@@ -133,7 +135,7 @@ impl AuthService {
         password: Password,
     ) -> Result<(), AuthError> {
         let prepared = self.prepare_password(password).await?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         self.set_password_on(&mut tx, (tenant, user), &prepared).await?;
         tx.commit().await?;
         Ok(())
@@ -204,7 +206,7 @@ impl AuthService {
     /// if the tenant's password sign-in is off and no other local administrator could take their
     /// place, or [`AuthError::Database`].
     pub async fn disable_user(&self, tenant: TenantId, user: UserId) -> Result<(), AuthError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         self.disable_user_on(&mut tx, (tenant, user)).await?;
         tx.commit().await?;
         Ok(())
@@ -237,7 +239,7 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::NotFound`] if `tenant` has no such user, or [`AuthError::Database`].
     pub async fn enable_user(&self, tenant: TenantId, user: UserId) -> Result<(), AuthError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         self.enable_user_on(&mut tx, (tenant, user)).await?;
         tx.commit().await?;
         Ok(())
