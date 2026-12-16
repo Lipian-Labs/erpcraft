@@ -196,6 +196,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 ## Upgrading
 
 - **Conditional writes need every server upgraded.** A server built before versions (#72) ignores `If-Match` and writes anyway, and replays stored answers without `ETag`. So while any server behind the same address is older, a client's `If-Match` may be ignored: upgrade every server before clients rely on conditional writes. A rollback to an older server gives the guarantee up again, for every write it serves. A client that gets no `ETag` has no version, and its writes are unchecked, as before.
+- **Tenant isolation's migration needs the server that sets the tenant** (#21, `20261227090000_tenant_isolation.sql`). A server built before it never says which tenant it acts for, so Postgres shows it no rows: it refuses every sign-in and token, its change feed goes quiet and its clean-up finds nothing to do, while `/readyz` still answers 200. Nothing is lost or shown to the wrong tenant, and a new server picks the waiting work up. Stop the old servers, run the migration, then start the new ones; going back to an old binary alone does not bring it back to work.
 
 ## Files
 
