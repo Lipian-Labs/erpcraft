@@ -139,7 +139,7 @@ impl AuthService {
 }
 
 /// The record of `attempt`, at the time read now.
-fn recorded<'a>(attempt: &'a DirectoryAttempt, service: &AuthService) -> Attempt<'a> {
+pub(super) fn recorded<'a>(attempt: &'a DirectoryAttempt, service: &AuthService) -> Attempt<'a> {
     Attempt {
         tenant: attempt.tenant,
         email: Some(&attempt.user_name),
@@ -154,11 +154,11 @@ fn counts_as_failure(error: &AuthError) -> bool {
 }
 
 /// Records `recorded` as a failure, commits, and gives `refusal`.
-async fn refuse(
+pub(super) async fn refuse<T>(
     mut tx: Transaction<'static, Postgres>,
     recorded: &Attempt<'_>,
     refusal: AuthError,
-) -> Result<SessionTokens, AuthError> {
+) -> Result<T, AuthError> {
     record(&mut tx, recorded, Outcome::Failed).await?;
     tx.commit().await?;
     Err(refusal)
@@ -176,7 +176,7 @@ async fn not_counted(
 
 /// Removes the row of `attempt`; `false` when it was gone already: a change of the provider took it,
 /// or it was so old that it counted no more.
-async fn delete_under_way(
+pub(super) async fn delete_under_way(
     conn: &mut PgConnection,
     attempt: &DirectoryAttempt,
 ) -> Result<bool, AuthError> {

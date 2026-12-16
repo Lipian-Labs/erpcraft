@@ -4,9 +4,10 @@
 //!
 //! - `GET /api/v1/two-factor`: whether the factor is on, the recovery codes left, and whether this
 //!   server has its key (`is_available`).
-//! - `POST /api/v1/two-factor/setup`: `{ current_password? }` gives the secret, in base32 and as
-//!   an `otpauth://` address. Needs the key: without it `UNAVAILABLE`, before the password is
-//!   looked at.
+//! - `POST /api/v1/two-factor/setup`: `{ user_name?, current_password? }` gives the secret, in
+//!   base32 and as an `otpauth://` address. The password is the one the person signs in with:
+//!   ERPCraft's own, or their directory's, with the name they have there (`user_name`), which the
+//!   directory checks. Needs the key: without it `UNAVAILABLE`, before a password is looked at.
 //! - `POST /api/v1/two-factor/confirm`: `{ code }`, the app's first code, turns the factor on,
 //!   ends the person's other sessions and gives the ten recovery codes.
 //! - `POST /api/v1/two-factor/recovery-codes`: `{ code }`, from the app or a recovery code, gives
@@ -30,7 +31,10 @@ use erpcraft_api::{
     TwoFactorSetupRequest, TwoFactorStatus,
 };
 use erpcraft_auth::password::Password;
-use erpcraft_auth::{BeginTwoFactor, UseTwoFactor};
+use erpcraft_auth::{
+    AuthError, BeginTwoFactor, SetupProof, UseTwoFactor, VerifiedDirectoryAccount,
+};
+use erpcraft_secrets::Secret;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -38,12 +42,13 @@ use super::caller::Caller;
 use super::key::{CodeKey, load_key};
 use super::refusal::TwoFactorRefusal;
 use crate::app::AppState;
+use crate::auth::confirm_account;
 use crate::edge::RequestId;
 use crate::respond::{ServerError, chain, empty_response, error_response, ok_response};
 
 /// The text of a body that is not the JSON object the route takes.
 const NOT_THIS_ROUTES_JSON: &str = "The body is not the JSON object this route takes: \
-     { \"code\": \"...\" }, or for setting up { \"current_password\": \"...\" } or {}.";
+     { \"code\": \"...\" }, or for setting up { \"current_password\": \"...\" }, with \"user_name\" for a directory, or {}.";
 
 /// The five routes.
 pub(crate) fn two_factor_routes() -> Router<AppState> {
@@ -130,13 +135,22 @@ async fn set_up(
     caller: &Caller,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<TwoFactorSetup, ServerError> {
-    let TwoFactorSetupRequest { current_password } = read_setup(body)?;
+    let TwoFactorSetupRequest { user_name, current_password } = read_setup(body)?;
     let key = load_key(&state.config().sign_in).await;
     let key = key.map_err(|failure| ServerError::TwoFactor(TwoFactorRefusal::NotSetUp(failure)))?;
+    let needed = state.auth().two_factor_setup_proof(caller.principal).await;
+    let needed = needed.map_err(|error| ServerError::from_auth(error, state.now()))?;
+    let (current_password, directory_account) = match needed {
+        SetupProof::Directory => {
+            (None, Some(directory_proof(state, caller, (user_name, current_password)).await?))
+        }
+        SetupProof::Password | SetupProof::Nothing => (current_password, None),
+    };
     let request = BeginTwoFactor {
         principal: caller.principal,
         access_token: &caller.access_token,
         current_password: current_password.map(Password::new),
+        directory_account,
         client_address: caller.client,
         key: &key,
     };
@@ -146,6 +160,20 @@ async fn set_up(
         secret: setup.secret_base32().to_owned(),
         otpauth_uri: setup.otpauth_uri().to_owned(),
     })
+}
+
+/// The directory's word that the caller typed the password of their own account there.
+async fn directory_proof(
+    state: &AppState,
+    caller: &Caller,
+    typed: (Option<String>, Option<String>),
+) -> Result<VerifiedDirectoryAccount, ServerError> {
+    let (Some(user_name), Some(password)) = typed else {
+        let error = AuthError::DirectoryPasswordRequired;
+        return Err(ServerError::from_auth(error, state.now()));
+    };
+    let whose = (caller.principal, caller.client);
+    confirm_account(state, whose, (user_name, Secret::new(password))).await
 }
 
 /// What a code is used for.

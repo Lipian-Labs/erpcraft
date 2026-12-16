@@ -163,6 +163,10 @@ pub enum AuthError {
     /// The user has a password, and setting up two-factor sign-in needs it.
     #[error("enter your current password to set up two-factor sign-in")]
     CurrentPasswordRequired,
+    /// The user signs in through the tenant's directory, and setting up two-factor sign-in needs
+    /// the password of the account they are linked to, checked by the directory.
+    #[error("enter your directory user name and password to set up two-factor sign-in")]
+    DirectoryPasswordRequired,
     /// The clock is so far off that an expiry can't be computed.
     #[error("the time is out of range")]
     TimeOutOfRange,

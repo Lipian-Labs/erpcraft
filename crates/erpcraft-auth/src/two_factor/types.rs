@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use zeroize::Zeroizing;
 
 use super::key::TwoFactorKey;
+use crate::directory::VerifiedDirectoryAccount;
 use crate::ids::Principal;
 use crate::password::Password;
 
@@ -74,9 +75,12 @@ pub struct BeginTwoFactor<'a> {
     pub principal: Principal,
     /// The access token the request came with; checked again inside the transaction.
     pub access_token: &'a str,
-    /// The user's current password: required when they have one, ignored when they have none
-    /// (a user who signs in only through the directory).
+    /// The user's current ERPCraft password: required when they have one the tenant takes
+    /// ([`crate::SetupProof::Password`]), ignored otherwise.
     pub current_password: Option<Password>,
+    /// The proof that they typed their directory password: required when they sign in through the
+    /// directory instead ([`crate::SetupProof::Directory`]), ignored otherwise.
+    pub directory_account: Option<VerifiedDirectoryAccount>,
     /// The client's address, for the limits and the record of a wrong password.
     pub client_address: IpAddr,
     /// The server's key the secret is derived from.
@@ -209,6 +213,7 @@ mod tests {
             principal,
             access_token: "secret-token",
             current_password: Some(Password::new("secret-password".to_owned())),
+            directory_account: None,
             client_address: Ipv4Addr::LOCALHOST.into(),
             key: &key,
         };

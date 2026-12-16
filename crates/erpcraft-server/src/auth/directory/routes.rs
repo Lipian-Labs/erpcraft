@@ -60,13 +60,13 @@ async fn sign_in(
 }
 
 /// What one person typed, and where from.
-struct Typed {
-    tenant: TenantId,
-    user_name: String,
-    password: Secret,
+pub(super) struct Typed {
+    pub(super) tenant: TenantId,
+    pub(super) user_name: String,
+    pub(super) password: Secret,
     /// A second factor's code, if one came. Secret: never logged.
-    code: Option<Secret>,
-    client: IpAddr,
+    pub(super) code: Option<Secret>,
+    pub(super) client: IpAddr,
 }
 
 async fn signed_in(
@@ -113,7 +113,7 @@ async fn ask_and_finish(state: &AppState, typed: Typed) -> Result<SessionTokens,
 }
 
 /// What came of asking the directory, short of the person it vouched for.
-enum Asked {
+pub(super) enum Asked {
     /// The person's own doing: a wrong name or password, a closed account.
     Refused,
     /// The directory could not be asked, or not as this server is set up.
@@ -121,7 +121,7 @@ enum Asked {
 }
 
 /// Asks the directory of `attempt` whether `typed` is right, and who it is.
-async fn ask(
+pub(super) async fn ask(
     state: &AppState,
     attempt: &DirectoryAttempt,
     typed: &Typed,
@@ -148,6 +148,6 @@ async fn ask(
     }
 }
 
-fn failed(failure: DirectoryFailure) -> ServerError {
+pub(super) fn failed(failure: DirectoryFailure) -> ServerError {
     ServerError::SignInDirectory(failure)
 }

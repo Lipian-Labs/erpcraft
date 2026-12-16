@@ -11,12 +11,15 @@
 //! directory said and starts the session.
 
 mod begin;
+mod confirm;
 mod finish;
 mod name;
 mod new_directory;
 mod settings;
 mod types;
 
+pub use confirm::VerifiedDirectoryAccount;
+pub(crate) use confirm::{LinkedAccount, linked_account};
 pub use name::is_directory_user_name;
 pub use new_directory::NewSignInDirectory;
 pub use types::{

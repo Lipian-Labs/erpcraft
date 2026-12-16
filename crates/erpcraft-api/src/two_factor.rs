@@ -58,8 +58,13 @@ pub struct TwoFactorStatus {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TwoFactorSetupRequest {
-    /// The person's current password: required when they have one, left out by a person who
-    /// signs in only through a directory.
+    /// The name the person signs in to their organisation's directory with: required, with the
+    /// password there as `current_password`, when they sign in through a directory and not with an
+    /// ERPCraft password; ignored otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+    /// The password the person signs in with, ERPCraft's own or their directory's. Left out only
+    /// by a person who signs in through an OpenID Connect provider and has none here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_password: Option<String>,
 }
@@ -106,7 +111,10 @@ mod tests {
         let shown = [
             format!(
                 "{:?}",
-                TwoFactorSetupRequest { current_password: Some("secret-1".to_owned()) }
+                TwoFactorSetupRequest {
+                    user_name: Some("secret-0".to_owned()),
+                    current_password: Some("secret-1".to_owned()),
+                }
             ),
             format!(
                 "{:?}",
@@ -131,6 +139,11 @@ mod tests {
         let body = r#"{"current_password":"p"}"#;
         let request: TwoFactorSetupRequest = serde_json::from_str(body).unwrap();
         assert_eq!(request.current_password.as_deref(), Some("p"));
+        assert_eq!(request.user_name, None);
+        let body = r#"{"user_name":"ana","current_password":"p"}"#;
+        let request: TwoFactorSetupRequest = serde_json::from_str(body).unwrap();
+        assert_eq!(request.user_name.as_deref(), Some("ana"));
+        assert_eq!(serde_json::to_string(&request).unwrap(), body);
     }
 
     #[test]

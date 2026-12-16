@@ -321,6 +321,7 @@ fn two_factor_error(error: &AuthError) -> ApiError {
             let issue = CURRENT_PASSWORD_REQUIRED.to_owned();
             return invalid_fields(ErrorDetail { field: CURRENT_PASSWORD_FIELD.to_owned(), issue });
         }
+        AuthError::DirectoryPasswordRequired => return directory_password_required(),
         _ => (ErrorCode::Internal, INTERNAL_MESSAGE),
     };
     ApiError::new(code, message)
@@ -332,6 +333,9 @@ const CURRENT_PASSWORD_FIELD: &str = "current_password";
 /// What a 422 for a missing current password says of the field.
 const CURRENT_PASSWORD_REQUIRED: &str = "is required to set up two-factor sign-in";
 
+/// The set-up body's field that holds the directory user name.
+const USER_NAME_FIELD: &str = "user_name";
+
 /// The field of a user administration body that holds a password.
 const PASSWORD_FIELD: &str = "password";
 
@@ -339,6 +343,17 @@ const PASSWORD_FIELD: &str = "password";
 fn invalid_fields(detail: ErrorDetail) -> ApiError {
     ApiError::new(ErrorCode::ValidationFailed, "Some fields are not valid; details names them.")
         .with_details(vec![detail])
+}
+
+/// A set-up that came without the person's directory user name and password.
+fn directory_password_required() -> ApiError {
+    let missing =
+        |field: &str, issue: &str| ErrorDetail { field: field.to_owned(), issue: issue.to_owned() };
+    ApiError::new(ErrorCode::ValidationFailed, "Some fields are not valid; details names them.")
+        .with_details(vec![
+            missing(USER_NAME_FIELD, "enter the user name you sign in to your directory with"),
+            missing(CURRENT_PASSWORD_FIELD, "enter the password of your directory account"),
+        ])
 }
 
 /// The body field (and User record field) erpcraft-auth refused.
@@ -545,6 +560,7 @@ mod tests {
             (AuthError::TwoFactorNotOn, ErrorCode::Conflict, 409),
             (AuthError::TwoFactorNotStarted, ErrorCode::Conflict, 409),
             (AuthError::CurrentPasswordRequired, ErrorCode::ValidationFailed, 422),
+            (AuthError::DirectoryPasswordRequired, ErrorCode::ValidationFailed, 422),
         ];
         for (error, expected, status) in table {
             assert_eq!(code(&ServerError::Auth(error)), (expected, status));

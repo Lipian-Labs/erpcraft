@@ -71,6 +71,7 @@ impl Fixture {
             principal: self.principal(),
             access_token: session.access_token.expose(),
             current_password: password.map(|typed| Password::new(typed.to_owned())),
+            directory_account: None,
             client_address: ADDRESS,
             key,
         };

@@ -60,7 +60,8 @@ pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, Sto
 pub use api_key::NewApiKey;
 pub use directory::{
     BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome, DirectorySecurity,
-    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep, is_directory_user_name,
+    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep, VerifiedDirectoryAccount,
+    is_directory_user_name,
 };
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
@@ -75,6 +76,6 @@ pub use session::SessionTokens;
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};
 pub use tenant_scope::{begin_for_tenant, set_tenant};
 pub use two_factor::{
-    BeginTwoFactor, RecoveryCodes, SecondFactor, TwoFactorKey, TwoFactorKeyError, TwoFactorSetup,
-    TwoFactorStatus, UseTwoFactor, two_factor_code,
+    BeginTwoFactor, RecoveryCodes, SecondFactor, SetupProof, TwoFactorKey, TwoFactorKeyError,
+    TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
 };

@@ -94,8 +94,14 @@ impl Fixture {
         let (access_token, client_address) =
             (tokens.access_token.expose(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         let current_password = Some(Password::new(PASSWORD.to_owned()));
-        let begin =
-            BeginTwoFactor { principal, access_token, current_password, client_address, key };
+        let begin = BeginTwoFactor {
+            principal,
+            access_token,
+            current_password,
+            directory_account: None,
+            client_address,
+            key,
+        };
         let setup = self.auth.begin_two_factor(begin).await.expect("begin the set-up");
         let code = two_factor_code(setup.secret_base32(), SystemClock.now()).expect("a code");
         let (code, key) = (code.as_str(), Some(key));

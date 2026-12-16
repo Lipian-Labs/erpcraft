@@ -9,12 +9,14 @@
 //! - `gate.rs`: at most 32 directory requests at a time on this server.
 //! - `failure.rs`: what goes wrong between this server and a directory.
 
+mod confirm;
 mod failure;
 mod gate;
 mod refresh;
 mod routes;
 mod setup;
 
+pub(crate) use confirm::confirm_account;
 pub(crate) use failure::DirectoryFailure;
 pub(crate) use gate::DirectoryGate;
 pub(super) use refresh::refresh_tokens;
