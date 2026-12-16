@@ -2,10 +2,14 @@
 //! The sign-in routes, each a thin call into erpcraft-auth (those of signing in through a
 //! provider are in `provider/`, through a directory in `directory/`):
 //!
-//! - `POST /api/v1/auth/sign-in`: `SignInRequest` (the tenant by name, email, password) gives a
-//!   `SessionResponse`. The client address for erpcraft-auth's per-address limit is
-//!   `ClientAddress`'s: the connection's peer, or behind a trusted proxy the address
-//!   `X-Forwarded-For` names (the same address the rate-limit gate counts).
+//! - `POST /api/v1/auth/sign-in`: `SignInRequest` (the tenant by name, email, password, and a
+//!   second factor's code when the person has one on) gives a `SessionResponse`. The client
+//!   address for erpcraft-auth's per-address limit is `ClientAddress`'s: the connection's peer,
+//!   or behind a trusted proxy the address `X-Forwarded-For` names (the same address the
+//!   rate-limit gate counts). The two-factor key is read only when a code came
+//!   (`crate::two_factor::CodeKey`), so whether a file is read never depends on the person; a
+//!   wrong password is answered as before, factor or not, since erpcraft-auth looks at the factor
+//!   only once the password is right.
 //! - `POST /api/v1/auth/refresh`: `RefreshRequest`, with the tenant header, gives a new pair; a
 //!   session begun through a directory asks the directory first (`directory/refresh.rs`).
 //! - `POST /api/v1/auth/sign-out`: the bearer token (access or refresh) and the tenant header;
@@ -25,7 +29,7 @@ use axum::response::Response;
 use axum::routing::post;
 use erpcraft_api::{RefreshRequest, SessionResponse, SignInRequest};
 use erpcraft_auth::password::Password;
-use erpcraft_auth::{AuthError, CredentialRefusal, SessionTokens, SignIn};
+use erpcraft_auth::{AuthError, CredentialRefusal, SecondFactor, SessionTokens, SignIn};
 use serde::de::DeserializeOwned;
 
 use super::bearer::bearer_token;
@@ -36,6 +40,7 @@ use super::time::iso_8601;
 use crate::app::AppState;
 use crate::edge::{ClientAddress, RequestId};
 use crate::respond::{ServerError, empty_response, error_response, ok_response};
+use crate::two_factor::CodeKey;
 
 /// The sign-in route.
 pub(crate) const SIGN_IN_PATH: &str = "/api/v1/auth/sign-in";
@@ -95,15 +100,17 @@ async fn signed_in(
     client: IpAddr,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<SessionResponse, ServerError> {
-    let SignInRequest { tenant, email, password } = read_body(body)?;
+    let SignInRequest { tenant, email, password, code } = read_body(body)?;
     let password = Password::new(password);
     // An unknown tenant reads like a wrong password; erpcraft-auth can't record an attempt
     // for a tenant that does not exist.
     let unknown = AuthError::InvalidCredentials(CredentialRefusal::UnknownEmail);
     let tenant = find_tenant(state.pool(), &tenant).await?.ok_or(ServerError::Auth(unknown))?;
-    let request = SignIn { email: &email, password, client_address: client };
-    let tokens =
-        state.auth().sign_in(tenant, request).await.map_err(|error| from_auth(state, error))?;
+    let key = CodeKey::read(&state.config().sign_in, code.as_deref()).await;
+    let second_factor = SecondFactor { code: code.as_deref(), key: key.key() };
+    let request = SignIn { email: &email, password, client_address: client, second_factor };
+    let signed_in = state.auth().sign_in(tenant, request).await;
+    let tokens = signed_in.map_err(|error| key.refusal(error, state.now()))?;
     session_response(&tokens)
 }
 
@@ -133,7 +140,7 @@ pub(super) fn read_body<T: DeserializeOwned>(
 ) -> Result<T, ServerError> {
     let bytes = body.map_err(ServerError::BodyRejected)?;
     serde_json::from_slice(&bytes)
-        .map_err(|source| ServerError::malformed(NOT_THIS_ROUTES_JSON, source))
+        .map_err(|source| ServerError::malformed_secret(NOT_THIS_ROUTES_JSON, &source))
 }
 
 /// erpcraft-auth's error, a lock's end measured from the clock the service reads.

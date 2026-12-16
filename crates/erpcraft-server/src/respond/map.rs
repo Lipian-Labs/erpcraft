@@ -99,6 +99,7 @@ pub(crate) fn api_error(error: &ServerError) -> ApiError {
             ApiError::new(ErrorCode::Unauthenticated, CODE_REFUSED_MESSAGE)
         }
         ServerError::Agent(refusal) => refusal.shown(),
+        ServerError::TwoFactor(refusal) => refusal.shown(),
         ServerError::Meta(_) | ServerError::Internal(_) => {
             ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE)
         }
@@ -281,9 +282,55 @@ fn auth_error(error: &AuthError) -> ApiError {
              another one first.",
         ),
         AuthError::Database(error) => database_error(error),
-        _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
+        _ => two_factor_error(error),
     }
 }
+
+/// What the client sees for erpcraft-auth's two-factor refusals, and `INTERNAL` for the rest.
+fn two_factor_error(error: &AuthError) -> ApiError {
+    let (code, message) = match error {
+        AuthError::SecondFactorRequired => (
+            ErrorCode::SecondFactorRequired,
+            "Enter the code from your authenticator app, or one of your recovery codes, and sign \
+             in again with it.",
+        ),
+        AuthError::SecondFactorRefused => (
+            ErrorCode::SecondFactorInvalid,
+            "The code is wrong, already used or too old. Enter the newest code from your \
+             authenticator app, or an unused recovery code.",
+        ),
+        // Only when no key was given to erpcraft-auth; the routes name why first.
+        AuthError::SecondFactorUnavailable => (
+            ErrorCode::Unavailable,
+            "Codes from an authenticator app can't be checked on this server right now. Use one \
+             of your recovery codes, or tell your administrator.",
+        ),
+        AuthError::TwoFactorAlreadyOn => (
+            ErrorCode::Conflict,
+            "Two-factor sign-in is already on. Turn it off first to set it up again.",
+        ),
+        AuthError::TwoFactorNotOn => {
+            (ErrorCode::Conflict, "Two-factor sign-in is off. Set it up first.")
+        }
+        AuthError::TwoFactorNotStarted => (
+            ErrorCode::Conflict,
+            "Two-factor sign-in is not being set up. Start setting it up, then confirm with the \
+             first code from your app.",
+        ),
+        AuthError::CurrentPasswordRequired => {
+            let issue = CURRENT_PASSWORD_REQUIRED.to_owned();
+            return invalid_fields(ErrorDetail { field: CURRENT_PASSWORD_FIELD.to_owned(), issue });
+        }
+        _ => (ErrorCode::Internal, INTERNAL_MESSAGE),
+    };
+    ApiError::new(code, message)
+}
+
+/// The body field that holds the current password.
+const CURRENT_PASSWORD_FIELD: &str = "current_password";
+
+/// What a 422 for a missing current password says of the field.
+const CURRENT_PASSWORD_REQUIRED: &str = "is required to set up two-factor sign-in";
 
 /// The field of a user administration body that holds a password.
 const PASSWORD_FIELD: &str = "password";
@@ -486,6 +533,29 @@ mod tests {
         let corrupt = api_error(&ServerError::Files(FileError::ContentCorrupt));
         let expected = (ErrorCode::Internal, INTERNAL_MESSAGE);
         assert_eq!((corrupt.code, corrupt.message.as_str()), expected);
+    }
+
+    #[test]
+    fn two_factor_refusals_have_their_codes_and_a_missing_password_names_its_field() {
+        let table = [
+            (AuthError::SecondFactorRequired, ErrorCode::SecondFactorRequired, 401),
+            (AuthError::SecondFactorRefused, ErrorCode::SecondFactorInvalid, 401),
+            (AuthError::SecondFactorUnavailable, ErrorCode::Unavailable, 503),
+            (AuthError::TwoFactorAlreadyOn, ErrorCode::Conflict, 409),
+            (AuthError::TwoFactorNotOn, ErrorCode::Conflict, 409),
+            (AuthError::TwoFactorNotStarted, ErrorCode::Conflict, 409),
+            (AuthError::CurrentPasswordRequired, ErrorCode::ValidationFailed, 422),
+        ];
+        for (error, expected, status) in table {
+            assert_eq!(code(&ServerError::Auth(error)), (expected, status));
+        }
+        let missing = api_error(&ServerError::Auth(AuthError::CurrentPasswordRequired));
+        let fields: Vec<&str> = missing.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!(fields, ["current_password"]);
+        // A code refused never reads as a password refused, and neither names the code.
+        let wrong = AuthError::InvalidCredentials(CredentialRefusal::WrongPassword);
+        let refused = api_error(&ServerError::Auth(AuthError::SecondFactorRefused));
+        assert_ne!(refused, api_error(&ServerError::Auth(wrong)));
     }
 
     #[test]

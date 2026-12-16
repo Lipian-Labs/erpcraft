@@ -13,7 +13,8 @@ mod tenant;
 mod time;
 
 pub(crate) use bearer::{
-    Credentials, authenticate, authenticate_agent, authenticate_token, is_refused_credential,
+    Credentials, authenticate, authenticate_agent, authenticate_token, bearer_token,
+    is_refused_credential,
 };
 pub(crate) use directory::{DirectoryFailure, DirectoryGate};
 pub use erpcraft_api::TENANT_HEADER;
