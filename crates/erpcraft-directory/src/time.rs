@@ -75,9 +75,6 @@ const SECS_PER_MINUTE: i64 = 60;
 const SECS_PER_HOUR: i64 = 3_600;
 const SECS_PER_DAY: i64 = 86_400;
 
-/// The digits of a fraction that count: a billionth of an hour is far below a second.
-const FRACTION_DIGITS: usize = 9;
-
 /// A GeneralizedTime (RFC 4517): `YYYYMMDDHH[MM[SS]][.fraction](Z|+HH[MM]|-HH[MM])`, to the
 /// second, the fraction being of the last unit given; `None` if it is not one.
 pub(crate) fn generalized_time(text: &str) -> Option<UnixTime> {
@@ -136,7 +133,8 @@ impl Digits<'_> {
     }
 
     /// The whole seconds in a fraction of `unit` seconds, 0 without one; `None` for a point with no
-    /// digit after it.
+    /// digit after it. Exact however many digits there are: multiplied by hand, from the last
+    /// digit to the first, where what is left over after each never changes the whole seconds.
     fn fraction_of(&mut self, unit: i64) -> Option<i64> {
         let [b'.' | b',', rest @ ..] = self.0 else {
             return Some(0);
@@ -145,12 +143,12 @@ impl Digits<'_> {
         if count == 0 {
             return None;
         }
-        let read = count.min(FRACTION_DIGITS);
+        let (digits, rest) = rest.split_at_checked(count)?;
         self.0 = rest;
-        let value = self.number(read)?;
-        self.0 = rest.get(count..)?;
-        let scale = 10_i64.checked_pow(u32::try_from(read).ok()?)?;
-        value.checked_mul(unit)?.checked_div(scale)
+        digits.iter().rev().try_fold(0_i64, |carried, digit| {
+            let value = i64::from(digit.checked_sub(b'0')?);
+            value.checked_mul(unit)?.checked_add(carried)?.checked_div(10)
+        })
     }
 
     /// The offset from UTC in seconds: `Z`, or `+HH`, `+HHMM`, `-HH`, `-HHMM` (local time ahead of
@@ -225,6 +223,11 @@ mod tests {
             ("2026121509.5Z", 1_797_327_000),
             ("202612150930.5Z", 1_797_327_030),
             ("2026121509,50000000000000Z", 1_797_327_000),
+            // One second is 0.00027777... of an hour: just over it, and just under.
+            ("1970010100.000277777778Z", 1),
+            ("1970010100.000277777777Z", 0),
+            ("1970010100.00027777777777777777777777777778Z", 1),
+            ("197001010000.01666666666666666666666666666667Z", 1),
             ("20261215113000+02", 1_797_327_000),
             ("20261215043000-05", 1_797_327_000),
             ("20261215113000+0200", 1_797_327_000),

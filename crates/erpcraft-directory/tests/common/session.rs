@@ -220,7 +220,7 @@ fn bind(shared: &Shared, connection: &mut Connection, op: StructureTag) -> Struc
         Mode::Normal | Mode::Silent => {}
     }
     let (code, text) = if dn.eq_ignore_ascii_case(FakeDirectory::BIND_DN) {
-        if password == FakeDirectory::BIND_PASSWORD.as_bytes() {
+        if password == FakeDirectory::BIND_PASSWORD.as_bytes() && !shared.refuses_service() {
             (0, String::new())
         } else {
             (49, String::new())

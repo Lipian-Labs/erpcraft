@@ -98,6 +98,11 @@ fn advice(problem: &Problem) -> String {
 fn user_lines(user: &UserCheck, tenant_user: Option<&TenantUser>) -> Vec<String> {
     match user {
         UserCheck::NoServer => vec!["user: not looked up, since no server worked".to_owned()],
+        UserCheck::NotTried => vec![
+            "user: not looked up, since a server refused the service account, and each try counts \
+             towards that account's lock-out"
+                .to_owned(),
+        ],
         UserCheck::Failed(problem) => vec![format!("user: the search failed: {}", advice(problem))],
         UserCheck::Found(lookup) => found_lines(lookup, tenant_user),
     }
@@ -384,6 +389,9 @@ mod tests {
     fn no_server_or_a_failed_search_leaves_the_person_unknown() {
         let no_server = check(Some(UserCheck::NoServer), None);
         assert_eq!(check_lines(&no_server)[1], "user: not looked up, since no server worked");
+        let not_tried = check(Some(UserCheck::NotTried), None);
+        assert!(check_lines(&not_tried)[1].contains("refused the service account"));
+        assert!(!not_tried.can_sign_in());
         let failed = check(Some(UserCheck::Failed(Problem::BaseMissing)), None);
         assert!(check_lines(&failed)[1].starts_with("user: the search failed"));
         assert!(!failed.can_sign_in());

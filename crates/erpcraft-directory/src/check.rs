@@ -42,6 +42,9 @@ pub struct ServerCheck {
 pub enum UserCheck {
     /// No server worked, so nobody was looked up.
     NoServer,
+    /// Not looked up: a server refused the service account, and another bind would count towards
+    /// its lock-out.
+    NotTried,
     /// The search failed.
     Failed(Problem),
     /// What the search found.
@@ -116,7 +119,7 @@ impl CheckReport {
         let user = match &self.user {
             None => true,
             Some(UserCheck::Found(lookup)) => lookup.can_sign_in(),
-            Some(UserCheck::NoServer | UserCheck::Failed(_)) => false,
+            Some(UserCheck::NoServer | UserCheck::NotTried | UserCheck::Failed(_)) => false,
         };
         any_server && user
     }
@@ -152,26 +155,27 @@ pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) ->
         is_refused = matches!(problem, Some(Problem::ServiceRefused(_)));
         servers.push(ServerCheck { server: server.clone(), problem });
     }
-    let user = match user_name {
-        None => None,
-        Some(name) => {
-            let working = servers.iter().find(|server| server.problem.is_none());
-            Some(match working {
-                None => UserCheck::NoServer,
-                Some(server) => {
-                    let checked = async {
-                        unwound(check_user(context, &server.server, name))
-                            .await
-                            .unwrap_or(UserCheck::Failed(Problem::NotUnderstood(Step::Total)))
-                    };
-                    timeout(context.total, checked)
-                        .await
-                        .unwrap_or(UserCheck::Failed(Problem::TimedOut(Step::Total)))
-                }
-            })
-        }
+    let working = servers.iter().find(|server| server.problem.is_none());
+    let user = match (user_name, working) {
+        (None, _) => None,
+        (Some(_), None) => Some(UserCheck::NoServer),
+        // The look-up binds once more, at a server that took the account before.
+        (Some(_), Some(_)) if is_refused => Some(UserCheck::NotTried),
+        (Some(name), Some(server)) => Some(check_user_in_time(context, &server.server, name).await),
     };
     CheckReport { servers, user }
+}
+
+/// [`check_user`] within the time a whole sign-in has.
+async fn check_user_in_time(context: &Context<'_>, server: &str, name: &str) -> UserCheck {
+    let checked = async {
+        unwound(check_user(context, server, name))
+            .await
+            .unwrap_or(UserCheck::Failed(Problem::NotUnderstood(Step::Total)))
+    };
+    timeout(context.total, checked)
+        .await
+        .unwrap_or(UserCheck::Failed(Problem::TimedOut(Step::Total)))
 }
 
 /// The first problem at `server`, or `None`.

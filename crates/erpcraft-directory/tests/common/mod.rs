@@ -117,6 +117,8 @@ struct State {
     size_limit: usize,
     /// Attributes the service account may not read: never sent.
     hidden: Vec<String>,
+    /// Whether the service account's own password is refused.
+    refuses_service: bool,
     /// What replaces the entry with this id once somebody's name has been looked up.
     successor: Option<(String, FakeEntry)>,
 }
@@ -144,6 +146,10 @@ impl Shared {
 
     fn hidden(&self) -> Vec<String> {
         self.lock().hidden.clone()
+    }
+
+    fn refuses_service(&self) -> bool {
+        self.lock().refuses_service
     }
 
     fn size_limit(&self) -> usize {
@@ -271,6 +277,11 @@ impl FakeDirectory {
         for task in self.shared.lock().tasks.drain(..) {
             task.abort();
         }
+    }
+
+    /// From now on, refuses the service account's password.
+    pub fn refuse_service(&self) {
+        self.shared.lock().refuses_service = true;
     }
 
     /// From now on, the service account may not read the attribute `name`.
