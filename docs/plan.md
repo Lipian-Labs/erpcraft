@@ -236,7 +236,7 @@ Every query already names its tenant, but one query that forgets is enough to sh
 - **What it does not protect from:** a server that sets the wrong tenant for a request, since the database trusts the setting the server gives it (who the caller is stays the server's job, checked from the token); anyone who runs as the owner or a superuser; and rows that refer to each other across tenants, which the composite foreign keys already prevent.
 - **The owner is exempt** (security is enabled, not forced): migrations, triggers and the set-up program work across tenants by design, and forcing the policy on the owner would mean setting a tenant inside every trigger and migration for no protection, as the owner can turn security off anyway.
 - **Work that spans tenants goes through a few named functions,** each refusing while a tenant is set, so a request's transaction can never use them: finding a tenant by name before the tenant is known, the change feed's reads, the attachment sweep's queue and the clean-up of directory sign-ins left unfinished. A new `SECURITY DEFINER` function the application may call must take the guard or be added to that list; the migration's closing check and the tests fail otherwise.
-- **The cost:** a request that was a single statement now begins a transaction and sets the tenant first, a few extra round trips to Postgres, and each policy adds a comparison to every query, which the existing `tenant_id` indexes cover.
+- **The cost:** a request that was a single statement now begins a transaction and sets the tenant first, a few extra round trips to Postgres, and each policy adds a tenant comparison to every query, mostly one the query already made.
 
 ## Post-quantum authentication (proposed 2026-12-11, at the user's request)
 
