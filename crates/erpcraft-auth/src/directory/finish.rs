@@ -11,8 +11,9 @@
 //!   provider's locks: the user is enabled, the tenant's issuer is the identity's, and the
 //!   directory's settings are still the ones it was asked with (another base, kind, server list,
 //!   service account, secret or CA refuses the sign-in, which links nobody and counts as
-//!   nobody's guess). The time
-//!   of the link, the record and the session is read once those locks are held. A right password
+//!   nobody's guess). Such a change also takes the rows under way with it, so one that was undone
+//!   before the directory answered refuses the sign-in just the same. The time of the link,
+//!   the record and the session is read once those locks are held. A right password
 //!   whose account goes with no user records a failure: otherwise it could be tried without end,
 //!   by somebody who learnt the password but not the user.
 
@@ -21,7 +22,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::types::{DirectoryAttempt, DirectoryOutcome};
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::Principal;
-use crate::provider::{ProviderIdentity, SignInProviderSettings};
+use crate::provider::ProviderIdentity;
 use crate::service::{AuthService, later};
 use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
 use crate::sign_in::{Attempt, Outcome, record};
@@ -44,13 +45,14 @@ impl AuthService {
         outcome: DirectoryOutcome<'_>,
     ) -> Result<SessionTokens, AuthError> {
         let mut tx = self.pool().begin().await?;
-        delete_under_way(&mut tx, &attempt).await?;
         match outcome {
             DirectoryOutcome::Unavailable => {
+                delete_under_way(&mut tx, &attempt).await?;
                 tx.commit().await?;
                 Err(AuthError::DirectoryUnavailable)
             }
             DirectoryOutcome::Refused => {
+                delete_under_way(&mut tx, &attempt).await?;
                 let refusal = AuthError::InvalidCredentials(CredentialRefusal::DirectoryRefused);
                 let recorded = recorded(&attempt, self);
                 refuse(tx, &recorded, refusal).await
@@ -67,7 +69,13 @@ impl AuthService {
         identity: &ProviderIdentity,
     ) -> Result<SessionTokens, AuthError> {
         let tenant = attempt.tenant;
-        let (user_id, now) = match self.resolve_account(&mut tx, (tenant, identity)).await {
+        let resolved = self.resolve_account(&mut tx, (tenant, identity)).await;
+        if let Err(error @ AuthError::Database(_)) = resolved {
+            return Err(error);
+        }
+        // Only now, under the provider's lock: a change of the provider locks it before these rows.
+        let is_under_way = delete_under_way(&mut tx, attempt).await?;
+        let (user_id, now) = match resolved {
             Ok(found) => found,
             Err(error) if counts_as_failure(&error) => {
                 return refuse(tx, &recorded(attempt, self), error).await;
@@ -77,7 +85,8 @@ impl AuthService {
         };
         // The provider's row is share-locked now, so what is read here holds until the commit.
         let current = self.sign_in_provider_on(&mut tx, tenant).await?;
-        if !current.as_ref().is_some_and(|current| asks_the_same(current, &attempt.settings)) {
+        let is_same = current.as_ref().is_some_and(|current| current.asks_as(&attempt.settings));
+        if !is_under_way || !is_same {
             // A link made just now rests on the word of a directory no longer asked: it goes too.
             tx.rollback().await?;
             let mut tx = self.pool().begin().await?;
@@ -106,14 +115,6 @@ fn recorded<'a>(attempt: &'a DirectoryAttempt, service: &AuthService) -> Attempt
     }
 }
 
-/// Whether the provider `current` would ask the directory what `asked` did: the same issuer,
-/// secret and directory settings. Its label and password rule play no part.
-fn asks_the_same(current: &SignInProviderSettings, asked: &SignInProviderSettings) -> bool {
-    current.issuer == asked.issuer
-        && current.secret_name == asked.secret_name
-        && current.kind == asked.kind
-}
-
 /// Whether `error`, from finding the user of a verified account, is counted as a failed sign-in.
 fn counts_as_failure(error: &AuthError) -> bool {
     matches!(error, AuthError::ProviderAccountNotLinked | AuthError::InvalidCredentials(_))
@@ -140,10 +141,13 @@ async fn not_counted(
     Err(refusal)
 }
 
+/// Removes the row of `attempt`; `false` when it was gone already: a change of the provider took it,
+/// or it was so old that it counted no more.
 async fn delete_under_way(
     conn: &mut PgConnection,
     attempt: &DirectoryAttempt,
-) -> Result<(), AuthError> {
-    sqlx::query(DELETE_UNDER_WAY).bind(attempt.tenant.0).bind(attempt.id).execute(conn).await?;
-    Ok(())
+) -> Result<bool, AuthError> {
+    let deleted =
+        sqlx::query(DELETE_UNDER_WAY).bind(attempt.tenant.0).bind(attempt.id).execute(conn).await?;
+    Ok(deleted.rows_affected() > 0)
 }

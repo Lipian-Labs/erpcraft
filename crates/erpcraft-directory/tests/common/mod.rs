@@ -103,11 +103,17 @@ struct Shared {
 #[derive(Default)]
 struct State {
     entries: Vec<FakeEntry>,
+    /// Connections taken so far.
+    connections: usize,
     mode: Option<Mode>,
     binds: Vec<String>,
     requests: Vec<String>,
     searches: Vec<String>,
     tasks: Vec<JoinHandle<()>>,
+    /// The most entries a search sends, whatever the client asks for; 0 for no limit.
+    size_limit: usize,
+    /// What replaces the entry with this id once somebody's name has been looked up.
+    successor: Option<(String, FakeEntry)>,
 }
 
 impl Shared {
@@ -129,6 +135,19 @@ impl Shared {
 
     fn bound_as(&self, dn: &str) {
         self.lock().binds.push(dn.to_owned());
+    }
+
+    fn size_limit(&self) -> usize {
+        self.lock().size_limit
+    }
+
+    /// A person is about to bind: the successor, if one waits, takes over first.
+    fn before_person_binds(&self) {
+        let mut state = self.lock();
+        if let Some((id, entry)) = state.successor.take() {
+            state.entries.retain(|other| other.id != id);
+            state.entries.push(entry);
+        }
     }
 
     fn searched(&self, filter: String) {
@@ -189,7 +208,9 @@ impl FakeDirectory {
                 while let Ok((stream, _)) = listener.accept().await {
                     let session = session::serve(stream, Arc::clone(&accepting), acceptor.clone());
                     let task = tokio::spawn(session);
-                    accepting.lock().tasks.push(task);
+                    let mut state = accepting.lock();
+                    state.connections = state.connections.saturating_add(1);
+                    state.tasks.push(task);
                 }
             });
             shared.lock().tasks.push(task);
@@ -225,6 +246,17 @@ impl FakeDirectory {
         self.shared.lock().entries.retain(|entry| entry.id != id);
     }
 
+    /// Right before the next bind as a person, takes the entry with `id` out and puts `entry` in:
+    /// an administrator giving the DN to somebody else between the client's search and its bind.
+    pub fn replace_before_next_bind(&self, id: &str, entry: FakeEntry) {
+        self.shared.lock().successor = Some((id.to_owned(), entry));
+    }
+
+    /// From now on, ends every search after `limit` entries, as a server's own size limit does.
+    pub fn set_size_limit(&self, limit: usize) {
+        self.shared.lock().size_limit = limit;
+    }
+
     /// Stops listening and drops every connection: the port then refuses connections.
     pub fn stop(&self) {
         for task in self.shared.lock().tasks.drain(..) {
@@ -246,6 +278,11 @@ impl FakeDirectory {
     /// answers again.
     pub fn set_garbled(&self, is_garbled: bool) {
         self.shared.lock().mode = is_garbled.then_some(Mode::Garbled);
+    }
+
+    /// How many connections were taken so far, whatever became of them.
+    pub fn connections(&self) -> usize {
+        self.shared.lock().connections
     }
 
     /// The DNs bound as, in order; never a password.

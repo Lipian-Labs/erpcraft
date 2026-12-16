@@ -51,7 +51,7 @@ pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, Sto
 pub use api_key::NewApiKey;
 pub use directory::{
     BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome, DirectorySecurity,
-    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep,
+    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep, is_directory_user_name,
 };
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};

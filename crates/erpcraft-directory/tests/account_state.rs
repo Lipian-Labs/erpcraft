@@ -55,6 +55,18 @@ async fn an_entry_that_is_gone_is_missing() {
 }
 
 #[tokio::test]
+async fn a_search_cut_short_is_unreadable_and_never_active() {
+    let fake = FakeDirectory::start(FakeKind::OpenLdap).await;
+    fake.put(FakeEntry::active(ANA_ID, "ana", ANA_PASSWORD));
+    // Two entries with one id: no directory has them, but the second makes the fake cut short.
+    let twin = FakeEntry::active("", "twin", "Twin's password");
+    fake.put(FakeEntry { id: ANA_ID.to_uppercase(), ..twin });
+    fake.set_size_limit(1);
+    let state = state_of(&fake, FakeKind::OpenLdap, ANA_ID).await.unwrap();
+    assert_eq!(state, AccountState::Ended(Ended::Unreadable));
+}
+
+#[tokio::test]
 async fn the_id_is_matched_exactly_and_escaped() {
     let fake = FakeDirectory::start(FakeKind::OpenLdap).await;
     fake.put(FakeEntry::active(BO_ID, "bo", "Bo's password"));

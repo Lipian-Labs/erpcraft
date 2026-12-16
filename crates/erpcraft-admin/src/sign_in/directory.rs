@@ -6,60 +6,46 @@
 //! - Checking one changes nothing. It reads the settings in a transaction it rolls back, so no
 //!   lock is held while the directory is asked; reads the service account's password and the CA
 //!   certificates from the folder of secrets, as the server does; tries every server with
-//!   erpcraft-directory's client; and, for a user name, reads whether a user of the tenant has
-//!   the entry's email, in a second transaction it rolls back too.
+//!   erpcraft-directory's client; and, for a user name, reads which user of the tenant the account
+//!   would sign in as (`directory_user.rs`), in a second transaction it rolls back too.
 
 use std::path::Path;
 
 use erpcraft_auth::{
     DirectoryKind as StoredKind, DirectorySecurity, DirectorySettings, NewSignInDirectory,
-    ProviderKind, ProviderSet,
+    ProviderKind, ProviderSet, is_directory_user_name,
 };
 use erpcraft_directory::{
     Access, CheckReport, Directory, DirectoryClient, DirectoryKind, Security, UserCheck,
+    is_user_name,
 };
 use erpcraft_secrets::{read_certificates, read_secret};
 
+use super::directory_user::{TenantUser, user_of};
 use super::provider::audit_set;
 use super::shared::{begin_in, commit, ready_service};
 use crate::cli::{CheckRequest, DirectoryRequest};
 use crate::error::AdminError;
 use crate::operator::Admin;
-use crate::user::parse_email;
 
-/// The enabled flag and id of the user of tenant `$1` with email `$2`. Read only: no lock.
-const FIND_USER_BY_EMAIL: &str =
-    "SELECT id, enabled FROM \"user\" WHERE tenant_id = $1 AND email = $2";
-
-/// What `check` found: the directory's report, and the tenant's user with the entry's email.
+/// What `check` found: the directory's report, and the tenant's user the account goes with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryCheck {
     /// Each server, and the person looked up.
     pub report: CheckReport,
-    /// The tenant's user whose email is the entry's, when a user name was given, the entry has
-    /// one usable email and a user has it.
+    /// The tenant's user linked to the account, or else the one with its email, when a user name
+    /// was given and there is one.
     pub tenant_user: Option<TenantUser>,
 }
 
 impl DirectoryCheck {
     /// Whether sign-in could work: a server works, and the person asked about, if any, could
-    /// sign in to the directory and has an enabled user in the tenant.
+    /// sign in to the directory and would be signed in as an enabled user of the tenant.
     pub fn can_sign_in(&self) -> bool {
         let has_user = self.report.user.is_none()
-            || self.tenant_user.as_ref().is_some_and(|user| user.is_enabled);
+            || self.tenant_user.as_ref().is_some_and(TenantUser::can_sign_in);
         self.report.can_sign_in() && has_user
     }
-}
-
-/// A user of the tenant, as `check` shows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TenantUser {
-    /// Their id.
-    pub id: i64,
-    /// Their email as stored.
-    pub email: String,
-    /// Whether they may sign in.
-    pub is_enabled: bool,
 }
 
 /// Sets the directory `request` describes, in place of any provider the tenant had.
@@ -93,6 +79,7 @@ pub async fn set_directory(
 /// Tries the tenant's directory, and looks `request.user` up if given. Writes nothing.
 ///
 /// # Errors
+/// [`AdminError::DirectoryUserName`] for a name sign-in would refuse unasked,
 /// [`AdminError::SecretsDirMissing`], [`AdminError::Secret`], [`AdminError::NoDirectory`],
 /// [`AdminError::DirectoryUnknown`], [`AdminError::UnknownTenant`], [`AdminError::Auth`], what
 /// the set-up check refuses, or [`AdminError::Database`]. What the directory says is the report,
@@ -101,23 +88,38 @@ pub async fn check_directory(
     admin: &Admin,
     request: &CheckRequest,
 ) -> Result<DirectoryCheck, AdminError> {
+    let is_usable = |name: &str| is_user_name(name) && is_directory_user_name(name);
+    if request.user.as_deref().is_some_and(|name| !is_usable(name)) {
+        return Err(AdminError::DirectoryUserName);
+    }
     let folder = admin.secrets_dir.as_deref().ok_or(AdminError::SecretsDirMissing)?;
-    let (settings, secret_name) = stored_directory(admin, &request.tenant).await?;
+    let Stored { settings, secret_name, issuer } = stored_directory(admin, &request.tenant).await?;
     let directory = directory_of(&settings)?;
     let access = access_to(folder, (&secret_name, settings.ca_name.as_deref())).await?;
     let report = DirectoryClient::new().check(&directory, &access, request.user.as_deref()).await;
-    let tenant_user = match entry_email(&report) {
-        Some(email) => user_with_email(admin, (&request.tenant, email)).await?,
-        None => None,
+    let tenant_user = match &report.user {
+        Some(UserCheck::Found(lookup)) => {
+            let (mut tx, tenant) = begin_in(admin, &request.tenant).await?;
+            let found = user_of(&mut tx, (tenant, &issuer), lookup).await?;
+            tx.rollback().await.map_err(AdminError::database("rolling back"))?;
+            found
+        }
+        _ => None,
     };
     Ok(DirectoryCheck { report, tenant_user })
 }
 
-/// The tenant's directory settings and the name of its service account's secret.
-async fn stored_directory(
-    admin: &Admin,
-    tenant_name: &str,
-) -> Result<(DirectorySettings, String), AdminError> {
+/// A tenant's directory as it is stored.
+struct Stored {
+    settings: DirectorySettings,
+    /// The name of its service account's secret.
+    secret_name: String,
+    /// What the links of its accounts are kept under.
+    issuer: String,
+}
+
+/// The tenant's directory.
+async fn stored_directory(admin: &Admin, tenant_name: &str) -> Result<Stored, AdminError> {
     let auth = ready_service(admin).await?;
     let (mut tx, tenant) = begin_in(admin, tenant_name).await?;
     let stored = auth.sign_in_provider_on(&mut tx, tenant).await.map_err(AdminError::Auth)?;
@@ -125,7 +127,9 @@ async fn stored_directory(
     let no_directory = || AdminError::NoDirectory(tenant_name.to_owned());
     let stored = stored.ok_or_else(no_directory)?;
     match stored.kind {
-        ProviderKind::Directory(settings) => Ok((settings, stored.secret_name)),
+        ProviderKind::Directory(settings) => {
+            Ok(Stored { settings, secret_name: stored.secret_name, issuer: stored.issuer })
+        }
         ProviderKind::OpenIdConnect { .. } => Err(no_directory()),
     }
 }
@@ -157,38 +161,6 @@ async fn access_to(
         None => None,
     };
     Ok(Access { bind_password, ca_pem })
-}
-
-/// The entry's one usable email, when a person was looked up and has one.
-fn entry_email(report: &CheckReport) -> Option<&str> {
-    match &report.user {
-        Some(UserCheck::Found(lookup)) => lookup.email.as_deref(),
-        _ => None,
-    }
-}
-
-/// The user of the tenant named `tenant_name` whose email is `email`, if there is one.
-async fn user_with_email(
-    admin: &Admin,
-    (tenant_name, email): (&str, &str),
-) -> Result<Option<TenantUser>, AdminError> {
-    // An address the users' table could not hold belongs to no user.
-    let Ok(email) = parse_email(email) else {
-        return Ok(None);
-    };
-    let (mut tx, tenant) = begin_in(admin, tenant_name).await?;
-    let found: Option<(i64, bool)> = sqlx::query_as(FIND_USER_BY_EMAIL)
-        .bind(tenant.0)
-        .bind(email.as_str())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AdminError::database("finding the user with the entry's email"))?;
-    tx.rollback().await.map_err(AdminError::database("rolling back"))?;
-    Ok(found.map(|(id, is_enabled)| TenantUser {
-        id,
-        email: email.as_str().to_owned(),
-        is_enabled,
-    }))
 }
 
 /// erpcraft-auth's kind for the client's.

@@ -15,13 +15,17 @@ use std::path::PathBuf;
 
 use common::{PASSWORD, Piped, TestDb, as_operator, migrated_by_admin, unique_name};
 use erpcraft_admin::AdminError;
-use erpcraft_admin::cli::{CheckRequest, DEFAULT_ROLE, DirectoryRequest, NewAdminUser};
+use erpcraft_admin::cli::{
+    CheckRequest, DEFAULT_ROLE, DirectoryRequest, NewAdminUser, OpenLinkRequest,
+};
 use erpcraft_admin::operator::Admin;
-use erpcraft_admin::sign_in::{check_directory, remove_provider, set_directory, show_provider};
+use erpcraft_admin::sign_in::{
+    AccountLink, check_directory, open_links, remove_provider, set_directory, show_provider,
+};
 use erpcraft_admin::tenant::create_tenant;
 use erpcraft_admin::user::create_user;
 use erpcraft_auth::{ProviderChange, ProviderKind};
-use erpcraft_directory::{DirectoryKind, Problem, Security, UserCheck};
+use erpcraft_directory::{DirectoryKind, Problem, Security, StateAnswer, UserCheck};
 use fake_directory::{FakeDirectory, FakeEntry, FakeKind, FakeState};
 use sqlx::postgres::PgPool;
 
@@ -90,6 +94,13 @@ impl Fixture {
         check_directory(&self.admin, &request).await
     }
 
+    /// Opens linking for Ana for a day.
+    async fn open_link(&self) {
+        let email = Some("ana@example.com".to_owned());
+        let request = OpenLinkRequest { tenant: TENANT_NAME.to_owned(), email, days: 1 };
+        open_links(&self.admin, &request).await.expect("open linking");
+    }
+
     async fn finish(self) {
         self.fake.stop();
         let _removed = std::fs::remove_dir_all(&self.secrets);
@@ -141,6 +152,7 @@ async fn a_directory_is_set_shown_and_removed_each_with_its_event() {
 async fn a_check_finds_the_server_and_a_person_with_a_tenant_user_and_writes_nothing() {
     let fixture = Fixture::new().await;
     set_directory(&fixture.admin, &fixture.request(Some(CA_NAME))).await.unwrap();
+    fixture.open_link().await;
     let before = rows(&fixture.db.pool).await;
     let check = fixture.check(Some("ana")).await.unwrap();
     assert!(check.can_sign_in(), "{check:?}");
@@ -148,9 +160,57 @@ async fn a_check_finds_the_server_and_a_person_with_a_tenant_user_and_writes_not
     assert_eq!(check.report.servers[0].problem, None);
     let user = check.tenant_user.as_ref().expect("Ana's user");
     assert_eq!((user.email.as_str(), user.is_enabled), ("ana@example.com", true));
+    assert_eq!(user.link, AccountLink::Open);
+    let links = sqlx::query_scalar("SELECT count(*) FROM provider_links");
+    let links: i64 = links.fetch_one(&fixture.db.pool).await.unwrap();
+    assert_eq!(links, 0, "the check linked somebody");
     assert_eq!(rows(&fixture.db.pool).await, before, "the check wrote a row");
     // Only the service account signed in: no person's password is ever sent by a check.
     assert!(fixture.fake.binds().iter().all(|dn| dn == FakeDirectory::BIND_DN));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_link_decides_before_the_email_and_an_email_needs_linking_open() {
+    let fixture = Fixture::new().await;
+    set_directory(&fixture.admin, &fixture.request(Some(CA_NAME))).await.unwrap();
+    let closed = fixture.check(Some("ana")).await.unwrap();
+    assert_eq!(closed.tenant_user.as_ref().unwrap().link, AccountLink::Closed);
+    assert!(!closed.can_sign_in());
+    // Linked as a first sign-in would be; then her mail in the directory changes.
+    let link = "INSERT INTO provider_links (tenant_id, user_id, issuer, subject, linked_at) \
+         SELECT u.tenant_id, u.id, p.issuer, $1, now() \
+           FROM \"user\" AS u JOIN sign_in_providers AS p ON p.tenant_id = u.tenant_id \
+          WHERE u.email = 'ana@example.com'";
+    fixture.open_link().await;
+    sqlx::query(link).bind(ANA_ID).execute(&fixture.db.pool).await.unwrap();
+    let mails = vec!["ana.maria@example.com".to_owned()];
+    let ana = FakeEntry::active(ANA_ID, "ana", ANA_DIRECTORY_PASSWORD);
+    fixture.fake.put(FakeEntry { mails, ..ana });
+    let linked = fixture.check(Some("ana")).await.unwrap();
+    assert_eq!(linked.tenant_user.as_ref().unwrap().link, AccountLink::Linked);
+    assert!(linked.can_sign_in(), "{linked:?}");
+    // Another account with Ana's mail goes with nobody: she has her link.
+    let mails = vec!["ana@example.com".to_owned()];
+    fixture.fake.put(FakeEntry { mails, ..FakeEntry::active(CY_ID, "cy", "Cy 1") });
+    let other = fixture.check(Some("cy")).await.unwrap();
+    assert_eq!(other.tenant_user.as_ref().unwrap().link, AccountLink::Elsewhere);
+    assert!(!other.can_sign_in());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_name_sign_in_would_refuse_is_refused_before_anything_is_read() {
+    let fixture = Fixture::new().await;
+    let blank_domain = format!("{}\\ana", "d".repeat(253));
+    for name in ["", "a\nb", &"a".repeat(141), &blank_domain] {
+        // No directory is set yet: the name is looked at before even that.
+        let refused = fixture.check(Some(name)).await.unwrap_err();
+        assert!(matches!(refused, AdminError::DirectoryUserName), "{name:?}: {refused:?}");
+    }
+    assert!(fixture.fake.requests().is_empty());
+    let longest = fixture.check(Some(&"a".repeat(140))).await.unwrap_err();
+    assert!(matches!(longest, AdminError::NoDirectory(_)), "{longest:?}");
     fixture.finish().await;
 }
 
@@ -161,7 +221,7 @@ async fn a_locked_person_or_one_without_a_tenant_user_cannot_sign_in() {
     let bo = fixture.check(Some("bo")).await.unwrap();
     assert!(!bo.can_sign_in());
     let Some(UserCheck::Found(lookup)) = &bo.report.user else { panic!("{bo:?}") };
-    assert_eq!(lookup.locked, Some(true));
+    assert_eq!(lookup.locked, StateAnswer::Yes);
     let cy = fixture.check(Some("cy")).await.unwrap();
     assert!(!cy.can_sign_in());
     assert_eq!(cy.tenant_user, None);

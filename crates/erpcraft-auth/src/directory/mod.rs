@@ -17,6 +17,7 @@ mod new_directory;
 mod settings;
 mod types;
 
+pub use name::is_directory_user_name;
 pub use new_directory::NewSignInDirectory;
 pub use types::{
     BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome, DirectorySecurity,

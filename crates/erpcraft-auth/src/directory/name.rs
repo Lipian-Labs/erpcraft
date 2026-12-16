@@ -21,6 +21,13 @@ pub(super) fn limit_key(typed: &str) -> Option<String> {
     is_usable.then_some(key)
 }
 
+/// Whether a sign-in asks the directory about `typed` at all, as far as this crate decides: any
+/// other name is refused before that.
+#[must_use]
+pub fn is_directory_user_name(typed: &str) -> bool {
+    limit_key(typed).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

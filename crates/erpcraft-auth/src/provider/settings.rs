@@ -40,6 +40,9 @@ const DELETE_UNDER_WAY: [&str; 3] = [
     "DELETE FROM provider_sign_in_codes WHERE tenant_id = $1",
 ];
 
+/// The sign-ins a directory is being asked about: one that finds its row gone starts no session.
+const DELETE_ASKED: &str = "DELETE FROM directory_sign_ins WHERE tenant_id = $1";
+
 /// What setting a provider did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderChange {
@@ -136,6 +139,10 @@ impl AuthService {
             return Ok(ProviderSet { settings, change, unlinked: Vec::new() });
         }
         write_settings(&mut *conn, (tenant, Write::Update), &settings).await?;
+        if !settings.asks_as(&old) {
+            // Also when these settings come back before the old directory has answered.
+            sqlx::query(DELETE_ASKED).bind(tenant.0).execute(&mut *conn).await?;
+        }
         let names_same_accounts =
             settings.issuer == old.issuer && settings.kind.names_accounts_as(&old.kind);
         let unlinked = if names_same_accounts {
@@ -170,6 +177,7 @@ impl AuthService {
         };
         // After the provider's row, so a refusal above has changed nothing.
         remove_directory(&mut *conn, tenant).await?;
+        sqlx::query(DELETE_ASKED).bind(tenant.0).execute(&mut *conn).await?;
         let unlinked = self.forget_accounts(conn, tenant).await?;
         Ok(ProviderRemoved { issuer, unlinked })
     }

@@ -152,10 +152,14 @@ impl DirectoryClient {
     }
 }
 
+/// Whether a sign-in asks a directory about `name` at all: not blank, and at most 256 characters.
+pub fn is_user_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= MAX_USER_NAME_CHARS
+}
+
 /// What is refused before any connection: no directory is asked about these.
 fn refuse_early(credentials: Credentials<'_>) -> Result<(), Refusal> {
-    let name = credentials.user_name;
-    if name.trim().is_empty() || name.chars().count() > MAX_USER_NAME_CHARS {
+    if !is_user_name(credentials.user_name) {
         return Err(Refusal::BadUserName);
     }
     let password = credentials.password.expose();

@@ -7,7 +7,7 @@
 mod common;
 mod support;
 
-use erpcraft_directory::{Problem, Security, UserCheck, UserLookup};
+use erpcraft_directory::{Problem, Security, StateAnswer, UserCheck, UserLookup};
 
 use common::{FakeDirectory, FakeEntry, FakeKind, FakeState, untrusted_ca_pem};
 use support::{ANA_ID, ANA_PASSWORD, BO_ID, access, client, directory};
@@ -66,6 +66,21 @@ async fn an_untrusted_certificate_a_wrong_password_and_a_missing_base_are_named(
 }
 
 #[tokio::test]
+async fn a_refused_service_account_is_not_tried_at_the_next_server() {
+    let first = FakeDirectory::start(FakeKind::ActiveDirectory).await;
+    let second = FakeDirectory::start(FakeKind::ActiveDirectory).await;
+    let servers = vec![first.server(), second.server()];
+    let directory = directory(FakeKind::ActiveDirectory, Security::Ldaps, servers);
+    let mut wrong = access(first.ca_pem());
+    wrong.bind_password = erpcraft_secrets::Secret::new("wrong".to_owned());
+    let report = client().check(&directory, &wrong, Some("ana")).await;
+    assert_eq!(report.servers[0].problem, Some(Problem::ServiceRefused(49)));
+    assert_eq!(report.servers[1].problem, Some(Problem::NotTried));
+    assert!(second.requests().is_empty(), "{:?}", second.requests());
+    assert!(!report.can_sign_in());
+}
+
+#[tokio::test]
 async fn a_person_is_looked_up_without_their_password() {
     let fake = FakeDirectory::start(FakeKind::ActiveDirectory).await;
     fake.put(FakeEntry::active(ANA_ID, "ana", ANA_PASSWORD));
@@ -79,18 +94,19 @@ async fn a_person_is_looked_up_without_their_password() {
 
     let report = client().check(&directory, &access, Some("ana")).await;
     let ana = found(report.user.clone());
-    assert_eq!((ana.entries, ana.has_stable_id, ana.mails), (1, true, 1));
+    assert_eq!((ana.entries, ana.stable_id.as_deref(), ana.mails), (1, Some(ANA_ID), 1));
     assert_eq!(ana.email.as_deref(), Some("ana@example.com"));
-    assert_eq!((ana.disabled, ana.expired, ana.locked), (Some(false), Some(false), Some(false)));
+    assert_eq!([ana.disabled, ana.expired, ana.locked], [StateAnswer::No; 3]);
     assert!(report.can_sign_in());
-    assert!(!format!("{ana:?}").contains("ana@example.com"));
+    let debug = format!("{ana:?}");
+    assert!(!debug.contains("ana@example.com") && !debug.contains(ANA_ID), "{debug}");
 
     let report = client().check(&directory, &access, Some("bo")).await;
-    assert_eq!(found(report.user.clone()).locked, Some(true));
+    assert_eq!(found(report.user.clone()).locked, StateAnswer::Yes);
     assert!(!report.can_sign_in());
 
     let report = client().check(&directory, &access, Some("cy")).await;
-    assert!(!found(report.user.clone()).has_stable_id);
+    assert_eq!(found(report.user.clone()).stable_id, None);
     assert!(!report.can_sign_in());
 
     let report = client().check(&directory, &access, Some("nobody")).await;

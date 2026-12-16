@@ -4,8 +4,11 @@
 //! One transaction, committed before the server asks the directory, so no transaction, lock or
 //! pool connection is held while the network is. It takes the advisory lock a password sign-in
 //! takes for the same key (`sign_in/attempts.rs`), checks the limits counting the rows under way
-//! as failures, and writes this one. A parallel guess waits for the lock and then counts this row,
-//! so no more guesses can be asked of the directory at once than the limit has room for.
+//! as failures, and writes this one. After the name's lock it takes the client address's, so guesses
+//! at many names from one address cannot pass the address's limit together either (a password
+//! sign-in does not take it: it would hold it while it hashes). A parallel guess waits for the lock
+//! and then counts this row, so no more guesses can be asked of the directory at once than the
+//! limit has room for.
 
 use sqlx::PgConnection;
 
@@ -16,7 +19,9 @@ use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::TenantId;
 use crate::provider::{ProviderKind, SignInProviderSettings};
 use crate::service::AuthService;
-use crate::sign_in::{Attempt, Outcome, limit_refusal, lock, record, under_way_since};
+use crate::sign_in::{
+    Attempt, Outcome, limit_refusal, lock, lock_address, record, under_way_since,
+};
 
 /// Removes tenant `$1`'s rows under way that started at or before `$2`: never finished, so they
 /// count no more.
@@ -56,6 +61,7 @@ impl AuthService {
             return Err(AuthError::NoSignInProvider);
         };
         lock(&mut tx, &attempt).await?;
+        lock_address(&mut tx, &attempt).await?;
         // Read again under the lock, so the attempts counted are those before this one.
         let now = self.now();
         attempt.now = now;

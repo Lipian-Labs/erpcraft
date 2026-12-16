@@ -53,6 +53,14 @@ pub struct SignInProviderSettings {
 }
 
 impl SignInProviderSettings {
+    /// Whether the two would ask the same directory or provider in the same way: the same issuer,
+    /// secret and kind with its settings. The label and the password rule play no part.
+    pub(crate) fn asks_as(&self, other: &Self) -> bool {
+        self.issuer == other.issuer
+            && self.secret_name == other.secret_name
+            && self.kind == other.kind
+    }
+
     /// The directory's settings, when the provider is a directory.
     #[must_use]
     pub const fn directory(&self) -> Option<&DirectorySettings> {

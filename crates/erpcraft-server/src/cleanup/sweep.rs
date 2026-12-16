@@ -14,6 +14,11 @@
 //! these tables: they delete only keys expired for longer than a grace period and only windows
 //! older than the retention (never younger than a window plus a grace period), at most a batch
 //! per call, and return how many rows went.
+//!
+//! Last, unless the job was stopped, one statement deletes directory sign-ins nobody finished (a
+//! server that stopped while it asked): the tenant's next sign-in does so too, but a name typed
+//! must not stay in the database until there is one. They are few, so one batch a run is enough,
+//! and the application role may delete them itself.
 
 use sqlx::postgres::PgPool;
 use thiserror::Error;
@@ -27,6 +32,12 @@ const DELETE_EXPIRED_KEYS: &str = "SELECT api_delete_expired_idempotency_keys($1
 /// Deletes up to `$1` rate-limit windows that started more than `$2` seconds ago (the function
 /// uses at least a window plus a grace period, 660 seconds), oldest first; returns how many.
 const DELETE_OLD_WINDOWS: &str = "SELECT api_delete_old_rate_limit_windows($1, $2)";
+
+/// Deletes up to `$1` directory sign-ins that began over two minutes ago, and so count no more.
+const DELETE_UNFINISHED_SIGN_INS: &str = "DELETE FROM directory_sign_ins \
+      WHERE (tenant_id, id) IN ( \
+            SELECT tenant_id, id FROM directory_sign_ins \
+             WHERE started_at < now() - interval '2 minutes' LIMIT $1)";
 
 /// Which table a statement cleans, in the order a run cleans them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,12 +76,17 @@ pub enum CleanupError {
     /// Deleting old rate-limit windows failed.
     #[error("old rate-limit windows could not be deleted")]
     RateLimitWindows(#[source] sqlx::Error),
+    /// Deleting directory sign-ins nobody finished failed.
+    #[error("unfinished directory sign-ins could not be deleted")]
+    DirectorySignIns(#[source] sqlx::Error),
 }
 
 impl CleanupError {
     /// `true` when the pool is closed: the server is stopping, and the job ends.
     pub fn is_pool_closed(&self) -> bool {
-        let (Self::IdempotencyKeys(error) | Self::RateLimitWindows(error)) = self;
+        let (Self::IdempotencyKeys(error)
+        | Self::RateLimitWindows(error)
+        | Self::DirectorySignIns(error)) = self;
         matches!(error, sqlx::Error::PoolClosed)
     }
 }
@@ -158,7 +174,7 @@ pub async fn run_cleanup(
     run_once(pool, config, || false).await
 }
 
-/// One run: both tables, in batches, until done or until `stopped` says so between two
+/// One run: both tables, in batches, then the unfinished directory sign-ins, until done or until `stopped` says so between two
 /// statements.
 ///
 /// # Errors
@@ -175,6 +191,10 @@ pub(crate) async fn run_once(
         let deleted = deleted.map_err(|error| table.failed(error))?;
         report.add(table, deleted);
         plan.record(deleted);
+    }
+    if !stopped() {
+        let delete = sqlx::query(DELETE_UNFINISHED_SIGN_INS).bind(batch_limit(config));
+        delete.execute(pool).await.map_err(CleanupError::DirectorySignIns)?;
     }
     Ok(report)
 }

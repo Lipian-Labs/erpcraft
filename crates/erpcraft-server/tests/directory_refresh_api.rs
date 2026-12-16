@@ -12,12 +12,18 @@ mod common;
 #[path = "common/directory_setup.rs"]
 mod directory_setup;
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use common::{PASSWORD, TENANT_NAME};
 use directory_setup::fake::{FakeEntry, FakeState};
 use directory_setup::{ANA, ANA_ID, ANA_PASSWORD, DirectoryStage};
+
+/// How many refreshes the server asks directories about at a time.
+const PLACES: usize = 32;
 
 fn refresh_token(session: &Value) -> &str {
     session["refresh_token"].as_str().unwrap()
@@ -68,6 +74,33 @@ async fn a_directory_that_is_down_signs_nobody_out() {
     let (_, session) = stage.ana_signed_in().await;
     stage.directory.stop();
     let fresh = stage.refresh(refresh_token(&session)).await;
+    assert_eq!(fresh.status, StatusCode::OK, "{fresh:?}");
+    stage.finish().await;
+}
+
+#[tokio::test]
+async fn a_refresh_too_many_is_refused_for_now_and_its_token_stays_good() {
+    let stage = DirectoryStage::new().await;
+    let (_, waiting) = stage.ana_signed_in().await;
+    let second = stage.sign_in(ANA, ANA_PASSWORD).await;
+    let token = refresh_token(&second.body["data"]).to_owned();
+    stage.directory.set_silent(true);
+    let taken_before = stage.directory.connections();
+    // As many refreshes as this server asks about at a time wait for a directory that is silent.
+    let held = join_all((0..PLACES).map(|_| stage.refresh(refresh_token(&waiting))));
+    let one_more = async {
+        while stage.directory.connections() < taken_before + PLACES {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stage.refresh(&token).await
+    };
+    let refused = tokio::select! {
+        _ = held => panic!("the refreshes did not wait"),
+        refused = one_more => refused,
+    };
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{refused:?}");
+    stage.directory.set_silent(false);
+    let fresh = stage.refresh(&token).await;
     assert_eq!(fresh.status, StatusCode::OK, "{fresh:?}");
     stage.finish().await;
 }

@@ -19,6 +19,7 @@ mod provider_fixture;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use erpcraft_auth::clock::Clock as _;
 use erpcraft_auth::limits::{ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
 use erpcraft_auth::{
     AuthError, CredentialRefusal, DirectoryOutcome, Principal, RefreshStep, TokenRefusal,
@@ -145,7 +146,12 @@ async fn sign_ins_under_way_count_as_failures_until_they_finish() {
         under_way.push(f.begin_directory(USER_NAME).await.unwrap());
     }
     let locked = f.begin_directory(USER_NAME).await;
-    assert!(is_locked(&locked), "{locked:?}");
+    // They stop counting after a minute, so that is when to try again.
+    let a_minute_on = f.clock.now().checked_add(A_MINUTE).unwrap();
+    assert!(
+        matches!(locked, Err(AuthError::AccountLocked { retry_at }) if retry_at == a_minute_on),
+        "{locked:?}"
+    );
     // One answered as down counts no more.
     let first = under_way.pop().unwrap();
     let down = f.app.finish_directory_sign_in(first, DirectoryOutcome::Unavailable).await;
@@ -165,6 +171,57 @@ async fn parallel_guesses_cannot_pass_the_limit_while_the_directory_is_asked() {
     assert_eq!(passed, usize::try_from(ACCOUNT_MAX_FAILURES).unwrap(), "{begun:?}");
     assert!(begun.iter().filter(|result| result.is_err()).all(is_locked));
     assert_eq!(f.db.count("directory_sign_ins").await, i64::from(ACCOUNT_MAX_FAILURES));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn parallel_guesses_at_many_names_cannot_pass_the_limit_of_their_address() {
+    let f = Fixture::with_directory().await;
+    for guessed in 1..ADDRESS_MAX_FAILURES {
+        f.begin_directory(&format!("guess{guessed}")).await.unwrap();
+    }
+    // Each insert now takes a while, so without the address's lock both would count before either
+    // is there.
+    sqlx::raw_sql(
+        "CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$; \
+         CREATE TRIGGER slow_insert BEFORE INSERT ON directory_sign_ins \
+             FOR EACH ROW EXECUTE FUNCTION slow_insert()",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    // Room for one more: the second waits for the first, then counts it.
+    let (one, other) = tokio::join!(f.begin_directory("bob"), f.begin_directory("cy"));
+    assert_eq!([&one, &other].iter().filter(|begun| begun.is_ok()).count(), 1, "{one:?} {other:?}");
+    let a_minute_on = f.clock.now().checked_add(A_MINUTE).unwrap();
+    let refused = [one, other].into_iter().find_map(Result::err).unwrap();
+    assert!(
+        matches!(refused, AuthError::RateLimited { retry_at } if retry_at == a_minute_on),
+        "{refused:?}"
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_directory_changed_and_changed_back_while_it_was_asked_starts_no_session() {
+    let f = Fixture::with_open_directory_link().await;
+    let attempt = f.begin_directory(USER_NAME).await.unwrap();
+    let servers = directory_fixture::servers();
+    let other_servers = vec!["dc9.contoso.com".to_owned()];
+    f.set_directory(&directory(&other_servers, BASE_DN)).await.unwrap();
+    f.set_directory(&directory(&servers, BASE_DN)).await.unwrap();
+    let identity = account(DIRECTORY_ID, Some(EMAIL));
+    let verified = DirectoryOutcome::Verified(&identity);
+    let refused = f.app.finish_directory_sign_in(attempt, verified).await;
+    assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
+    assert_eq!(f.db.count("provider_links").await, 0);
+    // Another label asks the same directory: a sign-in under way goes on.
+    let attempt = f.begin_directory(USER_NAME).await.unwrap();
+    let relabelled =
+        erpcraft_auth::NewSignInDirectory { label: Some("Work"), ..directory(&servers, BASE_DN) };
+    f.set_directory(&relabelled).await.unwrap();
+    f.app.finish_directory_sign_in(attempt, verified).await.unwrap();
     f.finish().await;
 }
 

@@ -187,6 +187,9 @@ pub enum Problem {
     /// An answer that could not be read.
     #[error("an answer could not be read while {0}")]
     NotUnderstood(Step),
+    /// A check left this server out: one before it refused the service account.
+    #[error("not tried, since the service account was refused before")]
+    NotTried,
 }
 
 impl Problem {

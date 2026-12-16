@@ -19,8 +19,8 @@ use crate::error::{Problem, Step};
 use crate::kind::Security;
 use crate::server::Target;
 
-/// The most entries read from one search: two are enough to know a name is not one person's.
-const MAX_ENTRIES: usize = 2;
+/// The most entries asked of one search: two are enough to know a name is not one person's.
+const MAX_ENTRIES: i32 = 2;
 
 /// The most referrals (search result references) passed over in one search before the answer
 /// counts as not understood. They are never followed.
@@ -55,9 +55,14 @@ impl Drop for Connection {
 }
 
 /// What a search found.
-pub(crate) struct Found {
-    /// The entries, at most two.
-    pub(crate) entries: Vec<Entry>,
+pub(crate) enum Found {
+    /// No entry, and the server searched to the end.
+    Nobody,
+    /// Exactly one entry, and the server searched to the end.
+    One(Entry),
+    /// Two entries or more, or a search the server cut short at its own size limit: whatever came
+    /// before that proves neither that a name is one person's nor that an account is gone.
+    Several,
 }
 
 impl Connection {
@@ -117,7 +122,7 @@ impl Connection {
     ) -> Result<Found, Problem> {
         let options = SearchOptions::new()
             .deref(DerefAliases::Never)
-            .sizelimit(i32::try_from(MAX_ENTRIES).unwrap_or(i32::MAX))
+            .sizelimit(MAX_ENTRIES)
             .timelimit(SEARCH_TIME_LIMIT_SECS);
         let mut stream = self
             .ldap
@@ -126,13 +131,14 @@ impl Connection {
             .streaming_search(base, scope, filter, attributes.to_vec())
             .await
             .map_err(|error| problem(error, Step::Search))?;
-        let (mut entries, mut references) = (Vec::new(), 0_usize);
-        while entries.len() < MAX_ENTRIES {
+        let (mut first, mut references) = (None, 0_usize);
+        loop {
             let Some(item) = stream.next().await.map_err(|error| problem(error, Step::Search))?
             else {
                 let result = stream.finish().await;
                 return match result.rc {
-                    SUCCESS | SIZE_LIMIT_EXCEEDED => Ok(Found { entries }),
+                    SUCCESS => Ok(first.map_or(Found::Nobody, Found::One)),
+                    SIZE_LIMIT_EXCEEDED => Ok(Found::Several),
                     other => Err(code::search(other)),
                 };
             };
@@ -143,10 +149,12 @@ impl Connection {
                 }
                 continue;
             }
-            entries.push(Entry::read(item).ok_or(Problem::NotUnderstood(Step::Search))?);
+            let entry = Entry::read(item).ok_or(Problem::NotUnderstood(Step::Search))?;
+            if first.replace(entry).is_some() {
+                // Two entries are enough: the rest is not read.
+                return Ok(Found::Several);
+            }
         }
-        // Two entries are enough: the rest is not read, and the connection is dropped soon.
-        Ok(Found { entries })
     }
 }
 

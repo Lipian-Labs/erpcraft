@@ -163,8 +163,8 @@ pub(crate) fn everywhere(problem: Problem) -> Failures {
     Failures(vec![ServerFailure { server: "every server".to_owned(), problem }])
 }
 
-/// The sign-in at one server: find the person with the service account, then bind as them on a
-/// connection of their own.
+/// The sign-in at one server: find the person with the service account, bind as them on a
+/// connection of their own, then read the entry again by its stable id.
 async fn sign_in_at(
     context: &Context<'_>,
     target: &Target,
@@ -172,19 +172,20 @@ async fn sign_in_at(
 ) -> Outcome<DirectoryAccount> {
     let directory = context.directory;
     let filter = filter::user_filter(directory.kind, credentials.user_name);
-    let found = match look_up(context, target, &filter).await {
-        Ok(found) => found,
+    let mut service = match service_connection(context, target).await {
+        Ok(service) => service,
         Err(outcome) => return outcome,
     };
-    let entry = match <[Entry; 1]>::try_from(found.entries) {
-        Ok([entry]) => entry,
-        Err(entries) => {
+    let entry = match search(context, &mut service, &filter).await {
+        Ok(Found::One(entry)) => entry,
+        Ok(other) => {
             // Nobody, or several: bind anyway, so the answer takes as long as a wrong password.
             decoy_bind(context, target, credentials).await;
-            let refusal =
-                if entries.is_empty() { Refusal::UnknownName } else { Refusal::Ambiguous };
+            let is_nobody = matches!(other, Found::Nobody);
+            let refusal = if is_nobody { Refusal::UnknownName } else { Refusal::Ambiguous };
             return Outcome::Refused(refusal);
         }
+        Err(outcome) => return outcome,
     };
     let Some(id) = stable_id(directory, &entry) else {
         return Outcome::Stop(Problem::NoStableId);
@@ -196,10 +197,33 @@ async fn sign_in_at(
     if let Some(outcome) = user_bind(context, target, (&entry.dn, credentials)).await {
         return outcome;
     }
+    let entry = match entry_bound(context, &mut service, (&id, &entry.dn)).await {
+        Ok(entry) => entry,
+        Err(outcome) => return outcome,
+    };
     match Assessment::of(directory.kind, &entry, context.now).after_bind() {
         AccountState::Active => Outcome::Done(DirectoryAccount { id, email: email(&entry) }),
         AccountState::Ended(ended) => Outcome::Refused(refusal_for(ended)),
         AccountState::Missing => Outcome::Refused(Refusal::UnknownName),
+    }
+}
+
+/// The entry with the stable id `id`, read again once a bind as `dn` was accepted.
+///
+/// A DN can be given to another entry, the id never can: were the DN moved between the search and
+/// the bind, the password would be the new holder's and the id the old one's. So the id counts
+/// only while its entry still has the DN that was bound, and the account's state and email are
+/// those of this later read.
+async fn entry_bound<T>(
+    context: &Context<'_>,
+    service: &mut Connection,
+    (id, dn): (&str, &str),
+) -> Result<Entry, Outcome<T>> {
+    let kind = context.directory.kind;
+    let id_bytes = id::id_bytes(kind, id).ok_or(Outcome::Stop(Problem::NoStableId))?;
+    match search(context, service, &filter::id_filter(kind, &id_bytes)).await? {
+        Found::One(entry) if entry.dn == dn => Ok(entry),
+        _ => Err(Outcome::Refused(Refusal::UnknownName)),
     }
 }
 
@@ -214,10 +238,12 @@ async fn state_at(
         Ok(found) => found,
         Err(outcome) => return outcome,
     };
-    let state = match found.entries.as_slice() {
-        [] => AccountState::Missing,
-        [entry] => Assessment::of(context.directory.kind, entry, context.now).at_refresh(),
-        _ => AccountState::Ended(Ended::Unreadable),
+    let state = match found {
+        Found::Nobody => AccountState::Missing,
+        Found::One(entry) => {
+            Assessment::of(context.directory.kind, &entry, context.now).at_refresh()
+        }
+        Found::Several => AccountState::Ended(Ended::Unreadable),
     };
     Outcome::Done(state)
 }
@@ -229,6 +255,15 @@ pub(crate) async fn look_up<T>(
     filter: &str,
 ) -> Result<Found, Outcome<T>> {
     let mut service = service_connection(context, target).await?;
+    search(context, &mut service, filter).await
+}
+
+/// A search below the base on `service`, a connection bound as the service account.
+async fn search<T>(
+    context: &Context<'_>,
+    service: &mut Connection,
+    filter: &str,
+) -> Result<Found, Outcome<T>> {
     let attributes = filter::attributes(context.directory.kind);
     service.search(&context.directory.base_dn, filter, &attributes).await.map_err(Outcome::Next)
 }

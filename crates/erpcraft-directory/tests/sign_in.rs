@@ -152,6 +152,30 @@ async fn a_name_two_entries_have_signs_nobody_in() {
 }
 
 #[tokio::test]
+async fn one_entry_of_a_search_cut_short_is_not_taken_for_the_only_one() {
+    let fake = fake_with_ana(FakeKind::OpenLdap).await;
+    fake.put(FakeEntry::active(BO_ID, "ana", "Another password"));
+    fake.set_size_limit(1);
+    let result = sign_in(&fake, OPENLDAP_STARTTLS, ("ana", ANA_PASSWORD)).await;
+    assert_eq!(refusal(result), Refusal::Ambiguous);
+    assert!(!fake.binds().iter().any(|dn| dn.starts_with("uid=ana")), "{:?}", fake.binds());
+}
+
+#[tokio::test]
+async fn a_name_given_to_somebody_else_before_the_bind_signs_nobody_in() {
+    for (kind, security) in [AD_LDAPS, OPENLDAP_STARTTLS] {
+        let fake = fake_with_ana(kind).await;
+        // Bo gets Ana's DN after it was looked up: the password accepted is Bo's, the id Ana's.
+        fake.replace_before_next_bind(ANA_ID, FakeEntry::active(BO_ID, "ana", "Bo's password"));
+        let result = sign_in(&fake, (kind, security), ("ana", "Bo's password")).await;
+        assert_eq!(refusal(result), Refusal::UnknownName, "{kind:?}");
+        // Asked again, the directory says who has the name now.
+        let account = sign_in(&fake, (kind, security), ("ana", "Bo's password")).await.unwrap();
+        assert_eq!(account.id, BO_ID, "{kind:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_disabled_expired_or_locked_account_is_refused() {
     for (kind, state, expected) in [
         (FakeKind::ActiveDirectory, FakeState::Disabled, Refusal::Disabled),

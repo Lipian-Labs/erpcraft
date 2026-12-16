@@ -22,15 +22,10 @@ const READ: &str = "SELECT p.kind::text, p.issuer::text, p.client_id::text, p.se
        LEFT JOIN sign_in_directories AS d ON d.tenant_id = p.tenant_id \
       WHERE p.tenant_id = $1";
 
-/// As [`READ`], the provider's row locked against every sign-in and every other change.
-const READ_FOR_UPDATE: &str = "SELECT p.kind::text, p.issuer::text, p.client_id::text, \
-            p.secret_name::text, p.label::text, p.subject_claim::text, p.password_sign_in, \
-            d.kind::text, d.security::text, d.servers, d.base_dn::text, d.bind_dn::text, \
-            d.ca_name::text \
-       FROM sign_in_providers AS p \
-       LEFT JOIN sign_in_directories AS d ON d.tenant_id = p.tenant_id \
-      WHERE p.tenant_id = $1 \
-        FOR UPDATE OF p";
+/// Locks tenant `$1`'s provider row against every sign-in and every other change. A statement of its
+/// own: at read committed, one that both waited for this lock and joined the directory's row would
+/// give the provider as the change it waited for left it and the directory as it was before.
+const LOCK_FOR_UPDATE: &str = "SELECT FROM sign_in_providers WHERE tenant_id = $1 FOR UPDATE";
 
 /// A directory's issuer: `ldap:` and its base DN `$1` through the `lower()` the table's check uses.
 const DIRECTORY_ISSUER: &str = "SELECT 'ldap:' || lower($1::text)";
@@ -94,12 +89,10 @@ pub(super) async fn read_settings(
     conn: &mut PgConnection,
     (tenant, lock): (TenantId, Lock),
 ) -> Result<Option<SignInProviderSettings>, AuthError> {
-    let statement = match lock {
-        Lock::None => READ,
-        Lock::ForUpdate => READ_FOR_UPDATE,
-    };
-    let row: Option<SettingsRow> =
-        sqlx::query_as(statement).bind(tenant.0).fetch_optional(conn).await?;
+    if lock == Lock::ForUpdate {
+        sqlx::query(LOCK_FOR_UPDATE).bind(tenant.0).execute(&mut *conn).await?;
+    }
+    let row: Option<SettingsRow> = sqlx::query_as(READ).bind(tenant.0).fetch_optional(conn).await?;
     row.map(settings_of).transpose()
 }
 

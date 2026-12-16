@@ -3,9 +3,10 @@
 //! then what the directory says of the person asked about. The entry's email is never printed:
 //! only the tenant user's, when one has it, as the other commands show users.
 
-use erpcraft_directory::{Problem, Step, UserCheck, UserLookup};
+use erpcraft_directory::{Problem, StateAnswer, Step, UserCheck, UserLookup};
 
-use super::directory::{DirectoryCheck, TenantUser};
+use super::directory::DirectoryCheck;
+use super::directory_user::{AccountLink, TenantUser};
 
 /// Every line of the report, the verdict last.
 pub(crate) fn check_lines(check: &DirectoryCheck) -> Vec<String> {
@@ -83,6 +84,9 @@ fn advice(problem: &Problem) -> String {
         Problem::Unexpected { step, code } => {
             format!("answered with result code {code} while {step}; the server's log says why")
         }
+        Problem::NotTried => "not tried: a server before it refused the service account, and each \
+                              try counts towards that account's lock-out; sign-in stops there too"
+            .to_owned(),
         Problem::NotUnderstood(step) => format!(
             "sent an answer that could not be read while {step}; is this an LDAP server, on the \
              right port?"
@@ -116,22 +120,50 @@ fn found_lines(lookup: &UserLookup, tenant_user: Option<&TenantUser>) -> Vec<Str
             ];
         }
     }
-    let stable_id = if lookup.has_stable_id {
+    let stable_id = if lookup.stable_id.is_some() {
         "user: entry found, with a stable id"
     } else {
         "user: entry found, but without a stable id the service account may read (objectGUID, \
          entryUUID, ipaUniqueID or nsUniqueId): let it read that attribute"
     };
-    vec![
-        stable_id.to_owned(),
-        email_line(lookup, tenant_user),
+    let mut lines = vec![stable_id.to_owned(), email_line(lookup, tenant_user)];
+    lines.extend(tenant_user.map(link_line));
+    lines.extend([
         state_line("disabled", lookup.disabled),
         state_line("expired", lookup.expired),
         state_line("locked", lookup.locked),
-    ]
+    ]);
+    lines
+}
+
+/// How the tenant's user goes with the account, and what to do when a sign-in would not work.
+fn link_line(user: &TenantUser) -> String {
+    match user.link {
+        AccountLink::Linked if user.is_enabled => {
+            format!("link: the account is linked to user {} {} of the tenant", user.id, user.email)
+        }
+        AccountLink::Linked => format!(
+            "link: the account is linked to user {} {} of the tenant, who is disabled",
+            user.id, user.email
+        ),
+        AccountLink::Open => {
+            "link: none yet; linking is open for this user, so their first sign-in makes it"
+                .to_owned()
+        }
+        AccountLink::Closed => "link: none, and linking is not open for this user; open it with \
+                                sign-in-link open"
+            .to_owned(),
+        AccountLink::Elsewhere => "link: this user is linked to another account of the directory; \
+                                   if that is wrong, use sign-in-link remove and then \
+                                   sign-in-link open"
+            .to_owned(),
+    }
 }
 
 fn email_line(lookup: &UserLookup, tenant_user: Option<&TenantUser>) -> String {
+    if tenant_user.is_some_and(|user| user.link == AccountLink::Linked) {
+        return "email: not looked at, since the account is linked already".to_owned();
+    }
     match (lookup.mails, lookup.email.is_some(), tenant_user) {
         (0, _, _) => "email: the entry has no mail, so it goes with no user of the tenant; give \
                       it one"
@@ -153,11 +185,15 @@ fn email_line(lookup: &UserLookup, tenant_user: Option<&TenantUser>) -> String {
     }
 }
 
-fn state_line(what: &str, answer: Option<bool>) -> String {
+fn state_line(what: &str, answer: StateAnswer) -> String {
     match answer {
-        Some(false) => format!("{what}: no"),
-        Some(true) => format!("{what}: yes"),
-        None => format!(
+        StateAnswer::No => format!("{what}: no"),
+        StateAnswer::Yes => format!("{what}: yes"),
+        StateAnswer::NotSaid => format!(
+            "{what}: this kind of directory does not say; it refuses the password itself at a \
+             sign-in, but an open session goes on until it ends by itself"
+        ),
+        StateAnswer::Unreadable => format!(
             "{what}: could not be read, which counts as yes; let the service account read the \
              attribute"
         ),
@@ -187,17 +223,18 @@ mod tests {
     fn lookup() -> UserLookup {
         UserLookup {
             entries: 1,
-            has_stable_id: true,
+            stable_id: Some("9c7c7c2b-7613-4c4d-b59b-c73ad5496e0e".to_owned()),
             mails: 1,
             email: Some("ana@example.com".to_owned()),
-            disabled: Some(false),
-            expired: Some(false),
-            locked: Some(false),
+            disabled: StateAnswer::No,
+            expired: StateAnswer::No,
+            locked: StateAnswer::No,
         }
     }
 
     fn ana(is_enabled: bool) -> TenantUser {
-        TenantUser { id: 7, email: "ana@example.com".to_owned(), is_enabled }
+        let link = AccountLink::Open;
+        TenantUser { id: 7, email: "ana@example.com".to_owned(), is_enabled, link }
     }
 
     fn check(user: Option<UserCheck>, tenant_user: Option<TenantUser>) -> DirectoryCheck {
@@ -236,6 +273,7 @@ mod tests {
             (Problem::Referral(Step::Search), "--base-dn"),
             (Problem::Unexpected { step: Step::Search, code: 80 }, "result code 80"),
             (Problem::NotUnderstood(Step::ServiceBind), "LDAP server"),
+            (Problem::NotTried, "refused the service account"),
         ];
         for (problem, says) in problems {
             let checked = DirectoryCheck {
@@ -258,6 +296,7 @@ mod tests {
             [
                 "user: entry found, with a stable id",
                 "email: one; user 7 ana@example.com of the tenant has it",
+                "link: none yet; linking is open for this user, so their first sign-in makes it",
                 "disabled: no",
                 "expired: no",
                 "locked: no",
@@ -279,11 +318,43 @@ mod tests {
     }
 
     #[test]
+    fn a_link_counts_whatever_the_email_and_an_email_only_while_linking_is_open() {
+        let with = |link, entry: UserLookup| {
+            let user = TenantUser { link, ..ana(true) };
+            check(Some(UserCheck::Found(entry)), Some(user))
+        };
+        let moved = UserLookup { email: Some("other@example.com".to_owned()), ..lookup() };
+        let linked = with(AccountLink::Linked, moved);
+        assert!(linked.can_sign_in());
+        let lines = check_lines(&linked);
+        assert_eq!(lines[2], "email: not looked at, since the account is linked already");
+        assert!(lines[3].contains("linked to user 7 ana@example.com"), "{lines:?}");
+        for (link, says) in [
+            (AccountLink::Closed, "open it with sign-in-link open"),
+            (AccountLink::Elsewhere, "linked to another account"),
+        ] {
+            let checked = with(link, lookup());
+            assert!(!checked.can_sign_in(), "{link:?}");
+            assert!(check_lines(&checked)[3].contains(says), "{link:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_kind_of_directory_never_says_keeps_nobody_out_and_is_not_called_no() {
+        let entry = UserLookup { locked: StateAnswer::NotSaid, ..lookup() };
+        let checked = check(Some(UserCheck::Found(entry)), Some(ana(true)));
+        assert!(checked.can_sign_in());
+        assert!(
+            check_lines(&checked)[6].starts_with("locked: this kind of directory does not say")
+        );
+    }
+
+    #[test]
     fn a_closed_or_unreadable_or_unidentifiable_entry_cannot_sign_in() {
         let entries = [
-            UserLookup { locked: Some(true), ..lookup() },
-            UserLookup { disabled: None, ..lookup() },
-            UserLookup { has_stable_id: false, ..lookup() },
+            UserLookup { locked: StateAnswer::Yes, ..lookup() },
+            UserLookup { disabled: StateAnswer::Unreadable, ..lookup() },
+            UserLookup { stable_id: None, ..lookup() },
             UserLookup { entries: 0, ..lookup() },
             UserLookup { entries: 2, ..lookup() },
         ];
@@ -292,10 +363,10 @@ mod tests {
             assert!(!checked.can_sign_in(), "{entry:?}");
         }
         let unread = check_lines(&check(
-            Some(UserCheck::Found(UserLookup { disabled: None, ..lookup() })),
+            Some(UserCheck::Found(UserLookup { disabled: StateAnswer::Unreadable, ..lookup() })),
             Some(ana(true)),
         ));
-        assert!(unread[3].starts_with("disabled: could not be read"), "{unread:?}");
+        assert!(unread[4].starts_with("disabled: could not be read"), "{unread:?}");
     }
 
     #[test]

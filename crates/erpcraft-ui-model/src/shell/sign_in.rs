@@ -46,6 +46,9 @@ const TENANT_MAX_LENGTH: u16 = 140;
 const EMAIL_MAX_LENGTH: u16 = 254;
 /// The longest password the form takes, in characters (erpcraft-auth's `MAX_PASSWORD_CHARS`).
 const PASSWORD_MAX_LENGTH: u16 = 128;
+/// The longest password a directory is asked about, in bytes (erpcraft-directory's
+/// `MAX_PASSWORD_BYTES`); the field takes as many characters when the tenant has a directory.
+const DIRECTORY_PASSWORD_MAX_LENGTH: u16 = 1_024;
 
 /// What the form shows of one of its fields besides the value.
 struct Spec {
@@ -115,13 +118,14 @@ impl SignInScreen {
     pub(super) fn snapshot(&self) -> Snapshot {
         let email_label =
             if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
+        let password_spec = Spec { max_length: self.password_max_length(), ..PASSWORD_SPEC };
         let fields = vec![
             field(&TENANT_SPEC, &self.tenant),
             FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
             FieldState {
                 value: Value::Null,
                 secret: true,
-                ..field(&PASSWORD_SPEC, &self.password.0)
+                ..field(&password_spec, &self.password.0)
             },
         ];
         Snapshot {
@@ -151,6 +155,7 @@ impl SignInScreen {
                 let way = match provider.kind {
                     SignInProviderKind::Browser => offer(Action::SignInWithProvider, true, busy),
                     SignInProviderKind::Directory => {
+                        let is_filled = self.directory_credentials().is_some();
                         offer(Action::SignInWithDirectory, is_filled, busy)
                     }
                 };
@@ -238,7 +243,7 @@ impl SignInScreen {
             }
             Action::SignInWithDirectory => {
                 let credentials = self
-                    .credentials()
+                    .directory_credentials()
                     .filter(|_| self.has_directory())
                     .ok_or(CommandError::NotAvailable(action))?;
                 self.status.notice = None;
@@ -298,13 +303,30 @@ impl SignInScreen {
         }
     }
 
-    /// The three fields as credentials, when each holds text that fits.
+    /// The three fields as credentials for ERPCraft's own password, when each holds text that fits.
     fn credentials(&self) -> Option<Credentials> {
+        self.credentials_up_to(PASSWORD_MAX_LENGTH)
+    }
+
+    /// The three fields as credentials for the directory, whose passwords may be longer and are
+    /// measured in bytes.
+    fn directory_credentials(&self) -> Option<Credentials> {
+        self.credentials_up_to(DIRECTORY_PASSWORD_MAX_LENGTH).filter(|credentials| {
+            credentials.password.len() <= usize::from(DIRECTORY_PASSWORD_MAX_LENGTH)
+        })
+    }
+
+    fn credentials_up_to(&self, password_max_length: u16) -> Option<Credentials> {
         Some(Credentials {
             tenant: tenant_name(&self.tenant)?,
             email: filled_text(&self.email, EMAIL_MAX_LENGTH)?,
-            password: filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?,
+            password: filled_text(&self.password.0, password_max_length)?,
         })
+    }
+
+    /// How many characters the password field takes: a directory's passwords may be longer.
+    fn password_max_length(&self) -> u16 {
+        if self.has_directory() { DIRECTORY_PASSWORD_MAX_LENGTH } else { PASSWORD_MAX_LENGTH }
     }
 
     /// The provider of the tenant the field names now, with that tenant's methods, if the

@@ -264,8 +264,12 @@ impl Attempt {
                 outcome
             }
             Self::DirectorySignIn { client, credentials, turn } => {
-                let _turn = turn.lock().await;
-                directory_sign_in(client, credentials).await
+                let mut made_by = turn.lock().await;
+                let outcome = directory_sign_in(client, credentials).await;
+                if outcome.is_ok() {
+                    *made_by = None;
+                }
+                outcome
             }
             Self::SignOut { client, turn } => {
                 let mut made_by = turn.lock().await;

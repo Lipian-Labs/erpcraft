@@ -222,6 +222,7 @@ fn bind(shared: &Shared, connection: &mut Connection, op: StructureTag) -> Struc
         }
     } else {
         let kind = shared.kind;
+        shared.before_person_binds();
         let entries = shared.entries();
         match entries.iter().find(|entry| entries::dn(kind, entry).eq_ignore_ascii_case(&dn)) {
             Some(entry) => entries::bind(kind, entry, &password),
@@ -269,6 +270,10 @@ fn search(shared: &Shared, connection: &Connection, op: StructureTag) -> Vec<Str
     }
     let limit =
         ber::integer(size_limit.clone()).and_then(|limit| usize::try_from(limit).ok()).unwrap_or(0);
+    let limit = match shared.size_limit() {
+        0 => limit,
+        own => own.min(limit),
+    };
     let kind = shared.kind;
     let mut replies = Vec::new();
     let mut sent = 0_usize;

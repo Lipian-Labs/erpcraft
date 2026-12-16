@@ -72,6 +72,30 @@ fn the_directory_is_offered_after_the_password_and_waits_for_both_fields() {
 }
 
 #[test]
+fn a_directory_password_may_be_longer_than_ours() {
+    let mut shell = filled();
+    let offered = |shell: &Shell| {
+        (enabled(shell, Action::SignIn), enabled(shell, Action::SignInWithDirectory))
+    };
+    for (password, expected) in [
+        ("x".repeat(128), (Some(true), Some(true))),
+        ("x".repeat(129), (Some(false), Some(true))),
+        ("x".repeat(1_024), (Some(false), Some(true))),
+        ("x".repeat(1_025), (Some(false), Some(false))),
+        // 513 characters of two bytes each: more bytes than a directory is asked about.
+        ("é".repeat(513), (Some(false), Some(false))),
+    ] {
+        set(&mut shell, "password", json!(password)).unwrap();
+        assert_eq!(offered(&shell), expected, "{} bytes", password.len());
+    }
+    let long = "x".repeat(129);
+    set(&mut shell, "password", json!(long)).unwrap();
+    let sent = invoke(&mut shell, Action::SignInWithDirectory).unwrap();
+    let credentials = Credentials { password: long, ..ana() };
+    assert_eq!(sent, vec![effect(2, Request::DirectorySignIn(credentials))]);
+}
+
+#[test]
 fn with_passwords_off_the_directory_comes_first() {
     let shell = with_directory(false);
     let actions: Vec<Action> = shell.snapshot().actions.iter().map(|state| state.action).collect();

@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`CheckReport`]: what `erpcraft-admin sign-in-directory check` says of a directory. Every
-//! server is tried, not only until one answers, so an administrator sees each one's problem.
+//! server is tried, not only until one answers, so an administrator sees each one's problem. Only a
+//! refused service account ends the round, as it ends a sign-in: each try counts towards that
+//! account's lock-out.
 
 use std::fmt;
 
 use tokio::time::timeout;
 
 use crate::attempt::{Context, Outcome, email, look_up, service_connection, stable_id, unwound};
+use crate::connection::Found;
 use crate::error::{Problem, Step};
 use crate::filter::{self, MAIL};
 use crate::server::target;
 use crate::settings::Directory;
-use crate::state::Assessment;
+use crate::state::{Assessment, StateAnswer};
 
 /// What was found at each server, and of the person asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,24 +46,26 @@ pub enum UserCheck {
     Found(UserLookup),
 }
 
-/// What the directory says of the person. Only the email is personal, and `Debug` hides it.
+/// What the directory says of the person. The stable id and the email are personal, and `Debug`
+/// hides them.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserLookup {
     /// How many entries have the name: 0, 1, or 2 for "several".
     pub entries: usize,
-    /// Whether the one entry has a usable stable id.
-    pub has_stable_id: bool,
+    /// The one entry's stable id, when it has a usable one: for the caller to find the account's
+    /// link, not to print.
+    pub stable_id: Option<String>,
     /// How many `mail` values the one entry has.
     pub mails: usize,
     /// Its email, when it has exactly one that is usable: for the caller to compare with the
     /// tenant's users, not to print.
     pub email: Option<String>,
-    /// Whether it is disabled, expired and locked; `None` when the attribute could not be read.
-    pub disabled: Option<bool>,
-    /// See `disabled`.
-    pub expired: Option<bool>,
-    /// See `disabled`.
-    pub locked: Option<bool>,
+    /// Whether it is disabled.
+    pub disabled: StateAnswer,
+    /// Whether it is expired.
+    pub expired: StateAnswer,
+    /// Whether it is locked.
+    pub locked: StateAnswer,
 }
 
 impl fmt::Debug for UserLookup {
@@ -68,7 +73,7 @@ impl fmt::Debug for UserLookup {
         formatter
             .debug_struct("UserLookup")
             .field("entries", &self.entries)
-            .field("has_stable_id", &self.has_stable_id)
+            .field("stable_id", &self.stable_id.as_ref().map(|_| "<redacted>"))
             .field("mails", &self.mails)
             .field("email", &self.email.as_ref().map(|_| "<redacted>"))
             .field("disabled", &self.disabled)
@@ -79,14 +84,25 @@ impl fmt::Debug for UserLookup {
 }
 
 impl UserLookup {
+    /// `entries` entries, of which nothing else is known.
+    fn of_entries(entries: usize) -> Self {
+        Self {
+            entries,
+            stable_id: None,
+            mails: 0,
+            email: None,
+            disabled: StateAnswer::Unreadable,
+            expired: StateAnswer::Unreadable,
+            locked: StateAnswer::Unreadable,
+        }
+    }
+
     /// Whether this person could sign in: one entry, with a stable id, not closed in any way
     /// that could be read, and nothing that could not.
     pub fn can_sign_in(&self) -> bool {
         self.entries == 1
-            && self.has_stable_id
-            && [self.disabled, self.expired, self.locked]
-                .iter()
-                .all(|answer| *answer == Some(false))
+            && self.stable_id.is_some()
+            && [self.disabled, self.expired, self.locked].iter().all(|answer| answer.is_open())
     }
 }
 
@@ -117,7 +133,13 @@ impl CheckReport {
 /// Every server in turn, then the person at the first that works.
 pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) -> CheckReport {
     let mut servers = Vec::new();
+    let mut is_refused = false;
     for server in &context.directory.servers {
+        if is_refused {
+            let problem = Some(Problem::NotTried);
+            servers.push(ServerCheck { server: server.clone(), problem });
+            continue;
+        }
         let checked = async {
             unwound(check_server(context, server))
                 .await
@@ -125,6 +147,7 @@ pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) ->
         };
         let problem =
             timeout(context.total, checked).await.unwrap_or(Some(Problem::TimedOut(Step::Total)));
+        is_refused = matches!(problem, Some(Problem::ServiceRefused(_)));
         servers.push(ServerCheck { server: server.clone(), problem });
     }
     let user = match user_name {
@@ -171,29 +194,23 @@ async fn check_user(context: &Context<'_>, server: &str, name: &str) -> UserChec
         Ok(found) => found,
         Err(outcome) => return UserCheck::Failed(problem_of(outcome)),
     };
-    let mut lookup = UserLookup {
-        entries: found.entries.len(),
-        has_stable_id: false,
-        mails: 0,
-        email: None,
-        disabled: None,
-        expired: None,
-        locked: None,
-    };
-    if let [entry] = found.entries.as_slice() {
-        let [disabled, expired, locked] =
-            Assessment::of(context.directory.kind, entry, context.now).answers();
-        lookup = UserLookup {
-            has_stable_id: stable_id(context.directory, entry).is_some(),
-            mails: entry.values(MAIL).len(),
-            email: email(entry),
-            disabled,
-            expired,
-            locked,
-            ..lookup
-        };
-    }
-    UserCheck::Found(lookup)
+    UserCheck::Found(match found {
+        Found::Nobody => UserLookup::of_entries(0),
+        Found::Several => UserLookup::of_entries(2),
+        Found::One(entry) => {
+            let [disabled, expired, locked] =
+                Assessment::of(context.directory.kind, &entry, context.now).answers();
+            UserLookup {
+                stable_id: stable_id(context.directory, &entry),
+                mails: entry.values(MAIL).len(),
+                email: email(&entry),
+                disabled,
+                expired,
+                locked,
+                ..UserLookup::of_entries(1)
+            }
+        }
+    })
 }
 
 /// The problem a failed try names.

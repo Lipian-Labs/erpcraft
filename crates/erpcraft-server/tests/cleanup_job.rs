@@ -129,3 +129,27 @@ async fn the_application_role_deletes_only_through_the_bounded_functions() {
     assert_eq!(buckets, ["address:192.0.2.80"]);
     fixture.finish().await;
 }
+
+#[tokio::test]
+async fn a_directory_sign_in_nobody_finished_goes_and_one_under_way_stays() {
+    let fixture = Fixture::new().await;
+    fixture.state.stop_cleanup();
+    let pool = &fixture.db.pool;
+    for (name, ago) in [("left", "3 minutes"), ("asking", "10 seconds")] {
+        sqlx::query(
+            "INSERT INTO directory_sign_ins (tenant_id, user_name, client_address, started_at) \
+             VALUES ($1, $2, '192.0.2.77', now() - $3::interval)",
+        )
+        .bind(TENANT)
+        .bind(name)
+        .bind(ago)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    run_cleanup(&fixture.pool, &CleanupConfig::default()).await.unwrap();
+    let left = sqlx::query_scalar("SELECT user_name::text FROM directory_sign_ins");
+    let names: Vec<String> = left.fetch_all(pool).await.unwrap();
+    assert_eq!(names, ["asking"]);
+    fixture.finish().await;
+}

@@ -36,8 +36,9 @@ mod tls;
 
 pub use account::{AccountState, DirectoryAccount, Ended};
 pub use check::{CheckReport, ServerCheck, UserCheck, UserLookup};
-pub use client::{DirectoryClient, Limits};
+pub use client::{DirectoryClient, Limits, is_user_name};
 pub use error::{DirectoryError, Failures, Problem, Refusal, ServerFailure, Step};
 pub use kind::{DirectoryKind, Security};
 pub use settings::{Access, Credentials, Directory};
+pub use state::StateAnswer;
 pub use time::{Clock, UnixTime};

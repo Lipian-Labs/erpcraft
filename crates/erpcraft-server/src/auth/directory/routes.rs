@@ -82,7 +82,7 @@ async fn signed_in(
 /// The three steps: begin, ask the directory, finish.
 async fn ask_and_finish(state: &AppState, typed: Typed) -> Result<SessionTokens, ServerError> {
     // Taken before anything is recorded: a sign-in refused as busy counts for nobody.
-    let _place = state.directory_gate().enter().map_err(failed)?;
+    let _place = state.directory_gate().sign_in().map_err(failed)?;
     let begin = BeginDirectorySignIn { user_name: &typed.user_name, client_address: typed.client };
     let begun = state.auth().begin_directory_sign_in(typed.tenant, begin).await;
     let attempt = begun.map_err(|error| from_auth(state, error))?;

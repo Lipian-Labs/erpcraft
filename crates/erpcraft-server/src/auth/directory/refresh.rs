@@ -6,8 +6,9 @@
 //!
 //! - Open: the refresh goes on, as any other.
 //! - Closed or gone: the session ends, and the refresh is refused as revoked.
-//! - The directory can't be asked (down, set up wrongly, this server busy with it): the refresh
-//!   goes on, and a warning is logged without any name. A directory that is down must not sign
+//! - This server already asks about as many refreshes as it may: refused as too many requests, to
+//!   be tried again in a second. The token is not spent, and a client keeps its session.
+//! - The directory can't be asked (down, set up wrongly): the refresh goes on, and a warning is logged without any name. A directory that is down must not sign
 //!   everybody out; the session still ends at its twelve hours.
 //!
 //! Every other session refreshes in one step, with no query added
@@ -24,6 +25,9 @@ use super::setup::DirectorySetup;
 use crate::app::AppState;
 use crate::auth::routes::from_auth;
 use crate::respond::{ServerError, chain};
+
+/// When a refresh refused because this server is busy may be tried again.
+const BUSY_RETRY_SECS: u64 = 1;
 
 /// A new pair for the refresh token `presented` at `tenant`, the directory asked first when its
 /// session began there.
@@ -48,6 +52,9 @@ pub(in crate::auth) async fn refresh_tokens(
             ended.map_err(|error| from_auth(state, error))?;
             return Err(ServerError::Auth(AuthError::TokenRefused(TokenRefusal::Revoked)));
         }
+        Err(DirectoryFailure::Busy) => {
+            return Err(ServerError::RateLimited { retry_after_secs: BUSY_RETRY_SECS });
+        }
         Err(failure) => {
             let cause = chain(&failure);
             tracing::warn!(
@@ -65,7 +72,7 @@ async fn account_state(
     state: &AppState,
     session: &DirectorySession,
 ) -> Result<AccountState, DirectoryFailure> {
-    let _place = state.directory_gate().enter()?;
+    let _place = state.directory_gate().refresh()?;
     let settings = state.auth().sign_in_provider(session.tenant()).await;
     let settings = settings.map_err(DirectoryFailure::Settings)?;
     // The provider changed since the session was looked up: another base or kind has ended the

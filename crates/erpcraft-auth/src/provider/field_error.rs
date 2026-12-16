@@ -31,8 +31,9 @@ pub enum ProviderFieldError {
     Label,
     /// A directory's servers are none, too many, or one is not `host` or `host:port`.
     #[error(
-        "give 1 to 5 servers, each a host name or address with an optional port from 1 to 65535 \
-         (`dc1.example.com`, `dc1.example.com:3269`, `[fd00::5]:636`), with no `ldap://` in front"
+        "give 1 to 5 servers, each a host name or IPv4 address with an optional port from 1 to \
+         65535 (`dc1.example.com`, `dc1.example.com:3269`), with no `ldap://` in front; IPv6 \
+         addresses are not supported"
     )]
     Servers,
     /// A directory's base DN has another shape.

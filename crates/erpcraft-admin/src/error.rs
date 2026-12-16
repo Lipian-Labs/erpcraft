@@ -189,6 +189,12 @@ pub enum AdminError {
     /// The tenant's sign-in provider is not a directory, or it has none.
     #[error("the tenant {0:?} has no sign-in directory; set one with `sign-in-directory set`")]
     NoDirectory(String),
+    /// `sign-in-directory check --user` with a name sign-in refuses before it asks any directory.
+    #[error(
+        "--user is not a name anybody can sign in with: it is empty, too long (at most 140 \
+         characters after a `DOMAIN\\`, 256 in all) or holds a control character"
+    )]
+    DirectoryUserName,
     /// The stored settings name a directory kind or a security this program does not know.
     #[error(
         "the stored directory settings name a kind or security this program does not know; is \

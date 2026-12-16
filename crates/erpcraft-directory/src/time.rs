@@ -71,15 +71,27 @@ pub(crate) fn file_time(text: &str) -> Option<FileTime> {
     Some(FileTime::At(UnixTime(seconds)))
 }
 
-/// A GeneralizedTime (RFC 4517): `YYYYMMDDHH[MM[SS]][.fraction](Z|+HHMM|-HHMM)`, to the second;
-/// `None` if it is not one.
+const SECS_PER_MINUTE: i64 = 60;
+const SECS_PER_HOUR: i64 = 3_600;
+const SECS_PER_DAY: i64 = 86_400;
+
+/// The digits of a fraction that count: a billionth of an hour is far below a second.
+const FRACTION_DIGITS: usize = 9;
+
+/// A GeneralizedTime (RFC 4517): `YYYYMMDDHH[MM[SS]][.fraction](Z|+HH[MM]|-HH[MM])`, to the
+/// second, the fraction being of the last unit given; `None` if it is not one.
 pub(crate) fn generalized_time(text: &str) -> Option<UnixTime> {
     let mut reader = Digits(text.as_bytes());
     let year = reader.number(4)?;
     let (month, day, hour) = (reader.number(2)?, reader.number(2)?, reader.number(2)?);
     let minute = reader.optional_number()?;
     let second = if minute.is_some() { reader.optional_number()? } else { None };
-    reader.skip_fraction();
+    let unit = match (minute, second) {
+        (None, _) => SECS_PER_HOUR,
+        (Some(_), None) => SECS_PER_MINUTE,
+        (Some(_), Some(_)) => 1,
+    };
+    let fraction = reader.fraction_of(unit)?;
     let offset = reader.offset()?;
     if !reader.0.is_empty() || !is_date(year, month, day) {
         return None;
@@ -90,8 +102,9 @@ pub(crate) fn generalized_time(text: &str) -> Option<UnixTime> {
     }
     let days = days_from_civil(year, month, day)?;
     let in_day =
-        hour.checked_mul(3_600)?.checked_add(minute.checked_mul(60)?)?.checked_add(second)?;
-    let local = days.checked_mul(86_400)?.checked_add(in_day)?;
+        hour.checked_mul(SECS_PER_HOUR)?.checked_add(minute.checked_mul(SECS_PER_MINUTE)?)?;
+    let in_day = in_day.checked_add(second)?.checked_add(fraction)?;
+    let local = days.checked_mul(SECS_PER_DAY)?.checked_add(in_day)?;
     local.checked_sub(offset).map(UnixTime)
 }
 
@@ -122,27 +135,38 @@ impl Digits<'_> {
         }
     }
 
-    /// A fraction of the last unit, which is passed over: a second is precise enough.
-    fn skip_fraction(&mut self) {
-        if let [b'.' | b',', rest @ ..] = self.0 {
-            let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-            self.0 = rest.get(digits..).unwrap_or_default();
+    /// The whole seconds in a fraction of `unit` seconds, 0 without one; `None` for a point with no
+    /// digit after it.
+    fn fraction_of(&mut self, unit: i64) -> Option<i64> {
+        let [b'.' | b',', rest @ ..] = self.0 else {
+            return Some(0);
+        };
+        let count = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if count == 0 {
+            return None;
         }
+        let read = count.min(FRACTION_DIGITS);
+        self.0 = rest;
+        let value = self.number(read)?;
+        self.0 = rest.get(count..)?;
+        let scale = 10_i64.checked_pow(u32::try_from(read).ok()?)?;
+        value.checked_mul(unit)?.checked_div(scale)
     }
 
-    /// The offset from UTC in seconds: `Z`, or `+HHMM` / `-HHMM` (local time ahead of UTC is
-    /// positive).
+    /// The offset from UTC in seconds: `Z`, or `+HH`, `+HHMM`, `-HH`, `-HHMM` (local time ahead of
+    /// UTC is positive).
     fn offset(&mut self) -> Option<i64> {
         let (&sign, rest) = self.0.split_first()?;
         self.0 = rest;
         if sign == b'Z' {
             return Some(0);
         }
-        let (hours, minutes) = (self.number(2)?, self.number(2)?);
+        let (hours, minutes) = (self.number(2)?, self.optional_number()?.unwrap_or(0));
         if hours > 23 || minutes > 59 {
             return None;
         }
-        let seconds = hours.checked_mul(3_600)?.checked_add(minutes.checked_mul(60)?)?;
+        let seconds =
+            hours.checked_mul(SECS_PER_HOUR)?.checked_add(minutes.checked_mul(SECS_PER_MINUTE)?)?;
         match sign {
             b'+' => Some(seconds),
             b'-' => seconds.checked_neg(),
@@ -198,6 +222,11 @@ mod tests {
             ("20261215093000,123Z", 1_797_327_000),
             ("202612150930Z", 1_797_327_000),
             ("2026121509Z", 1_797_325_200),
+            ("2026121509.5Z", 1_797_327_000),
+            ("202612150930.5Z", 1_797_327_030),
+            ("2026121509,50000000000000Z", 1_797_327_000),
+            ("20261215113000+02", 1_797_327_000),
+            ("20261215043000-05", 1_797_327_000),
             ("20261215113000+0200", 1_797_327_000),
             ("20261215043000-0500", 1_797_327_000),
             ("20240229000000Z", 1_709_164_800),
@@ -219,6 +248,8 @@ mod tests {
             "20261215243000Z",
             "20261215096000Z",
             "20261215093000+2400",
+            "20261215093000+020",
+            "20261215093000.Z",
             "20261215093000Zjunk",
             "2026121509300Z",
             "２０２６1215093000Z",

@@ -56,7 +56,10 @@ impl DirectoryFailure {
     /// What the client sees: `UNAVAILABLE` either way, with what to do.
     pub(crate) fn shown(&self) -> ApiError {
         let message = match self {
-            Self::Busy | Self::Directory(DirectoryError::Unavailable(_)) => UNREACHABLE_MESSAGE,
+            Self::Busy
+            | Self::Directory(DirectoryError::Unavailable(_))
+            | Self::Settings(_)
+            | Self::Interrupted(_) => UNREACHABLE_MESSAGE,
             _ => NOT_SET_UP_MESSAGE,
         };
         ApiError::new(ErrorCode::Unavailable, message)
@@ -69,10 +72,15 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn the_client_is_told_to_wait_or_to_ask_and_never_why() {
+    #[tokio::test]
+    async fn the_client_is_told_to_wait_or_to_ask_and_never_why() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let interrupted = task.await.unwrap_err();
         for failure in [
             DirectoryFailure::Busy,
+            DirectoryFailure::Interrupted(interrupted),
+            DirectoryFailure::Settings(erpcraft_auth::AuthError::DirectoryUnavailable),
             DirectoryFailure::Directory(DirectoryError::Unavailable(Failures::default())),
         ] {
             let shown = failure.shown();

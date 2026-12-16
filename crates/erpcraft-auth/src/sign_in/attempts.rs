@@ -66,15 +66,34 @@ impl Outcome {
 /// # Errors
 /// [`AuthError::Database`].
 pub(crate) async fn lock(conn: &mut PgConnection, attempt: &Attempt<'_>) -> Result<(), AuthError> {
-    let key = match attempt.email {
-        Some(email) => format!("email {email}"),
-        None => format!("address {}", attempt.client_address),
-    };
+    match attempt.email {
+        Some(email) => lock_key(conn, (attempt.tenant, &format!("email {email}"))).await,
+        None => lock_address(conn, attempt).await,
+    }
+}
+
+/// Waits until no other transaction that takes this lock is signing in from the same address in the
+/// same tenant; the lock ends with the transaction. Taken after [`lock`], never before it, so two
+/// sign-ins cannot wait for each other.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn lock_address(
+    conn: &mut PgConnection,
+    attempt: &Attempt<'_>,
+) -> Result<(), AuthError> {
+    lock_key(conn, (attempt.tenant, &format!("address {}", attempt.client_address))).await
+}
+
+async fn lock_key(
+    conn: &mut PgConnection,
+    (tenant, key): (TenantId, &str),
+) -> Result<(), AuthError> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(\
              hashtextextended(format('erpcraft sign-in %s %s', $1::bigint, $2::text), 0))",
     )
-    .bind(attempt.tenant.0)
+    .bind(tenant.0)
     .bind(key)
     .execute(conn)
     .await?;
@@ -155,7 +174,8 @@ async fn address_failures(
                     AND a.attempted_at > \
                         'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
                  UNION ALL \
-                 SELECT d.started_at FROM directory_sign_ins AS d \
+                 SELECT d.started_at - $5::bigint * interval '1 microsecond' \
+                   FROM directory_sign_ins AS d \
                   WHERE d.tenant_id = $1 AND d.client_address = $2::inet \
                     AND d.started_at > \
                         'epoch'::timestamptz + $4::bigint * interval '1 microsecond') AS f",
@@ -164,6 +184,7 @@ async fn address_failures(
     .bind(attempt.client_address.to_string())
     .bind(window_start(limit, attempt.now).unix_micros())
     .bind(under_way_since(attempt.now).unix_micros())
+    .bind(counts_less(limit))
     .fetch_one(conn)
     .await?;
     Ok(recent_failures(row))
@@ -188,7 +209,8 @@ async fn account_failures(
                                 AND s.outcome = 'succeeded'), \
                             '-infinity'::timestamptz) \
                  UNION ALL \
-                 SELECT d.started_at FROM directory_sign_ins AS d \
+                 SELECT d.started_at - $5::bigint * interval '1 microsecond' \
+                   FROM directory_sign_ins AS d \
                   WHERE d.tenant_id = $1 AND d.user_name = $2 \
                     AND d.started_at > \
                         'epoch'::timestamptz + $4::bigint * interval '1 microsecond') AS f",
@@ -197,6 +219,7 @@ async fn account_failures(
     .bind(email)
     .bind(window_start(limit, now).unix_micros())
     .bind(under_way_since(now).unix_micros())
+    .bind(counts_less(limit))
     .fetch_one(conn)
     .await?;
     Ok(recent_failures(row))
@@ -205,6 +228,14 @@ async fn account_failures(
 /// Directory sign-ins under way that started after this time count at `now`.
 pub(crate) fn under_way_since(now: Timestamp) -> Timestamp {
     now.checked_sub(DIRECTORY_SIGN_IN_COUNTS_FOR).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+/// How much sooner a directory sign-in under way stops counting than a failure in `limit`'s window,
+/// in microseconds. The counts above date it back by this much, so the time a refusal ends is the
+/// time it stops counting.
+fn counts_less(limit: FailureLimit) -> i64 {
+    let sooner = limit.window.saturating_sub(DIRECTORY_SIGN_IN_COUNTS_FOR);
+    i64::try_from(sooner.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// The start of `limit`'s window at `now`; the epoch if the window reaches before any time

@@ -37,7 +37,7 @@
 --   off), the same key space as `sign_in_attempts.email`, so signing in with a password and
 --   through the directory share one limit. A row is deleted when the directory answers, and one
 --   older than a minute (the directory's own time limit is 15 seconds) counts no more and is
---   deleted by the next sign-in of the tenant; the index on `started_at` serves that.
+--   deleted by the next sign-in of the tenant, or by the server's clean-up job; the index on `started_at` serves that.
 -- - Grants: the application role reads the directory settings and writes none of them; it inserts,
 --   reads and deletes the rows under way, and never updates one. Only the set-up program
 --   (`erpcraft-admin`), as the tables' owner, changes a provider or a directory.
@@ -45,7 +45,8 @@
 --   and nobody may call them directly.
 --
 -- Personal data: `directory_sign_ins.user_name` is what a person typed, so it is personal; the row
--- lives at most a minute, and no log ever holds it. `sign_in_directories` is an organisation's
+-- lives until the directory answers or, were the server stopped meanwhile, until the next clean-up
+-- (every five minutes), and no log ever holds it. `sign_in_directories` is an organisation's
 -- configuration: its service account is not a person's. `provider_links.subject` now also holds a
 -- directory's id for a person (pseudonymous), as it did a provider's.
 

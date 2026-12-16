@@ -10,10 +10,10 @@ Make one `DirectoryClient` (cheap to clone; it keeps no connection between calls
 
 1. Refused before any connection: an empty password (many directories take a bind with no password as anonymous, and succeed), one with a NUL or over 1 KiB, a user name that is empty or longer than 256 characters.
 2. A connection, encrypted before anything is sent, bound as the service account.
-3. A search below the base for the person: the name is escaped (RFC 4515, `ldap3::ldap_escape`), so `*`, `(`, `)`, `\` and NUL match themselves. At most two entries are read; referrals are passed over and never followed. Nobody or two entries refuse the sign-in, after a bind as a DN that cannot exist below the base with the password typed, so an unknown name takes as long as a wrong password.
+3. A search below the base for the person: the name is escaped (RFC 4515, `ldap3::ldap_escape`), so `*`, `(`, `)`, `\` and NUL match themselves. At most two entries are read, and a search the server cut short counts as several, since one entry of it may not be the only one; referrals are passed over and never followed. Nobody or two entries refuse the sign-in, after a bind as a DN that cannot exist below the base with the password typed, so an unknown name takes as long as a wrong password.
 4. The entry's stable id; an entry without one is refused as misconfigured, before its password is checked.
 5. A second connection, never the service account's, bound as the entry with the password typed. The bind decides.
-6. After a bind that succeeded, disabled and expired are read from the attributes the search brought; "locked" is not, since the attribute can be left over and the bind already said. A value that cannot be read counts as closed.
+6. After a bind that succeeded, the service account's connection reads the entry again by its stable id, and it must still have the DN that was bound: a DN given to somebody else between the search and the bind would otherwise sign them in as the person found. The email comes from this second read, and so do disabled and expired; "locked" is not, since the attribute can be left over and the bind already said. A value that cannot be read counts as closed.
 
 | Kind | Looks the name up by | Stable id |
 |---|---|---|
@@ -26,10 +26,12 @@ Make one `DirectoryClient` (cheap to clone; it keeps no connection between calls
 |---|---|---|---|
 | Active Directory | `userAccountControl` bit 0x2 | `accountExpires` in the past (100 ns since 1601; 0 and the largest value are never) | `msDS-User-Account-Control-Computed` bit 0x10, asked for by name |
 | OpenLDAP | `pwdAccountLockedTime` = `000001010000Z` | `pwdEndTime` in the past | any other `pwdAccountLockedTime` |
-| FreeIPA | `nsAccountLock` true | `krbPrincipalExpiration` in the past | only the bind says |
-| 389 DS | `nsAccountLock` true | only the bind says | `accountUnlockTime` in the future, or `19700101000000Z` (locked until an administrator unlocks it) |
+| FreeIPA | `nsAccountLock` true | `krbPrincipalExpiration` in the past | not said: only the bind knows |
+| 389 DS | `nsAccountLock` true | not said: only the bind knows | `accountUnlockTime` in the future, or `19700101000000Z` (locked until an administrator unlocks it) |
 
 An absent attribute says "no", except `userAccountControl` and the computed one, which Active Directory always has: without them the service account may not read them, and the account counts as closed. Several values, or one that cannot be read, count as closed too.
+
+What a kind does not say (`StateAnswer::NotSaid`) closes nothing at a refresh, so a FreeIPA account locked out by wrong passwords, or a 389 DS one expired by policy, keeps an open session until it ends by itself: the counters and policies behind them are not for an ordinary service account to read. Disabling the account is seen. `check` says so for each.
 
 The email is the entry's one `mail` value; with none or several it has none.
 
@@ -82,12 +84,12 @@ The crate is `ldap3` without its default features, with `tls-native`: the platfo
 
 ## The fake directory
 
-`tests/common/` speaks enough LDAP over loopback for the client: simple binds, searches (equality, presence, and, or, not), StartTLS and LDAPS on one port, with a CA made when it starts (an elliptic curve key, so no two fakes share one) and a certificate for `localhost` over a fixed RSA key (`rsa_key.rs`, the made-up OpenID Connect provider's key as PEM; Windows' TLS takes an RSA server key most readily). It plays Active Directory or OpenLDAP (`FakeKind`) with the entries a test puts there (`FakeEntry`, `FakeState`), and records the DNs bound as (never a password), each request with whether it came in plain or over TLS, and each filter written back as text. `start_plain` has no TLS and refuses StartTLS; `start_plain_lying` says yes to StartTLS and stays plain; `set_silent`, `set_busy` and `set_garbled` change how it answers; `stop` closes the port. Its module comment lists the dev-dependencies a crate that includes it needs.
+`tests/common/` speaks enough LDAP over loopback for the client: simple binds, searches (equality, presence, and, or, not), StartTLS and LDAPS on one port, with a CA made when it starts (an elliptic curve key, so no two fakes share one) and a certificate for `localhost` over a fixed RSA key (`rsa_key.rs`, the made-up OpenID Connect provider's key as PEM; Windows' TLS takes an RSA server key most readily). It plays Active Directory or OpenLDAP (`FakeKind`) with the entries a test puts there (`FakeEntry`, `FakeState`), and records the DNs bound as (never a password), each request with whether it came in plain or over TLS, and each filter written back as text. `start_plain` has no TLS and refuses StartTLS; `start_plain_lying` says yes to StartTLS and stays plain; `set_silent`, `set_busy`, `set_garbled` and `set_size_limit` change how it answers; `replace_before_next_bind` gives an entry's place to another just before the next person's bind; `stop` closes the port. Its module comment lists the dev-dependencies a crate that includes it needs.
 
 ## Decisions
 
 - **`ldap3` 0.12.1 (MIT or Apache-2.0)** with `tls-native`, the platform's TLS as everywhere else in the workspace. The only maintained async LDAP client for Rust.
-- **The service account's refusal is final.** Trying it at every server would count towards its lock-out once for each.
+- **The service account's refusal is final**, at a sign-in, a refresh and a `check` (which reports the servers after it as `NotTried`). Trying it at every server would count towards its lock-out once for each.
 - **389 DS's `accountUnlockTime` of `19700101000000Z` counts as locked:** 389 DS writes it for an account locked until an administrator unlocks it, and it is not "in the future".
 - **No IPv6 literal as a server:** a certificate is checked against the name the URL gives, and directories are named by DNS.
 

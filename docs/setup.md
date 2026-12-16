@@ -276,6 +276,8 @@ The label is what people read on the sign-in button. Nothing else changes yet: p
 
 A tenant has one way to sign in besides passwords: an OpenID Connect provider as above, or an LDAP directory. With a directory there is no browser and no public URL: people type their directory user name (or their email) and directory password in ERPCraft's own sign-in form, and the server checks them against the directory. It finds the person with a read-only service account, then checks the password by signing in to the directory as them. Everything is over TLS, LDAPS or StartTLS, and the server trusts only the directory's own CA when you give it one; plain LDAP is never used.
 
+**Upgrade first.** Every server, every `erpcraft-admin` and every desktop program must be a version that knows directories before you connect one. An older server renews a directory session without asking the directory, an older `erpcraft-admin` cannot write a provider any more, and an older desktop program offers the browser, which a directory does not use. Before going back to an older version, remove the directory (`erpcraft-admin sign-in-provider remove`), which ends its sessions, and let passwords in again.
+
 **What to know first.**
 
 - A wrong password typed into ERPCraft counts in the directory's own lock-out too. ERPCraft limits wrong passwords per account and per address as it does for its own passwords; keep the directory's lock-out threshold (in Active Directory, the "Account lockout threshold" of the domain's password policy) higher than that, so ERPCraft turns a guesser away before the directory locks the real person out.
@@ -315,7 +317,9 @@ erpcraft-admin sign-in-directory set --tenant "Acme Ltd" --kind active-directory
 
 In Active Directory people sign in with their account name (`ana`), `EXAMPLE\ana` or `ana@example.com` (their user principal name). For OpenLDAP the same with `--kind openldap`, its servers, the base where people are (`ou=people,dc=example,dc=com`) and the service account's DN; people sign in with their `uid`. `--kind freeipa` and `--kind 389ds` work as OpenLDAP does. A directory replaces any provider the tenant had, and the links to it.
 
-**5. Try it.** `check` tries every server and says for each whether it was reached, whether its certificate was trusted, whether the service account signed in and whether the base was found, and what to change where it failed. With `--user` it also looks one person up: whether the directory has exactly one entry for that name, with a stable id and one email, whether it is disabled, expired or locked, and whether a user of the tenant has that email. It reads `ERPCRAFT_SECRETS_DIR` as the server does, so run it with the same folder; it changes nothing, sends no password but the service account's, and exits with 1 when sign-in could not work:
+**5. Try it.** `check` tries every server and says for each whether it was reached, whether its certificate was trusted, whether the service account signed in and whether the base was found, and what to change where it failed. With `--user` it also looks one person up: whether the directory has exactly one entry for that name, with a stable id and one email, whether it is disabled, expired or locked, and which user of the tenant they would sign in as: the one linked to that account, or else the one with that email if linking is open for them. Until you have opened linking (step 6) it therefore says that sign-in cannot work for them and names the command. It changes nothing, sends no password but the service account's, and exits with 1 when sign-in could not work.
+
+It reads `ERPCRAFT_SECRETS_DIR` as the server does. Run it as an account that may read that folder: root, or your own account as a member of the `erpcraft` group (`sudo usermod -aG erpcraft <you>`, then sign in again). Don't loosen the folder's permissions for it, and keep `ERPCRAFT_ADMIN_DATABASE_URL` in that shell only, never in the server's environment:
 
 ```sh
 ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets erpcraft-admin sign-in-directory check --tenant "Acme Ltd" --user ana
@@ -323,7 +327,7 @@ ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets erpcraft-admin sign-in-directory chec
 
 **6. Open linking**, as below ("Link each user once"): each person's first sign-in through the directory links their directory account to their ERPCraft user when linking is open for them and the entry's `mail` is the user's email. Then turn passwords off as below.
 
-Disabling, expiring or locking a person in the directory stops their next sign-in, and their open sessions end when the server next checks the directory, at the session's refresh. A change of the service account's password needs only the file changed; the next sign-in reads it.
+Disabling, expiring or locking a person in the directory stops their next sign-in, and their open sessions end when the server next checks the directory, at the session's refresh. Two things a directory tells nobody but the person signing in: in FreeIPA a lock-out after wrong passwords, in 389 DS a password or account that expired by policy. They stop the next sign-in, but an open session goes on until its 12 hours are over, so to end someone's sessions there, disable the account. A change of the service account's password needs only the file changed; the next sign-in reads it.
 
 ### Link each user once
 
