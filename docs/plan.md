@@ -227,6 +227,17 @@ sequenceDiagram
 
 Money is **never** floating point. In the kernel: integers in the currency's smallest unit (`i128`, a scale table per currency: USD 2, JPY 0, rates with their own scale). In Postgres: `NUMERIC` or `BIGINT` minor units. Every rounding is explicit and named.
 
+### Tenant isolation in Postgres (2026-12-16)
+
+Every query already names its tenant, but one query that forgets is enough to show one company's books to another. Postgres now keeps tenants apart too (#21), so a missing `WHERE tenant_id = …` returns nothing instead of every tenant's rows.
+
+- **What it is:** row-level security on `tenants` and on every table with a `tenant_id`, with one policy, `tenant_isolation`: a row is visible and writable only when its tenant is the transaction's, `current_tenant_id()`, read from the setting `erpcraft.tenant_id`. The server sets it at the start of every transaction, for that transaction only, so a pooled connection carries nothing into the next request. With no tenant set, the application sees no row and can write none.
+- **What it protects from:** a query in the server that leaves out its tenant or names the wrong one, in reads and in writes (an insert or a move into another tenant is refused, an update or delete of another tenant's row touches nothing), and a `SECURITY DEFINER` function called for another tenant: each one the application may call checks the tenant first (`require_tenant`).
+- **What it does not protect from:** a server that sets the wrong tenant for a request, since the database trusts the setting the server gives it (who the caller is stays the server's job, checked from the token); anyone who runs as the owner or a superuser; and rows that refer to each other across tenants, which the composite foreign keys already prevent.
+- **The owner is exempt** (security is enabled, not forced): migrations, triggers and the set-up program work across tenants by design, and forcing the policy on the owner would mean setting a tenant inside every trigger and migration for no protection, as the owner can turn security off anyway.
+- **Work that spans tenants goes through a few named functions,** each refusing while a tenant is set, so a request's transaction can never use them: finding a tenant by name before the tenant is known, the change feed's reads, the attachment sweep's queue and the clean-up of directory sign-ins left unfinished. A new `SECURITY DEFINER` function the application may call must take the guard or be added to that list; the migration's closing check and the tests fail otherwise.
+- **The cost:** a request that was a single statement now begins a transaction and sets the tenant first, a few extra round trips to Postgres, and each policy adds a comparison to every query, which the existing `tenant_id` indexes cover.
+
 ## Post-quantum authentication (proposed 2026-12-11, at the user's request)
 
 An ERP's books are kept for seven years and more, and a recording of today's network traffic can be decrypted later by whoever gets a large quantum computer ("harvest now, decrypt later"). So sign-in and everything that carries a credential must not rest on RSA or elliptic curves alone. This section says what is already safe, what is exposed, and the order to close it in. It is a proposal until the user confirms it; nothing here is built yet.
@@ -320,6 +331,7 @@ Even if application code is wrong, Postgres refuses bad books:
 - Ledger tables are insert-only: `UPDATE`/`DELETE` revoked from the app role and blocked by a trigger. Corrections are reversing journals.
 - Postings into a closed period are refused.
 - Posting runs at `SERIALIZABLE` isolation, with retry.
+- Tenants are kept apart by row-level security (2026-12-16, "Tenant isolation in Postgres" above): the application role sees and writes only the rows of the tenant its transaction acts for.
 - Numbering series are gap-free (#63): the next number is taken in the same transaction that inserts the record, by a row lock on the counter row (`INSERT ... ON CONFLICT ... DO UPDATE SET current = current + 1 RETURNING current`, keyed by tenant, series and prefix), so a rolled-back transaction gives its number back; some tax authorities require gap-free invoice numbers. The cost, accepted, is that concurrent posters to the same series and prefix wait for each other (or, at `SERIALIZABLE`, one retries). ERPNext's Series table works the same way.
 - A hash chain over ledger entries (each entry includes the previous entry's hash) makes tampering visible; auditors can verify it.
 - A nightly invariant job recomputes the trial balance and stock values from scratch and raises an alert on any difference.
