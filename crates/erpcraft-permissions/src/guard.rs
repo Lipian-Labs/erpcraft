@@ -4,7 +4,8 @@
 //! stored link values (a record's history) after [`authorize`] has let it read the record. Each loads what the decision reads in three
 //! queries (the user's roles, their user permissions, the tenant's rules for the record type),
 //! plus one for the record when one is named, and asks `erpcraft_core::permissions` for the
-//! answer. Every query names the tenant (there is no row-level security yet, #91).
+//! answer. Every query names the tenant, and the caller's transaction has set it, as row-level
+//! security requires (#21).
 //!
 //! There is no other way to an answer: the loaders are private, and the decision refuses what it
 //! cannot see (an unknown user has no roles, a record type without rules grants nothing, a link

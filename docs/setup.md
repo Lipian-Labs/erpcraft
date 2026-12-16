@@ -80,7 +80,7 @@ GRANT erpcraft_app TO erpcraft_server;
 \password erpcraft_server
 ```
 
-Keep it plain: no `SUPERUSER`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no membership of `erpcraft_owner`, owning nothing in the database. A login role that can create roles could hand itself more than `erpcraft_app` has, and the migrations cannot see or police the members of `erpcraft_app` (`20261210100000_ledger_roles.sql`). If you grant it `WITH INHERIT FALSE`, set `ERPCRAFT_DATABASE_ROLE=erpcraft_app` for the server (step 7) so each connection switches to it.
+Keep it plain: no `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no membership of `erpcraft_owner`, owning nothing in the database. A superuser, a role with `BYPASSRLS` and the tables' owner are exempt from the row-level security that keeps tenants apart, so a server connected as one answers `/readyz` with 503 and says why in its log. A login role that can create roles could hand itself more than `erpcraft_app` has, and the migrations cannot see or police the members of `erpcraft_app` (`20261210100000_ledger_roles.sql`). If you grant it `WITH INHERIT FALSE`, set `ERPCRAFT_DATABASE_ROLE=erpcraft_app` for the server (step 7) so each connection switches to it.
 
 ## 5. Create a tenant
 
