@@ -46,7 +46,8 @@ pub enum SignInCommand {
         /// The tenant's name.
         tenant: String,
     },
-    /// `sign-in-link open --tenant <name> (--email <email> | --all) [--days <days>]`.
+    /// `sign-in-link open --tenant <name> (--email <email> [--directory-user <user name>] | --all)
+    /// [--days <days>]`.
     OpenLink(OpenLinkRequest),
     /// `sign-in-link remove --tenant <name> --email <email>`.
     RemoveLink(UserRef),
@@ -106,6 +107,8 @@ pub struct OpenLinkRequest {
     pub tenant: String,
     /// The one user's email, as typed, or `None` for `--all`: every enabled user with no link.
     pub email: Option<String>,
+    /// The user's name in the directory, if it was given: only that account may be linked.
+    pub directory_user: Option<String>,
     /// How many days linking stays open, from 1 to [`MAX_LINK_DAYS`].
     pub days: u32,
 }

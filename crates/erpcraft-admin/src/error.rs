@@ -175,10 +175,11 @@ pub enum AdminError {
     /// erpcraft-auth refused the user or the password, or failed.
     #[error(transparent)]
     Auth(AuthError),
-    /// `sign-in-directory check` without the folder of secrets.
+    /// `sign-in-directory check` or `sign-in-link open --directory-user` without the folder of
+    /// secrets.
     #[error(
-        "{var} is not set: `sign-in-directory check` reads the service account's password from \
-         that folder, as the server does",
+        "{var} is not set: asking the directory needs the service account's password from that \
+         folder, as the server does",
         var = SECRETS_DIR_VAR
     )]
     SecretsDirMissing,
@@ -189,12 +190,27 @@ pub enum AdminError {
     /// The tenant's sign-in provider is not a directory, or it has none.
     #[error("the tenant {0:?} has no sign-in directory; set one with `sign-in-directory set`")]
     NoDirectory(String),
-    /// `sign-in-directory check --user` with a name sign-in refuses before it asks any directory.
+    /// `sign-in-directory check --user` or `sign-in-link open --directory-user` with
+    /// a name sign-in refuses before it asks any directory.
     #[error(
-        "--user is not a name anybody can sign in with: it is empty, too long (at most 140 \
+        "the directory user name is not one anybody can sign in with: it is empty, too long (at most 140 \
          characters after a `DOMAIN\\`, 256 in all) or holds a control character"
     )]
     DirectoryUserName,
+    /// `sign-in-link open --directory-user` for a name the directory has no one usable entry for,
+    /// or no server answered.
+    #[error(
+        "the directory account was not found, so linking was not opened; run `sign-in-directory \
+         check --user` with the same name to see why"
+    )]
+    DirectoryAccountNotFound,
+    /// `sign-in-link open --directory-user` with an account that could not become the user's.
+    #[error(
+        "the directory account does not go with this user, so linking was not opened: its mail \
+         is not the user's email, or it is linked to another user; run `sign-in-directory check \
+         --user` with the same name to see which"
+    )]
+    DirectoryAccountMismatch,
     /// The stored settings name a directory kind or a security this program does not know.
     #[error(
         "the stored directory settings name a kind or security this program does not know; is \

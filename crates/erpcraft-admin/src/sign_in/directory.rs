@@ -17,7 +17,7 @@ use erpcraft_auth::{
 };
 use erpcraft_directory::{
     Access, CheckReport, Directory, DirectoryClient, DirectoryKind, Security, UserCheck,
-    is_user_name,
+    UserLookup, is_user_name,
 };
 use erpcraft_secrets::{read_certificates, read_secret};
 
@@ -88,15 +88,7 @@ pub async fn check_directory(
     admin: &Admin,
     request: &CheckRequest,
 ) -> Result<DirectoryCheck, AdminError> {
-    let is_usable = |name: &str| is_user_name(name) && is_directory_user_name(name);
-    if request.user.as_deref().is_some_and(|name| !is_usable(name)) {
-        return Err(AdminError::DirectoryUserName);
-    }
-    let folder = admin.secrets_dir.as_deref().ok_or(AdminError::SecretsDirMissing)?;
-    let Stored { settings, secret_name, issuer } = stored_directory(admin, &request.tenant).await?;
-    let directory = directory_of(&settings)?;
-    let access = access_to(folder, (&secret_name, settings.ca_name.as_deref())).await?;
-    let report = DirectoryClient::new().check(&directory, &access, request.user.as_deref()).await;
+    let (report, issuer) = ask(admin, (&request.tenant, request.user.as_deref())).await?;
     let tenant_user = match &report.user {
         Some(UserCheck::Found(lookup)) => {
             let (mut tx, tenant) = begin_in(admin, &request.tenant).await?;
@@ -107,6 +99,51 @@ pub async fn check_directory(
         _ => None,
     };
     Ok(DirectoryCheck { report, tenant_user })
+}
+
+/// One person's account in the tenant's directory.
+pub(super) struct DirectoryAccount {
+    /// The issuer its link is kept under.
+    pub(super) issuer: String,
+    /// Its stable id.
+    pub(super) subject: String,
+    /// What the directory says of it.
+    pub(super) lookup: UserLookup,
+}
+
+/// The account `name` signs in to in `tenant`'s directory. Writes nothing.
+///
+/// # Errors
+/// [`AdminError::DirectoryAccountNotFound`] unless the directory has exactly one entry for it, with
+/// a stable id, or as [`check_directory`].
+pub(super) async fn find_account(
+    admin: &Admin,
+    (tenant, name): (&str, &str),
+) -> Result<DirectoryAccount, AdminError> {
+    let (report, issuer) = ask(admin, (tenant, Some(name))).await?;
+    let Some(UserCheck::Found(lookup)) = report.user else {
+        return Err(AdminError::DirectoryAccountNotFound);
+    };
+    match lookup.stable_id.clone().filter(|_| lookup.entries == 1) {
+        Some(subject) => Ok(DirectoryAccount { issuer, subject, lookup }),
+        None => Err(AdminError::DirectoryAccountNotFound),
+    }
+}
+
+/// What `tenant`'s directory says of itself and of `user`, and the issuer its links are kept under.
+async fn ask(
+    admin: &Admin,
+    (tenant, user): (&str, Option<&str>),
+) -> Result<(CheckReport, String), AdminError> {
+    let is_usable = |name: &str| is_user_name(name) && is_directory_user_name(name);
+    if user.is_some_and(|name| !is_usable(name)) {
+        return Err(AdminError::DirectoryUserName);
+    }
+    let folder = admin.secrets_dir.as_deref().ok_or(AdminError::SecretsDirMissing)?;
+    let Stored { settings, secret_name, issuer } = stored_directory(admin, tenant).await?;
+    let directory = directory_of(&settings)?;
+    let access = access_to(folder, (&secret_name, settings.ca_name.as_deref())).await?;
+    Ok((DirectoryClient::new().check(&directory, &access, user).await, issuer))
 }
 
 /// A tenant's directory as it is stored.

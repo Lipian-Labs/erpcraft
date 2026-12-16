@@ -20,7 +20,8 @@ use erpcraft_admin::cli::{
 };
 use erpcraft_admin::operator::Admin;
 use erpcraft_admin::sign_in::{
-    AccountLink, check_directory, open_links, remove_provider, set_directory, show_provider,
+    AccountLink, OpenedLinks, check_directory, open_links, remove_provider, set_directory,
+    show_provider,
 };
 use erpcraft_admin::tenant::create_tenant;
 use erpcraft_admin::user::create_user;
@@ -96,9 +97,18 @@ impl Fixture {
 
     /// Opens linking for Ana for a day.
     async fn open_link(&self) {
-        let email = Some("ana@example.com".to_owned());
-        let request = OpenLinkRequest { tenant: TENANT_NAME.to_owned(), email, days: 1 };
-        open_links(&self.admin, &request).await.expect("open linking");
+        self.open_link_for(None).await.expect("open linking");
+    }
+
+    /// Opens linking for Ana for a day, for the account `directory_user` alone if given.
+    async fn open_link_for(&self, directory_user: Option<&str>) -> Result<OpenedLinks, AdminError> {
+        let request = OpenLinkRequest {
+            tenant: TENANT_NAME.to_owned(),
+            email: Some("ana@example.com".to_owned()),
+            directory_user: directory_user.map(str::to_owned),
+            days: 1,
+        };
+        open_links(&self.admin, &request).await
     }
 
     async fn finish(self) {
@@ -196,6 +206,39 @@ async fn a_link_decides_before_the_email_and_an_email_needs_linking_open() {
     let other = fixture.check(Some("cy")).await.unwrap();
     assert_eq!(other.tenant_user.as_ref().unwrap().link, AccountLink::Elsewhere);
     assert!(!other.can_sign_in());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn linking_opened_for_a_named_account_is_for_no_other_with_the_same_mail() {
+    let fixture = Fixture::new().await;
+    set_directory(&fixture.admin, &fixture.request(Some(CA_NAME))).await.unwrap();
+    fixture.open_link_for(Some("ana")).await.expect("open linking for her account");
+    let subject = sqlx::query_scalar("SELECT subject::text FROM provider_link_windows");
+    let subject: Option<String> = subject.fetch_one(&fixture.db.pool).await.unwrap();
+    assert_eq!(subject.as_deref(), Some(ANA_ID));
+    assert!(fixture.check(Some("ana")).await.unwrap().can_sign_in());
+    // Cy gives their own entry Ana's mail.
+    let mails = vec!["ana@example.com".to_owned()];
+    fixture.fake.put(FakeEntry { mails, ..FakeEntry::active(CY_ID, "cy", "Cy 1") });
+    let other = fixture.check(Some("cy")).await.unwrap();
+    assert_eq!(other.tenant_user.as_ref().unwrap().link, AccountLink::OpenForAnother);
+    assert!(!other.can_sign_in());
+    assert!(fixture.fake.binds().iter().all(|dn| dn == FakeDirectory::BIND_DN));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_named_account_that_is_not_the_users_opens_nothing() {
+    let fixture = Fixture::new().await;
+    set_directory(&fixture.admin, &fixture.request(Some(CA_NAME))).await.unwrap();
+    let nobody = fixture.open_link_for(Some("nobody")).await.unwrap_err();
+    assert!(matches!(nobody, AdminError::DirectoryAccountNotFound), "{nobody:?}");
+    let other = fixture.open_link_for(Some("cy")).await.unwrap_err();
+    assert!(matches!(other, AdminError::DirectoryAccountMismatch), "{other:?}");
+    let windows = sqlx::query_scalar("SELECT count(*) FROM provider_link_windows");
+    let windows: i64 = windows.fetch_one(&fixture.db.pool).await.unwrap();
+    assert_eq!(windows, 0);
     fixture.finish().await;
 }
 

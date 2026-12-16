@@ -27,8 +27,9 @@ pub const PROGRAM: &str = "erpcraft_admin";
 /// The environment variables that name the account, in the order they are tried.
 pub const OS_USER_VARS: [&str; 3] = ["USER", "LOGNAME", "USERNAME"];
 
-/// The folder of secrets, the server's variable: `sign-in-directory check` reads the service
-/// account's password and the CA certificates from it, as the server does.
+/// The folder of secrets, the server's variable: `sign-in-directory check` and
+/// `sign-in-link open --directory-user` read the service account's password and the CA certificates
+/// from it, as the server does.
 pub const SECRETS_DIR_VAR: &str = "ERPCRAFT_SECRETS_DIR";
 
 /// What a tenant, user or agent key command works with: the database, and who runs the program.
@@ -39,7 +40,7 @@ pub struct Admin {
     /// Who the audit rows name.
     pub operator: Operator,
     /// The folder of secrets ([`SECRETS_DIR_VAR`]), when it is set. Only
-    /// `sign-in-directory check` reads it.
+    /// `sign-in-directory check` and `sign-in-link open --directory-user` read it.
     pub secrets_dir: Option<PathBuf>,
 }
 

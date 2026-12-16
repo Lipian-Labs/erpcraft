@@ -153,6 +153,10 @@ fn link_line(user: &TenantUser) -> String {
         AccountLink::Closed => "link: none, and linking is not open for this user; open it with \
                                 sign-in-link open"
             .to_owned(),
+        AccountLink::OpenForAnother => "link: none, and linking is open for another directory \
+                                        account alone; if this is the right one, open it again \
+                                        with sign-in-link open --directory-user"
+            .to_owned(),
         AccountLink::Elsewhere => "link: this user is linked to another account of the directory; \
                                    if that is wrong, use sign-in-link remove and then \
                                    sign-in-link open"
@@ -331,6 +335,7 @@ mod tests {
         assert!(lines[3].contains("linked to user 7 ana@example.com"), "{lines:?}");
         for (link, says) in [
             (AccountLink::Closed, "open it with sign-in-link open"),
+            (AccountLink::OpenForAnother, "open for another directory account alone"),
             (AccountLink::Elsewhere, "linked to another account"),
         ] {
             let checked = with(link, lookup());

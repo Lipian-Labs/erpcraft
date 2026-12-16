@@ -104,6 +104,14 @@ pub enum UsageError {
     /// An option that takes a directory's kind, given something else.
     #[error("{0} takes active-directory, openldap, freeipa or 389ds")]
     NotDirectoryKind(&'static str),
+    /// An option that only goes with another one.
+    #[error("{option} needs {with}")]
+    OnlyWith {
+        /// The option given.
+        option: &'static str,
+        /// The one it goes with.
+        with: &'static str,
+    },
     /// None, or both, of two options of which the command needs one.
     #[error("`{command}` needs either {options}")]
     OneOf {

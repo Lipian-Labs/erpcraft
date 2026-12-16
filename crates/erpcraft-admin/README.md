@@ -25,7 +25,7 @@ ERPCraft's set-up program (#22, #94, #98): runs the migrations once, as their ow
 | `erpcraft-admin password-sign-in off --tenant <name>`, `on` | Off: only the local administrators may use a password, and everybody else's password sessions end. On: everybody may again | 0, 1 |
 | `erpcraft-admin local-admin add --tenant <name> --email <email>`, `remove` | Puts the user on the tenant's list of local administrators, or takes them off it | 0, 1 |
 | `erpcraft-admin local-admin list --tenant <name>` | The local administrators by email, tab-separated: id, email, `ready` or what they lack (`disabled`, `no password`, `not a System Manager`) | 0, 1 |
-| `erpcraft-admin sign-in-link open --tenant <name> (--email <email> \| --all) [--days <days>]` | For 7 days, or 1 to 90 given, the next sign-in of the user (or of each enabled user with no link) through the provider links them to that account | 0, 1 |
+| `erpcraft-admin sign-in-link open --tenant <name> (--email <email> [--directory-user <user name>] \| --all) [--days <days>]` | For 7 days, or 1 to 90 given, the next sign-in of the user (or of each enabled user with no link) through the provider links them to that account. With `--directory-user`, the person is looked up in the directory first and only their account can be linked | 0, 1 |
 | `erpcraft-admin sign-in-link remove --tenant <name> --email <email>` | Removes the user's link and ends the sessions they started through the provider | 0, 1 |
 | `erpcraft-admin --help`, `--version` | The usage, the version | 0 |
 

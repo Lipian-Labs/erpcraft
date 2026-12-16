@@ -67,10 +67,12 @@ Usage:
   erpcraft-admin local-admin list --tenant <name>
       Who may use a password while that is off, one a line, tab-separated: id, email, and ready or
       what they lack.
-  erpcraft-admin sign-in-link open --tenant <name> (--email <email> | --all) [--days <days>]
+  erpcraft-admin sign-in-link open --tenant <name>
+      (--email <email> [--directory-user <user name>] | --all) [--days <days>]
       For 7 days, or the days given (at most 90), the user's next sign-in through the provider, with
       a verified email equal to theirs, ties that account to them for good. --all opens it for every
-      enabled user with no link yet. To tie a user to another account, remove their link first.
+      enabled user with no link yet. --directory-user looks that person up in the directory and
+      lets their account alone be linked: use it where people may change their own mail. To tie a user to another account, remove their link first.
   erpcraft-admin sign-in-link remove --tenant <name> --email <email>
       The account no longer signs the user in, and the sessions it started end.
   erpcraft-admin --help

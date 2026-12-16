@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Opening linking for a user, or for every user with no link, and removing a user's link. The
 //! link itself is made by the user's own first sign-in through the provider, while the window is
-//! open. Each is one transaction as `erpcraft_owner`, with one security event for each user.
+//! open. With the user's name in the directory given, the directory is asked for that account first
+//! and the window is for it alone, so nobody else can take the user over by giving their own entry
+//! the user's `mail`. Each is one transaction as `erpcraft_owner`, with one security
+//! event for each user.
 
 use std::time::Duration;
 
 use erpcraft_audit::SignInChange;
-use erpcraft_auth::UserId;
 use erpcraft_auth::clock::Timestamp;
+use erpcraft_auth::{TenantId, UserId};
+use sqlx::PgConnection;
 
+use super::directory::{DirectoryAccount, find_account};
+use super::directory_user::user_of;
 use super::shared::{audit, begin_in, commit, ready_service};
 use crate::cli::{OpenLinkRequest, UserRef};
 use crate::error::AdminError;
@@ -31,7 +37,9 @@ pub struct OpenedLinks {
 ///
 /// # Errors
 /// [`AdminError::Auth`] (the tenant has no provider, the user is linked already, an email that is
-/// not one), [`AdminError::UnknownTenant`], [`AdminError::UnknownUser`], [`AdminError::Audit`],
+/// not one), [`AdminError::DirectoryAccountNotFound`], [`AdminError::DirectoryAccountMismatch`] and
+/// what `check_directory` refuses when an account is named,
+/// [`AdminError::UnknownTenant`], [`AdminError::UnknownUser`], [`AdminError::Audit`],
 /// what the set-up check refuses, or [`AdminError::Database`].
 pub async fn open_links(
     admin: &Admin,
@@ -39,13 +47,25 @@ pub async fn open_links(
 ) -> Result<OpenedLinks, AdminError> {
     let lifetime = Duration::from_hours(HOURS_PER_DAY.saturating_mul(u64::from(request.days)));
     let auth = ready_service(admin).await?;
+    // Asked before the transaction, so no lock is held meanwhile.
+    let account = match &request.directory_user {
+        Some(name) => Some(find_account(admin, (&request.tenant, name)).await?),
+        None => None,
+    };
     let (mut tx, tenant) = begin_in(admin, &request.tenant).await?;
     let opened = match &request.email {
         Some(typed) => {
             let email = parse_email(typed)?;
             let named = UserRef { tenant: request.tenant.clone(), email: typed.clone() };
             let user = find_user(&mut tx, (&named, &email)).await?.user;
-            let opened = auth.open_provider_link_on(&mut tx, (tenant, user), lifetime).await;
+            let opened = match &account {
+                Some(account) => {
+                    ensure_goes_with(&mut tx, (tenant, user), account).await?;
+                    let target = (tenant, user, account.subject.as_str());
+                    auth.open_provider_link_for_account_on(&mut tx, target, lifetime).await
+                }
+                None => auth.open_provider_link_on(&mut tx, (tenant, user), lifetime).await,
+            };
             opened.map(|expires_at| (vec![user], expires_at))
         }
         None => auth.open_provider_link_for_all_on(&mut tx, tenant, lifetime).await,
@@ -56,6 +76,20 @@ pub async fn open_links(
     }
     commit(tx).await?;
     Ok(OpenedLinks { users, expires_at })
+}
+
+/// Makes sure a sign-in with `account` would be `user`'s: opening linking for another would leave
+/// a window nobody could use, or hide a mistake in the name.
+async fn ensure_goes_with(
+    conn: &mut PgConnection,
+    (tenant, user): (TenantId, UserId),
+    account: &DirectoryAccount,
+) -> Result<(), AdminError> {
+    let found = user_of(conn, (tenant, &account.issuer), &account.lookup).await?;
+    if found.is_some_and(|found| found.id == user.0) {
+        return Ok(());
+    }
+    Err(AdminError::DirectoryAccountMismatch)
 }
 
 /// Removes the link of the user `named` names, closes their window and ends the sessions they

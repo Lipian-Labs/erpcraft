@@ -257,8 +257,12 @@ async fn a_user_is_linked_while_linking_is_open_and_signed_out_when_unlinked() {
     set_provider(&f.admin, &provider(ISSUER)).await.unwrap();
     let closed = f.sign_in_through_provider(("a-1", ANA)).await;
     assert!(matches!(closed, Err(AuthError::ProviderAccountNotLinked)), "{closed:?}");
-    let one =
-        OpenLinkRequest { tenant: TENANT_NAME.to_owned(), email: Some(ANA.to_owned()), days: 7 };
+    let one = OpenLinkRequest {
+        tenant: TENANT_NAME.to_owned(),
+        email: Some(ANA.to_owned()),
+        directory_user: None,
+        days: 7,
+    };
     open_links(&f.admin, &one).await.unwrap();
     let session = f.sign_in_through_provider(("a-1", ANA)).await.unwrap();
     let linked = open_links(&f.admin, &one).await;

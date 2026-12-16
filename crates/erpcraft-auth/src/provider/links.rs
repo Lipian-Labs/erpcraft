@@ -20,18 +20,23 @@ use crate::sign_in::lock_user;
 pub const MAX_LINK_WINDOW: Duration = Duration::from_hours(2160);
 
 /// Opens, or opens again, a window from `$2` to `$3` for user `$4` of tenant `$1`, or for every
-/// one of its enabled users when `$4` is NULL; only for those with no link yet.
-const OPEN: &str = "INSERT INTO provider_link_windows (tenant_id, user_id, opened_at, expires_at) \
+/// one of its enabled users when `$4` is NULL; only for those with no link yet. It is for the
+/// account `$5` alone, or for any when that is NULL; opening for all keeps the account a window
+/// was already for, so it never lets another one in.
+const OPEN: &str = "INSERT INTO provider_link_windows \
+         (tenant_id, user_id, opened_at, expires_at, subject) \
      SELECT u.tenant_id, u.id, \
             'epoch'::timestamptz + $2::bigint * interval '1 microsecond', \
-            'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
+            'epoch'::timestamptz + $3::bigint * interval '1 microsecond', $5 \
        FROM \"user\" AS u \
       WHERE u.tenant_id = $1 AND (u.id = $4::bigint OR ($4::bigint IS NULL AND u.enabled)) \
         AND NOT EXISTS (SELECT FROM provider_links AS l \
                          WHERE l.tenant_id = u.tenant_id AND l.user_id = u.id) \
       ORDER BY u.id \
      ON CONFLICT (tenant_id, user_id) \
-     DO UPDATE SET opened_at = EXCLUDED.opened_at, expires_at = EXCLUDED.expires_at \
+     DO UPDATE SET opened_at = EXCLUDED.opened_at, expires_at = EXCLUDED.expires_at, \
+                   subject = CASE WHEN $4::bigint IS NULL THEN provider_link_windows.subject \
+                                  ELSE EXCLUDED.subject END \
      RETURNING user_id";
 
 const DELETE_LINK: &str = "DELETE FROM provider_links WHERE tenant_id = $1 AND user_id = $2";
@@ -39,6 +44,14 @@ const DELETE_WINDOW: &str =
     "DELETE FROM provider_link_windows WHERE tenant_id = $1 AND user_id = $2";
 const DELETE_CODES: &str =
     "DELETE FROM provider_sign_in_codes WHERE tenant_id = $1 AND user_id = $2";
+
+/// Whom linking is opened for: one user, and the one account at the provider that may become
+/// theirs when the administrator named it; or everybody with no link.
+#[derive(Debug, Clone, Copy)]
+enum OpenFor<'a> {
+    User(UserId, Option<&'a str>),
+    Everybody,
+}
 
 /// What removing a user's link found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,11 +78,36 @@ impl AuthService {
         (tenant, user): (TenantId, UserId),
         lifetime: Duration,
     ) -> Result<Timestamp, AuthError> {
+        self.open_link_of(tx, (tenant, user, None), lifetime).await
+    }
+
+    /// As [`AuthService::open_provider_link_on`], for the account `subject` at the provider alone:
+    /// another account with the user's email is not linked. For a provider where people may change
+    /// their own email, such as a directory whose `mail` is theirs to write.
+    ///
+    /// # Errors
+    /// As [`AuthService::open_provider_link_on`].
+    pub async fn open_provider_link_for_account_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        (tenant, user, subject): (TenantId, UserId, &str),
+        lifetime: Duration,
+    ) -> Result<Timestamp, AuthError> {
+        self.open_link_of(tx, (tenant, user, Some(subject)), lifetime).await
+    }
+
+    async fn open_link_of(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        (tenant, user, subject): (TenantId, UserId, Option<&str>),
+        lifetime: Duration,
+    ) -> Result<Timestamp, AuthError> {
         let conn: &mut PgConnection = tx;
         let principal = Principal { tenant_id: tenant, user_id: user };
         lock_user(&mut *conn, principal).await?.ok_or(AuthError::NotFound)?;
         ensure_provider(&mut *conn, tenant).await?;
-        let (opened, expires_at) = self.open_links(conn, (tenant, Some(user)), lifetime).await?;
+        let target = (tenant, OpenFor::User(user, subject));
+        let (opened, expires_at) = self.open_links(conn, target, lifetime).await?;
         if opened.is_empty() {
             return Err(AuthError::ProviderAccountLinked);
         }
@@ -89,7 +127,7 @@ impl AuthService {
     ) -> Result<(Vec<UserId>, Timestamp), AuthError> {
         let conn: &mut PgConnection = tx;
         ensure_provider(&mut *conn, tenant).await?;
-        self.open_links(conn, (tenant, None), lifetime).await
+        self.open_links(conn, (tenant, OpenFor::Everybody), lifetime).await
     }
 
     /// Removes `user`'s link, closes their window and revokes the sessions they started through the
@@ -118,19 +156,24 @@ impl AuthService {
     async fn open_links(
         &self,
         conn: &mut PgConnection,
-        (tenant, user): (TenantId, Option<UserId>),
+        (tenant, whom): (TenantId, OpenFor<'_>),
         lifetime: Duration,
     ) -> Result<(Vec<UserId>, Timestamp), AuthError> {
         if lifetime.is_zero() || lifetime > MAX_LINK_WINDOW {
             return Err(AuthError::TimeOutOfRange);
         }
+        let (user, subject) = match whom {
+            OpenFor::User(user, subject) => (Some(user.0), subject),
+            OpenFor::Everybody => (None, None),
+        };
         let now = self.now();
         let expires_at = later(now, lifetime)?;
         let opened: Vec<i64> = sqlx::query_scalar(OPEN)
             .bind(tenant.0)
             .bind(now.unix_micros())
             .bind(expires_at.unix_micros())
-            .bind(user.map(|user| user.0))
+            .bind(user)
+            .bind(subject)
             .fetch_all(conn)
             .await?;
         Ok((opened.into_iter().map(UserId).collect(), expires_at))

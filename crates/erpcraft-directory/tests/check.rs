@@ -89,10 +89,12 @@ async fn a_person_is_looked_up_before_a_later_server_refuses_the_service_account
     let third = FakeDirectory::start(FakeKind::ActiveDirectory).await;
     let servers = vec![first.server(), second.server(), third.server()];
     let directory = directory(FakeKind::ActiveDirectory, Security::Ldaps, servers);
-    let access = access([first.ca_pem(), second.ca_pem()].concat());
+    // The third is trusted too: were it asked, its record would show it.
+    let access = access([first.ca_pem(), second.ca_pem(), third.ca_pem()].concat());
     let report = client().check(&directory, &access, Some("ana")).await;
     assert_eq!(report.servers[0].problem, None);
     assert_eq!(report.servers[1].problem, Some(Problem::ServiceRefused(49)));
+    assert_eq!(report.servers[2].problem, Some(Problem::NotTried));
     assert!(third.requests().is_empty(), "nobody binds after a refusal");
     assert_eq!(found(report.user.clone()).stable_id.as_deref(), Some(ANA_ID));
     // A sign-in gets its answer at the first server and never asks the second.

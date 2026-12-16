@@ -38,6 +38,11 @@
 --   through the directory share one limit. A row is deleted when the directory answers, and one
 --   older than a minute (the directory's own time limit is 15 seconds) counts no more and is
 --   deleted by the next sign-in of the tenant, or by the server's clean-up job; the index on `started_at` serves that.
+-- - `provider_link_windows.subject`: the one account linking is open for, when the administrator
+--   named it (`sign-in-link open --directory-user`); NULL lets any account with the user's email
+--   link, as before. A directory's `mail` may be the person's own to change, so an email alone
+--   does not always say whose account it is. `provider_links_need_open_window` holds the link to
+--   it too.
 -- - Grants: the application role reads the directory settings and writes none of them; it inserts,
 --   reads and deletes the rows under way, and never updates one. Only the set-up program
 --   (`erpcraft-admin`), as the tables' owner, changes a provider or a directory.
@@ -79,6 +84,32 @@ ALTER TABLE sign_in_providers
                OR (kind = 'ldap'
                    AND issuer ~ '^ldap:\S(.*\S)?$' AND issuer ~ '='
                    AND issuer !~ '[[:cntrl:]]' AND issuer !~ '[A-Z]'));
+
+ALTER TABLE provider_link_windows
+    ADD COLUMN subject varchar(255),
+    ADD CONSTRAINT provider_link_windows_subject_not_empty CHECK (subject <> '');
+
+-- As `20261225090000_sign_in_providers.sql` made it, and refusing another account than the one the
+-- window names. Replacing it keeps its trigger and grants; the search path is pinned below again.
+CREATE OR REPLACE FUNCTION provider_links_need_open_window() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    AS $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT FROM provider_link_windows AS w
+              JOIN sign_in_providers AS p ON p.tenant_id = w.tenant_id
+             WHERE w.tenant_id = NEW.tenant_id AND w.user_id = NEW.user_id
+               AND p.issuer = NEW.issuer AND w.expires_at > NEW.linked_at
+               AND (w.subject IS NULL OR w.subject = NEW.subject)
+        ) THEN
+            RAISE EXCEPTION 'linking is not open for this user, provider and account'
+                USING ERRCODE = 'check_violation', TABLE = TG_TABLE_NAME,
+                      CONSTRAINT = 'provider_links_need_open_window';
+        END IF;
+        RETURN NEW;
+    END
+    $$;
 
 CREATE TABLE sign_in_directories (
     tenant_id bigint       NOT NULL,
@@ -170,7 +201,8 @@ DECLARE
 BEGIN
     FOREACH signature IN ARRAY ARRAY[
         'sign_in_directory_matches(bigint)',
-        'sign_in_directories_match()'
+        'sign_in_directories_match()',
+        'provider_links_need_open_window()'
     ] LOOP
         EXECUTE format(
             'ALTER FUNCTION %1$I.%2$s SET search_path = pg_catalog, %1$I, pg_temp',

@@ -5,7 +5,8 @@
 //!   have moved to somebody else.
 //! - An account with no link becomes a user's only with three things at once: the provider has
 //!   verified an email equal to the user's, an administrator has opened linking for that user and
-//!   the window has not ended, and the user has no link. So a user's email on another account, or
+//!   the window has not ended, and the user has no link. When the administrator named the account
+//!   the window is for, it must be that one too. So a user's email on another account, or
 //!   an email given to somebody new, opens nothing.
 //! - The user's row is locked first, then the provider's (`lock.rs`), then the link is read again
 //!   under the locks. Two sign-ins racing for one link run one after the other, or meet at the
@@ -38,13 +39,15 @@ const FIND_LINKED: &str = "SELECT user_id FROM provider_links \
 const FIND_BY_EMAIL: &str = "SELECT id FROM \"user\" WHERE tenant_id = $1 AND email = $2";
 
 /// Links user `$2` of tenant `$1` to subject `$4` at issuer `$3`, at `$5`, only while linking is
-/// open for them and their email is `$6`; nothing if they, or the subject, have a link.
+/// open for them, and for that subject if the window names one, and their email is `$6`; nothing if
+/// they, or the subject, have a link.
 const LINK: &str = "INSERT INTO provider_links (tenant_id, user_id, issuer, subject, linked_at) \
      SELECT w.tenant_id, w.user_id, $3, $4, \
             'epoch'::timestamptz + $5::bigint * interval '1 microsecond' \
        FROM provider_link_windows AS w \
        JOIN \"user\" AS u ON u.tenant_id = w.tenant_id AND u.id = w.user_id \
       WHERE w.tenant_id = $1 AND w.user_id = $2 AND u.email = $6 \
+        AND (w.subject IS NULL OR w.subject = $4) \
         AND w.expires_at > 'epoch'::timestamptz + $5::bigint * interval '1 microsecond' \
      ON CONFLICT DO NOTHING";
 

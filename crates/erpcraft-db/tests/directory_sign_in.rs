@@ -29,7 +29,8 @@ use directory_fixture::{
     BASE_DN, DIRECTORY_ID, DIRECTORY_ISSUER, OTHER_DIRECTORY_ID, USER_NAME, account, directory,
 };
 use provider_fixture::{
-    EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, SUBJECT, credential_refusal, identity, token_refusal,
+    A_WEEK, EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, SUBJECT, credential_refusal, identity,
+    token_refusal,
 };
 
 const A_MINUTE: Duration = Duration::from_mins(1);
@@ -444,5 +445,43 @@ async fn a_sign_in_under_way_keeps_the_key_and_not_what_was_typed() {
             .unwrap();
     assert!(row.contains("\"user_name\":\"ana\""), "{row}");
     assert!(!row.contains("ACME"), "the key, not what was typed: {row}");
+    f.finish().await;
+}
+
+/// Opens linking for the fixture's user, for the account [`DIRECTORY_ID`] alone.
+async fn open_for_her_account(f: &Fixture) {
+    let mut tx = f.db.pool.begin().await.unwrap();
+    let target = (HERE, f.user, DIRECTORY_ID);
+    f.owner.open_provider_link_for_account_on(&mut tx, target, A_WEEK).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_window_for_one_account_links_no_other_with_the_same_mail() {
+    let f = Fixture::with_directory().await;
+    open_for_her_account(&f).await;
+    let taken = f.directory_sign_in_as(&account(OTHER_DIRECTORY_ID, Some(EMAIL))).await;
+    assert!(is_not_linked(&taken), "{taken:?}");
+    // Postgres refuses it too, whatever the program asks.
+    let insert = "INSERT INTO provider_links (tenant_id, user_id, issuer, subject, linked_at) \
+         SELECT w.tenant_id, w.user_id, $1, $2, w.opened_at FROM provider_link_windows AS w";
+    let forced = sqlx::query(insert).bind(DIRECTORY_ISSUER).bind(OTHER_DIRECTORY_ID);
+    assert!(forced.execute(&f.db.pool).await.is_err());
+    assert!(f.directory_sign_in_as(&account(DIRECTORY_ID, Some(EMAIL))).await.is_ok());
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn opening_for_everybody_keeps_the_account_a_window_is_for() {
+    let f = Fixture::with_directory().await;
+    open_for_her_account(&f).await;
+    let mut tx = f.db.pool.begin().await.unwrap();
+    f.owner.open_provider_link_for_all_on(&mut tx, HERE, A_WEEK).await.unwrap();
+    tx.commit().await.unwrap();
+    let taken = f.directory_sign_in_as(&account(OTHER_DIRECTORY_ID, Some(EMAIL))).await;
+    assert!(is_not_linked(&taken), "{taken:?}");
+    // Opened again for her with no account named, it is for any.
+    f.open_link(f.user).await;
+    assert!(f.directory_sign_in_as(&account(OTHER_DIRECTORY_ID, Some(EMAIL))).await.is_ok());
     f.finish().await;
 }

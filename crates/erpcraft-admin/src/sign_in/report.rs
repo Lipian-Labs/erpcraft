@@ -199,13 +199,18 @@ fn listed_line(listed: &LocalAdministrator) -> String {
 /// The line `sign-in-link open` ends with.
 fn opened_line(request: &OpenLinkRequest, opened: &OpenedLinks) -> Result<String, AdminError> {
     let (tenant, until) = (&request.tenant, iso_8601(opened.expires_at)?);
-    Ok(match &request.email {
-        Some(email) => format!(
+    Ok(match (&request.email, &request.directory_user) {
+        (Some(email), Some(_)) => format!(
+            "linking is open for {} in tenant {tenant} until {until}, for the directory account \
+             named alone: their next sign-in with it links them",
+            email.trim().to_lowercase()
+        ),
+        (Some(email), None) => format!(
             "linking is open for {} in tenant {tenant} until {until}: their next sign-in through \
              the provider links them",
             email.trim().to_lowercase()
         ),
-        None => format!(
+        (None, _) => format!(
             "linking is open for {} user(s) with no link in tenant {tenant} until {until}: the \
              next sign-in of each through the provider links them",
             opened.users.len()
@@ -337,7 +342,12 @@ mod tests {
         // 2026-01-15T09:30:00Z (the derivation is in erpcraft-server's `auth/time.rs`).
         let expires_at = Timestamp::from_unix_micros(1_768_469_400_000_000);
         let opened = OpenedLinks { users: vec![UserId(7), UserId(8)], expires_at };
-        let all = OpenLinkRequest { tenant: "Acme".to_owned(), email: None, days: 7 };
+        let all = OpenLinkRequest {
+            tenant: "Acme".to_owned(),
+            email: None,
+            directory_user: None,
+            days: 7,
+        };
         let line = opened_line(&all, &opened).unwrap();
         let expected = "linking is open for 2 user(s) with no link in tenant Acme until \
                         2026-01-15T09:30:00Z";
@@ -345,5 +355,8 @@ mod tests {
         let one = OpenLinkRequest { email: Some(" Ana@Example.com".to_owned()), ..all };
         let line = opened_line(&one, &opened).unwrap();
         assert!(line.starts_with("linking is open for ana@example.com in tenant Acme"), "{line}");
+        let named = OpenLinkRequest { directory_user: Some("ana".to_owned()), ..one };
+        let line = opened_line(&named, &opened).unwrap();
+        assert!(line.contains("for the directory account named alone"), "{line}");
     }
 }

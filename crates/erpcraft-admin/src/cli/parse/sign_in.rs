@@ -18,9 +18,10 @@ const ISSUER: &str = "--issuer";
 const CLIENT_ID: &str = "--client-id";
 const SECRET_NAME: &str = "--secret-name";
 const LABEL: &str = "--label";
-/// `sign-in-link open`'s switch and option.
+/// `sign-in-link open`'s switch and options.
 const ALL: &str = "--all";
 const DAYS: &str = "--days";
+const DIRECTORY_USER: &str = "--directory-user";
 
 const TENANT_SPEC: Spec = Spec { name: TENANT, kind: Kind::Single };
 const EMAIL_SPEC: Spec = Spec { name: EMAIL, kind: Kind::Single };
@@ -155,6 +156,7 @@ fn parse_open(options: &[String]) -> Result<Command, UsageError> {
         EMAIL_SPEC,
         Spec { name: ALL, kind: Kind::Switch },
         Spec { name: DAYS, kind: Kind::Single },
+        Spec { name: DIRECTORY_USER, kind: Kind::Single },
     ];
     let mut flags = read_flags(command, options, &specs)?;
     if flags.help {
@@ -165,11 +167,16 @@ fn parse_open(options: &[String]) -> Result<Command, UsageError> {
     if email.is_some() == flags.switch(ALL) {
         return Err(UsageError::OneOf { command, options: "--email or --all" });
     }
+    let directory_user = flags.optional(DIRECTORY_USER);
+    if directory_user.is_some() && email.is_none() {
+        return Err(UsageError::OnlyWith { option: DIRECTORY_USER, with: EMAIL });
+    }
     let days = match flags.optional(DAYS) {
         Some(typed) => link_days(&typed)?,
         None => DEFAULT_LINK_DAYS,
     };
-    Ok(Command::SignIn(SignInCommand::OpenLink(OpenLinkRequest { tenant, email, days })))
+    let request = OpenLinkRequest { tenant, email, directory_user, days };
+    Ok(Command::SignIn(SignInCommand::OpenLink(request)))
 }
 
 /// `typed` as a number of days linking may stay open.
@@ -269,6 +276,7 @@ mod tests {
             Ok(Command::SignIn(SignInCommand::OpenLink(OpenLinkRequest {
                 tenant: acme(),
                 email,
+                directory_user: None,
                 days,
             })))
         };
@@ -276,6 +284,18 @@ mod tests {
         let one = read_for_acme(&words, &["--email", "ana@example.com"]);
         assert_eq!(one, open(Some("ana@example.com"), 7));
         assert_eq!(read_for_acme(&words, &["--all", "--days", "90"]), open(None, 90));
+    }
+
+    #[test]
+    fn linking_may_name_the_directory_account_of_one_user_but_not_of_all() {
+        let words = ["sign-in-link", "open"];
+        let named = read_for_acme(&words, &["--email=ana@example.com", "--directory-user", "ana"]);
+        let Ok(Command::SignIn(SignInCommand::OpenLink(request))) = named else {
+            panic!("{named:?}")
+        };
+        assert_eq!(request.directory_user.as_deref(), Some("ana"));
+        let error = read_for_acme(&words, &["--all", "--directory-user=ana"]).unwrap_err();
+        assert_eq!(error.to_string(), "--directory-user needs --email");
     }
 
     #[test]

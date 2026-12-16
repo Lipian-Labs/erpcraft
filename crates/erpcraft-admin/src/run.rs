@@ -32,7 +32,8 @@ pub struct Invocation {
     /// The operating-system account's name, from the environment (`operator::os_user_from`);
     /// empty when the environment names none.
     pub os_user: String,
-    /// The value of `ERPCRAFT_SECRETS_DIR`, if set: only `sign-in-directory check` reads it.
+    /// The value of `ERPCRAFT_SECRETS_DIR`, if set: `sign-in-directory check` and
+    /// `sign-in-link open --directory-user` read it.
     pub secrets_dir: Option<OsString>,
 }
 
