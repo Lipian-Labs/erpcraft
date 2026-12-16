@@ -90,7 +90,7 @@ impl AuthService {
     ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
-        set_tenant(&mut *tx, tenant).await?;
+        set_tenant(&mut tx, tenant).await?;
         Ok(tx)
     }
 

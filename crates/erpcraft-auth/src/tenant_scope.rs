@@ -44,6 +44,6 @@ pub async fn begin_for_tenant(
     tenant: TenantId,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    set_tenant(&mut *tx, tenant).await?;
+    set_tenant(&mut tx, tenant).await?;
     Ok(tx)
 }
