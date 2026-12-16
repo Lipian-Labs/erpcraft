@@ -18,6 +18,7 @@ mod meta;
 mod provider_sign_in;
 mod session;
 mod tenant;
+mod two_factor;
 mod users;
 mod version;
 mod views;
@@ -47,6 +48,11 @@ pub use provider_sign_in::{
 };
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 pub use tenant::{InvalidTenantHeader, TENANT_HEADER, decode_tenant_name, encode_tenant_name};
+pub use two_factor::{
+    RecoveryCodes, TWO_FACTOR_CONFIRM_PATH, TWO_FACTOR_DISABLE_PATH, TWO_FACTOR_PATH,
+    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest, TwoFactorSetup,
+    TwoFactorSetupRequest, TwoFactorStatus,
+};
 pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
 pub use version::{
     ETAG_HEADER, IF_MATCH_HEADER, InvalidVersion, MAX_VERSION_LENGTH, RecordVersion,
