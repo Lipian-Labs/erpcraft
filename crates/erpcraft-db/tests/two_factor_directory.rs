@@ -21,7 +21,7 @@ use erpcraft_auth::{
 
 use directory_fixture::{DIRECTORY_ID, OTHER_BASE_DN, OTHER_DIRECTORY_ID, USER_NAME, account};
 use directory_fixture::{directory, servers};
-use provider_fixture::{ADDRESS, EMAIL, Fixture, PASSWORD};
+use provider_fixture::{ADDRESS, EMAIL, Fixture, OTHER_EMAIL, PASSWORD};
 use two_factor_fixture::key;
 
 impl Fixture {
@@ -125,10 +125,10 @@ async fn a_password_the_tenant_no_longer_takes_does_not_stand_in_for_the_directo
     let f = Fixture::with_open_directory_link().await;
     let session = f.directory_sign_in_as(&account(DIRECTORY_ID, Some(EMAIL))).await.unwrap();
     let before = f.app.two_factor_setup_proof(f.principal()).await;
-    sqlx::query("UPDATE sign_in_providers SET password_sign_in = false")
-        .execute(&f.db.pool)
-        .await
-        .unwrap();
+    // Passwords go off only while somebody can still manage the tenant with one.
+    let ben = f.add_user(OTHER_EMAIL).await;
+    f.add_local_admin(ben).await;
+    assert!(f.set_passwords(false).await.unwrap());
     let after = f.app.two_factor_setup_proof(f.principal()).await;
     let with_password = f.begin_with(&session, None).await;
     f.finish().await;
