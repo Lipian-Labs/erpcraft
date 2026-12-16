@@ -20,7 +20,7 @@ use super::caller::{lock_caller, user_email};
 use super::check::{FactorRefusal, FactorVerdict, check_second_factor};
 use super::key::TwoFactorKey;
 use super::recovery::{RecoveryCodes, generate};
-use super::store::{FactorEvent, delete_factor, read_factor, replace_codes, status, write_event};
+use super::store::{FactorEvent, delete_factor, replace_codes, status, write_event};
 use super::types::{SecondFactor, TwoFactorStatus, UseTwoFactor};
 use crate::clock::Timestamp;
 use crate::error::AuthError;
@@ -67,12 +67,20 @@ impl AuthService {
         key: Option<&TwoFactorKey>,
     ) -> Result<TwoFactorStatus, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
-        let (is_on, recovery_codes_left) = status(&mut tx, principal).await?;
-        let stored = read_factor(&mut tx, principal).await?.filter(|stored| stored.is_confirmed);
+        let on = status(&mut tx, principal).await?;
         tx.commit().await?;
-        let is_available =
-            key.is_some_and(|key| stored.is_none_or(|stored| key.is_the_one(&stored.key_id)));
-        Ok(TwoFactorStatus { is_on, recovery_codes_left, is_available })
+        Ok(match on {
+            Some((key_id, recovery_codes_left)) => TwoFactorStatus {
+                is_on: true,
+                recovery_codes_left,
+                is_available: key.is_some_and(|key| key.is_the_one(&key_id)),
+            },
+            None => TwoFactorStatus {
+                is_on: false,
+                recovery_codes_left: 0,
+                is_available: key.is_some(),
+            },
+        })
     }
 
     /// Replaces the user's recovery codes with ten new ones, given once; the old ones stop working.

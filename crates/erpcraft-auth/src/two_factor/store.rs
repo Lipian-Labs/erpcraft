@@ -58,11 +58,13 @@ const INSERT_CODE: &str = "INSERT INTO two_factor_recovery_codes \
 const DELETE_FACTOR: &str = "DELETE FROM two_factor_secrets \
       WHERE tenant_id = $1 AND user_id = $2 RETURNING confirmed_at IS NOT NULL";
 
-/// Whether user `$2` of tenant `$1`'s factor is on, and their unused recovery codes.
-const STATUS: &str = "SELECT coalesce(bool_or(s.confirmed_at IS NOT NULL), false), \
+/// The id of the key user `$2` of tenant `$1`'s factor was set up under, and their unused recovery
+/// codes, in one statement so both are of one moment; no row when the factor is not on.
+const STATUS: &str = "SELECT s.key_id, \
             (SELECT count(*) FROM two_factor_recovery_codes AS c \
               WHERE c.tenant_id = $1 AND c.user_id = $2 AND c.used_at IS NULL) \
-       FROM two_factor_secrets AS s WHERE s.tenant_id = $1 AND s.user_id = $2";
+       FROM two_factor_secrets AS s \
+      WHERE s.tenant_id = $1 AND s.user_id = $2 AND s.confirmed_at IS NOT NULL";
 
 /// A security event that is the user's own act.
 const INSERT_EVENT: &str = "INSERT INTO security_events (tenant_id, event, user_id, actor_user_id) \
@@ -254,21 +256,21 @@ pub(crate) async fn delete_factor(
     Ok(was_on)
 }
 
-/// Whether `principal`'s factor is on, and how many recovery codes they have left.
+/// The id of the key `principal`'s factor was set up under and how many recovery codes they have
+/// left; `None` when it is not on.
 ///
 /// # Errors
 /// [`AuthError::Database`].
 pub(crate) async fn status(
     conn: &mut PgConnection,
     principal: Principal,
-) -> Result<(bool, u32), AuthError> {
-    let (is_on, left): (bool, i64) = sqlx::query_as(STATUS)
+) -> Result<Option<(Vec<u8>, u32)>, AuthError> {
+    let row: Option<(Vec<u8>, i64)> = sqlx::query_as(STATUS)
         .bind(principal.tenant_id.0)
         .bind(principal.user_id.0)
-        .fetch_one(conn)
+        .fetch_optional(conn)
         .await?;
-    let left = if is_on { u32::try_from(left).unwrap_or(u32::MAX) } else { 0 };
-    Ok((is_on, left))
+    Ok(row.map(|(key_id, left)| (key_id, u32::try_from(left).unwrap_or(u32::MAX))))
 }
 
 /// Writes `event` about `principal`, as their own act.

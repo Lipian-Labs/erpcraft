@@ -435,7 +435,7 @@ People can protect their account with a code from an authenticator app on top of
 
 It does not cover API keys or agent keys (step 10), which are not sign-ins, nor a sign-in through an OpenID Connect provider, where the provider's own rules apply. It does not protect from someone who holds the server's database login either (step 12).
 
-**Upgrade first.** Every server and every desktop program must be a version that knows two-factor sign-in before anyone turns it on. An older desktop program can't sign in a person who has it on.
+**Upgrade first.** Every server must be a version that knows two-factor sign-in before anyone turns it on, and going back to an older server afterwards leaves the people who have it on unable to sign in. The desktop program can't send a code yet, this version's included: someone who has the factor on can't sign in with it, so people who work in the desktop program should wait for the version with its screens.
 
 ### Make the key
 
@@ -453,7 +453,7 @@ The file must hold exactly the 64 hex digits (a line break at the end is fine). 
 
 **A backup kept apart from the database's.** Keep a copy of the file somewhere safe that the database's backups don't go to: a password manager or a secrets store. Whoever has both a database backup and the key can make anyone's codes; either one alone is not enough.
 
-**What losing or changing it means.** The key can't be made again from the database. Without it, or with a new one, no code from anyone's app works any more. Each person who had the factor on then signs in with one recovery code, turns the factor off with a second one and sets it up again (the old entry in their app is useless from then on). Someone with a single code left can sign in once but not turn the factor off, so they need an administrator, below, as does someone with none. So change the key only on purpose, when it may have leaked, and on every server at once.
+**What losing or changing it means.** The key can't be made again from the database. Without it, or with a new one, no code from anyone's app works any more. Each person who had the factor on then signs in with one recovery code, turns the factor off with a second one and sets it up again (the old entry in their app is useless from then on). Someone with a single code left can sign in once but not turn the factor off, so they need an administrator, below, as does someone with none. If they are still signed in somewhere, they should turn the factor off from there with that code instead of spending it on a sign-in. So change the key only on purpose, when it may have leaked, and on every server at once.
 
 ### Someone who lost their app and their recovery codes
 
