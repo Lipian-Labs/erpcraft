@@ -224,7 +224,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/db/mod.rs` | Re-exports the database helpers |
 | `src/db/url.rs` | `database_options` and `DatabaseUrlError`: the database URL read into connection options, refused when it leaves this machine without naming its `sslmode` |
 | `src/db/pool.rs` | `connect_lazy`: the self-healing pool |
-| `src/db/transaction.rs` | Serializable and read-only transactions, the retry wait |
+| `src/db/transaction.rs` | Serializable and read-only transactions, each acting for one tenant (#21), the retry wait |
 | `src/db/sqlstate.rs` | Serialization failures and unavailability by SQLSTATE |
 | `src/auth/mod.rs` | Re-exports authentication |
 | `src/auth/bearer.rs` | The bearer token, verified through erpcraft-auth: access tokens and API keys for the API, agent keys only for `/mcp` |
@@ -274,11 +274,11 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/changes/session.rs` | `Session`: one connection's state, its messages, `auth` first, admission, token rechecks and lapses |
 | `src/changes/subscribe.rs` | Starting a subscription: its checks, the permission to watch, `subscribed` |
 | `src/changes/deliver.rs` | Sending live events and catching subscriptions up from the audit log, with `reset` |
-| `src/changes/access.rs` | The feed's permission checks: may subscribe, may see this event now |
+| `src/changes/access.rs` | The feed's permission checks, each in a read-only transaction for the user's tenant: may subscribe, may see this event now |
 | `src/changes/protocol.rs` | Reading frames, the bounded outgoing queue, close codes and the errors a client is told |
 | `src/changes/hub.rs` | `ChangeFeed`: the reader's channels, the feed's position, connections per principal, shutdown |
 | `src/changes/reader.rs` | The reader task: listening, polling, reading released rows in pages, reconnecting with backoff |
-| `src/changes/source.rs` | The feed's queries of the audit log: the newest released position, released rows after a position, any rows after one |
+| `src/changes/source.rs` | The feed's queries of the audit log: every tenant's (the newest released position, released rows after a position, any rows after one, through the owner's functions) and one tenant's catch-up, kept apart by `AllTenants` and `OneTenant` |
 | `src/changes/row.rs` | `FeedRow`: an audit row as the feed sends it, the changed field names, the time in ISO 8601 |
 | `src/changes/cursor.rs` | `Position` and its strict cursor text, `"<txid>.<id>"` |
 | `src/changes/targets.rs` | `FeedRoutes` (route paths to record types and back) and `Watch` (what a subscription matches) |
@@ -287,7 +287,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/config/cleanup.rs` | `CleanupConfig`: the clean-up job's interval, batch size, batches per run and rate-limit retention, and its `ERPCRAFT_CLEANUP_*` variables |
 | `src/cleanup/mod.rs` | Declares the clean-up job's files and re-exports the job and `run_cleanup` |
 | `src/cleanup/job.rs` | `CleanupJob`: the background task, its schedule (tested on Tokio's paused clock with a stand-in run), the attachment sweep after each successful run, stopping (`stop`, and `stop_and_wait`, which waits on the task's handle; a stop or the owner's drop also stops a running sweep pass, `until_stopped`, unit-tested without a timer) and its logging |
-| `src/cleanup/sweep.rs` | One run: the order of its batched deletes (stopping between statements), `run_cleanup`, `CleanupReport`, `CleanupError` |
+| `src/cleanup/sweep.rs` | One run: the order of its batched deletes (stopping between statements), `run_cleanup`, `CleanupReport`, `CleanupError`; unfinished directory sign-ins through `directory_delete_unfinished_sign_ins` |
 | `src/config/files.rs` | `FilesConfig`, `ContentStoreConfig` and `S3StoreConfig` (its `Debug` hides the keys): where attachments' content is stored, the largest upload and whether content is swept, and the `ERPCRAFT_FILES_DIR`, `ERPCRAFT_S3_*` and `ERPCRAFT_FILES_SWEEP` variables |
 | `src/attachments/mod.rs` | Declares the attachment files and re-exports the routes, the service and the sweep |
 | `src/attachments/service.rs` | `Attachments` (erpcraft-files' service over `ObjectContentStore`), the store opened from `FilesConfig`, the upload body limit |
@@ -317,7 +317,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `src/mcp/target.rs` | The path of a collection, a record, a history or a description, from the route table, with names percent-encoded |
 | `src/mcp/answer.rs` | An API response turned into a tool result |
 | `src/health/mod.rs` | Re-exports the health routes |
-| `src/health/handlers.rs` | `/healthz` and `/readyz` |
+| `src/health/handlers.rs` | `/healthz` and `/readyz`, which refuses a role exempt from row-level security |
 | `tests/common/mod.rs` | The fixture: a migrated database (erpcraft-db's helper, included unchanged), the app as the application role, users with roles, API keys and agent keys, requests through the router in-process |
 | `tests/common/mcp.rs` | An agent for the tests: the SDK's client against the served app, and raw requests to `/mcp` |
 | `tests/records_api.rs` | Every operation end to end on Company, Currency and Tenant Settings, a refused request for each kind of default rule, refused writes answered as missing records (no read) or 403 (read allowed), and a create or change linking to a record the user permissions refuse answered byte for byte as one linking to no record |
@@ -330,7 +330,7 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/directory_refresh_api.rs` | Refreshing a directory session: an open account, one closed or removed at the directory, one more than this server asks about at a time, a directory that is down, a stolen spent token, and a password session in the same tenant |
 | `tests/common/directory_setup.rs` | The seeded tenant's directory set up as the owner, its secrets folder, and the requests of those two; the directory itself is erpcraft-directory's fake one |
 | `tests/common/provider_setup.rs` | The provider's rows in the database, the client and the browser of those two; the provider itself is erpcraft-oidc's test one |
-| `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes |
+| `tests/changes_api.rs` | The change feed over a real socket: create, change and delete events; refused subscriptions and a lost permission; a reconnect that gets exactly what it missed; a late-committing older transaction; refused sign-ins and frames; another tenant's changes; two tenants' changes each reaching its own subscribers, live and caught up |
 | `tests/changes_delay.rs` | The change feed behind a long transaction: a later commit's change held back while an older transaction with an id is open, then every change once and in order after it commits (with and without a change of its own) or rolls back; a read-only `REPEATABLE READ` snapshot holds nothing back; each test prints the delay |
 | `tests/client_feed.rs` | `erpcraft-client` against this server over a real socket: sign-in, record calls and the change feed together (a subscription goes live, sees a create, a change and a delete; a record subscription gets only its record; a refused subscription) |
 | `tests/history_api.rs` | A record's history: a created and changed record's rows by name and by id, paging and `has_more`, bad cursors and limits, a record the user may not read answered as missing, a link value outside the reader's user permissions hidden in its row (same rows and cursor as an unrestricted reader's), and Tenant Settings' history after a replace, paged, and hidden from a user who may not read it |
@@ -340,7 +340,8 @@ The binary never runs migrations: they run once, as their own step, before serve
 | `tests/current_password_api.rs` | The current password of users changing their own, counted as a sign-in counts a password: wrong ones counted as failed sign-ins from the client's address until sign-in is locked, a wrong one from an address at its sign-in rate limit refused as a sign-in from it is (and recorded as refused), a replayed change answered again with no failure recorded though its current password is now the old one, a key that answered a different write taken for no replay (the check runs and counts a wrong password), and a wrong one answered 401 and counted by a server whose pool has one connection |
 | `tests/attachments_api.rs` | Attachments with an in-memory store shared with the test: an upload listed by name and by id, its metadata and download (bytes, type, length, disposition, `nosniff`), a kind not allowed and a bad name (422 naming `file_name`), a body over the limit (413) and one at it, no right on the record answered as missing, a reader who may download but not upload or delete (403), a delete then 404 (and the generic route still refusing it), a replayed upload stored once, a record's delete sweeping its file's content, content two files share surviving one's delete, a deleted file's content kept in the store and in the queue with sweeping off (the default; the other tests switch it on), and every route `503` without a store; expected digests and media types are literals, and each test waits on `attachment_sweeps_settled` (no timer) before it looks at the queue or the store |
 | `tests/meta_api.rs` | The descriptions of record types: what a System Manager lists and what a user with rights on one record type lists, Company's list columns and form section against literals from its definition, a single record type without a list, an unknown, child, rule-less and forbidden record type answered alike, no token answered 401, and rights and field access that differ between two users |
-| `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, the client address behind a trusted proxy (and with none), health and readiness |
+| `tests/edge_api.rs` | Envelopes and request ids for each error class, security headers, rate limits, the client address behind a trusted proxy (and with none), health and readiness, and readiness refused to a superuser or the tables' owner |
+| `tests/tenant_isolation_api.rs` | Two tenants over a pool of one connection (#21): requests taking turns, each seeing only its own records and sign-ins, and nothing left set on the connection between them |
 | `tests/mcp_api.rs` | The agents' tools through the SDK's client: what each returns, a missing right and a stale version refused in the API's words, a record type the user may not see read as unknown by every tool, users never created or given a password, a retried write applied once, names that look like paths, the agent key (or `null`) in a history, malformed calls |
 | `tests/mcp_access.rs` | Who gets in at `/mcp`: only a live agent key with its tenant, and agent keys refused by the HTTP API and the change feed; a read-only key writes nothing with any tool; the user's write limit and the address's limit; the endpoint absent when off; an `Origin` refused; the protocol's own answers with the server's headers; the body limit; the protocol with and without its handshake |
 
