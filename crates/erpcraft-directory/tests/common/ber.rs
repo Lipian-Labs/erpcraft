@@ -16,6 +16,8 @@ const OCTET_STRING: u64 = 4;
 pub struct Message {
     pub id: i64,
     pub op: StructureTag,
+    /// Each control's OID and value.
+    pub controls: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// What reading the start of `buffer` gave.
@@ -50,7 +52,16 @@ fn message(tag: StructureTag) -> Option<Message> {
     let mut parts = tag.expect_constructed()?.into_iter();
     let id = integer(parts.next()?)?;
     let op = parts.next()?;
-    (op.class == TagClass::Application).then_some(Message { id, op })
+    let controls = parts.next().and_then(StructureTag::expect_constructed).unwrap_or_default();
+    let controls = controls.into_iter().filter_map(control).collect();
+    (op.class == TagClass::Application).then_some(Message { id, op, controls })
+}
+
+/// One control: its OID first, its value last.
+fn control(tag: StructureTag) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut parts = tag.expect_constructed()?;
+    let value = bytes(parts.pop()?)?;
+    Some((bytes(parts.into_iter().next()?)?, value))
 }
 
 /// A signed BER integer.

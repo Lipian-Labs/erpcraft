@@ -119,9 +119,14 @@ impl FieldWidgets {
 impl Held {
     /// Whether this widget, kept for the field `name`, still fits `field`: the same name, kind
     /// and `secret` flag. A field that turns secret, or stops being one, needs a widget made
-    /// with the other masking.
+    /// with the other masking. Another greatest length changes nothing of the widget, and must
+    /// not empty it: the password field's grows once the tenant is known to have a directory.
     fn is_for(&self, name: &str, field: &FieldState) -> bool {
-        field.name == name && field.kind == self.kind && field.secret == self.secret
+        let is_same_kind = match (&field.kind, &self.kind) {
+            (FieldKind::Data { .. }, FieldKind::Data { .. }) => true,
+            (new, held) => new == held,
+        };
+        field.name == name && is_same_kind && field.secret == self.secret
     }
 
     /// The widget for `field`, holding its value; `None` when its input is a checkbox.

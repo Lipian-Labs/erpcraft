@@ -8,10 +8,12 @@ use std::fmt;
 
 use tokio::time::timeout;
 
-use crate::attempt::{Context, Outcome, email, look_up, service_connection, stable_id, unwound};
-use crate::connection::Found;
+use crate::attempt::{Context, Outcome, email, search, service_connection, stable_id, unwound};
+use crate::connection::{Connection, Found};
+use crate::entry::Entry;
 use crate::error::{Problem, Step};
 use crate::filter::{self, MAIL};
+use crate::rights;
 use crate::server::target;
 use crate::settings::Directory;
 use crate::state::{Assessment, StateAnswer};
@@ -190,7 +192,11 @@ async fn check_user(context: &Context<'_>, server: &str, name: &str) -> UserChec
         return UserCheck::Failed(Problem::BadServer);
     };
     let filter = filter::user_filter(context.directory.kind, name);
-    let found = match look_up::<()>(context, &target, &filter).await {
+    let mut service = match service_connection::<()>(context, &target).await {
+        Ok(service) => service,
+        Err(outcome) => return UserCheck::Failed(problem_of(outcome)),
+    };
+    let found = match search::<()>(context, &mut service, &filter).await {
         Ok(found) => found,
         Err(outcome) => return UserCheck::Failed(problem_of(outcome)),
     };
@@ -198,8 +204,11 @@ async fn check_user(context: &Context<'_>, server: &str, name: &str) -> UserChec
         Found::Nobody => UserLookup::of_entries(0),
         Found::Several => UserLookup::of_entries(2),
         Found::One(entry) => {
-            let [disabled, expired, locked] =
-                Assessment::of(context.directory.kind, &entry, context.now).answers();
+            let assessment = match assess(context, &mut service, (&filter, &entry)).await {
+                Ok(assessment) => assessment,
+                Err(problem) => return UserCheck::Failed(problem),
+            };
+            let [disabled, expired, locked] = assessment.answers();
             UserLookup {
                 stable_id: stable_id(context.directory, &entry),
                 mails: entry.values(MAIL).len(),
@@ -210,6 +219,28 @@ async fn check_user(context: &Context<'_>, server: &str, name: &str) -> UserChec
                 ..UserLookup::of_entries(1)
             }
         }
+    })
+}
+
+/// The state of `entry`, found with `filter`, where a "no" counts only if the service account may
+/// read the attribute it rests on, as far as this kind of directory says.
+async fn assess(
+    context: &Context<'_>,
+    service: &mut Connection,
+    (filter, entry): (&str, &Entry),
+) -> Result<Assessment, Problem> {
+    let Directory { kind, base_dn, bind_dn, .. } = context.directory;
+    let assessment = Assessment::of(*kind, entry, context.now);
+    if !rights::can_be_asked(*kind) {
+        return Ok(assessment);
+    }
+    let attributes = filter::attributes(*kind);
+    let found = service.search_rights((base_dn, filter), &attributes, bind_dn).await?;
+    Ok(match found {
+        Found::One(entry) => {
+            assessment.with_hidden(*kind, |attribute| rights::is_hidden(&entry, attribute))
+        }
+        Found::Nobody | Found::Several => assessment,
     })
 }
 

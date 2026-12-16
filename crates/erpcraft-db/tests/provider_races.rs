@@ -16,10 +16,12 @@ mod provider_fixture;
 
 use std::time::Duration;
 
-use erpcraft_auth::{AuthError, NewSignInDirectory, ProviderChange, TokenRefusal};
+use erpcraft_auth::{
+    AuthError, DirectoryOutcome, NewSignInDirectory, ProviderChange, TokenRefusal,
+};
 use sqlx::{Connection, PgConnection};
 
-use directory_fixture::{BASE_DN, directory, servers};
+use directory_fixture::{BASE_DN, DIRECTORY_ID, USER_NAME, account, directory, servers};
 use provider_fixture::{
     A_WEEK, EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, OTHER_SUBJECT, SUBJECT, VERIFIER, identity,
     token_refusal,
@@ -102,6 +104,40 @@ async fn a_directory_set_after_waiting_for_another_change_is_compared_with_what_
         .await
         .unwrap();
     assert_eq!(stored, wanted.bind_dn);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_directory_changed_and_changed_back_while_a_sign_in_begins_refuses_it() {
+    let f = Fixture::with_open_directory_link().await;
+    // Holds the sign-in back at its row: it has read the settings.
+    sqlx::raw_sql(
+        "CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN PERFORM pg_advisory_xact_lock(103); RETURN NEW; END $$; \
+         CREATE TRIGGER hold BEFORE INSERT ON directory_sign_ins \
+             FOR EACH ROW EXECUTE FUNCTION hold()",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let mut holder = watcher(&f).await;
+    sqlx::query("SELECT pg_advisory_lock(103)").execute(&mut holder).await.unwrap();
+    let (servers, others) = (servers(), vec!["dc9.contoso.com".to_owned()]);
+    let change_and_back = async {
+        until_waiting(&mut watcher(&f).await, 1).await;
+        f.set_directory(&directory(&others, BASE_DN)).await.unwrap();
+        f.set_directory(&directory(&servers, BASE_DN)).await.unwrap();
+    };
+    let release = async {
+        // The sign-in, and the change that waits for it.
+        until_waiting(&mut watcher(&f).await, 2).await;
+        sqlx::query("SELECT pg_advisory_unlock(103)").execute(&mut holder).await.unwrap();
+    };
+    let (begun, (), ()) = tokio::join!(f.begin_directory(USER_NAME), change_and_back, release);
+    let identity = account(DIRECTORY_ID, Some(EMAIL));
+    let verified = DirectoryOutcome::Verified(&identity);
+    let refused = f.app.finish_directory_sign_in(begun.unwrap(), verified).await;
+    assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     f.finish().await;
 }
 

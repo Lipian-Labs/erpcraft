@@ -31,7 +31,11 @@ Make one `DirectoryClient` (cheap to clone; it keeps no connection between calls
 
 An absent attribute says "no", except `userAccountControl` and the computed one, which Active Directory always has: without them the service account may not read them, and the account counts as closed. Several values, or one that cannot be read, count as closed too.
 
-What a kind does not say (`StateAnswer::NotSaid`) closes nothing at a refresh, so a FreeIPA account locked out by wrong passwords, or a 389 DS one expired by policy, keeps an open session until it ends by itself: the counters and policies behind them are not for an ordinary service account to read. Disabling the account is seen. `check` says so for each.
+What a kind does not say (`StateAnswer::NotSaid`) closes nothing at a refresh, so a FreeIPA account locked out by wrong passwords, or a 389 DS one expired by policy, keeps an open session until it ends by itself: the counters and policies behind them are not for an ordinary service account to read (tried against FreeIPA 4.13.4 and 389 DS in containers on 2026-12-15: neither the failure counter nor the account policy plug-in's settings are sent to one). Disabling the account is seen. `check` says so for each.
+
+An attribute the service account may not read looks absent, and so like a "no". 389 DS and FreeIPA say which those are when asked with their "get effective rights" control (`src/rights.rs`), and `check` then says the answer could not be read instead of "no". A sign-in or a refresh does not ask: the bind refuses a closed account anyway, and a directory that hides only the lock-out would otherwise let nobody refresh.
+
+FreeIPA accepts the bind of a person who must change their password, unless its policy limits such logins, so they can sign in to ERPCraft before they have changed it.
 
 The email is the entry's one `mail` value; with none or several it has none.
 
@@ -70,6 +74,7 @@ The crate is `ldap3` without its default features, with `tls-native`: the platfo
 | `src/id.rs` | The stable id as text and back (GUID order both ways) |
 | `src/state.rs` | Disabled, expired and locked from the attributes, by kind |
 | `src/code.rs` | What a result code means, and Active Directory's reason codes |
+| `src/rights.rs` | What the service account may read, as 389 DS and FreeIPA say it |
 | `src/server.rs` | `host[:port]` to the URL ldap3 connects to |
 | `src/time.rs` | `UnixTime`, `Clock`, GeneralizedTime and Active Directory's times |
 | `src/kind.rs` | `DirectoryKind`, `Security` and their words |
@@ -79,12 +84,13 @@ The crate is `ldap3` without its default features, with `tls-native`: the platfo
 | `tests/sign_in.rs` | Signing in, and each way it is refused or fails |
 | `tests/account_state.rs` | The state at a refresh |
 | `tests/check.rs` | What `check` says |
+| `tests/ds389.rs` | What differs in 389 DS: its id, its states, and an attribute the service account may not read |
 | `tests/support/mod.rs` | The settings for a fake, and clients with short limits |
 | `tests/common/` | The fake directory; `erpcraft-server`'s and `erpcraft-admin`'s tests include it |
 
 ## The fake directory
 
-`tests/common/` speaks enough LDAP over loopback for the client: simple binds, searches (equality, presence, and, or, not), StartTLS and LDAPS on one port, with a CA made when it starts (an elliptic curve key, so no two fakes share one) and a certificate for `localhost` over a fixed RSA key (`rsa_key.rs`, the made-up OpenID Connect provider's key as PEM; Windows' TLS takes an RSA server key most readily). It plays Active Directory or OpenLDAP (`FakeKind`) with the entries a test puts there (`FakeEntry`, `FakeState`), and records the DNs bound as (never a password), each request with whether it came in plain or over TLS, and each filter written back as text. `start_plain` has no TLS and refuses StartTLS; `start_plain_lying` says yes to StartTLS and stays plain; `set_silent`, `set_busy`, `set_garbled` and `set_size_limit` change how it answers; `replace_before_next_bind` gives an entry's place to another just before the next person's bind; `stop` closes the port. Its module comment lists the dev-dependencies a crate that includes it needs.
+`tests/common/` speaks enough LDAP over loopback for the client: simple binds, searches (equality, presence, and, or, not), StartTLS and LDAPS on one port, with a CA made when it starts (an elliptic curve key, so no two fakes share one) and a certificate for `localhost` over a fixed RSA key (`rsa_key.rs`, the made-up OpenID Connect provider's key as PEM; Windows' TLS takes an RSA server key most readily). It plays Active Directory, OpenLDAP or 389 DS (`FakeKind`) with the entries a test puts there (`FakeEntry`, `FakeState`), and records the DNs bound as (never a password), each request with whether it came in plain or over TLS, and each filter written back as text. `start_plain` has no TLS and refuses StartTLS; `start_plain_lying` says yes to StartTLS and stays plain; `set_silent`, `set_busy`, `set_garbled` and `set_size_limit` change how it answers; `hide` keeps an attribute from the service account; `replace_before_next_bind` gives an entry's place to another just before the next person's bind; `stop` closes the port. Its module comment lists the dev-dependencies a crate that includes it needs.
 
 ## Decisions
 

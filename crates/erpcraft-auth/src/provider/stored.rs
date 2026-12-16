@@ -90,7 +90,12 @@ pub(super) async fn read_settings(
     (tenant, lock): (TenantId, Lock),
 ) -> Result<Option<SignInProviderSettings>, AuthError> {
     if lock == Lock::ForUpdate {
-        sqlx::query(LOCK_FOR_UPDATE).bind(tenant.0).execute(&mut *conn).await?;
+        let locked = sqlx::query(LOCK_FOR_UPDATE).bind(tenant.0).fetch_optional(&mut *conn).await?;
+        if locked.is_none() {
+            // One committed since is not locked, so it is not read either: the caller's insert
+            // then fails on it instead of changing settings it never saw.
+            return Ok(None);
+        }
     }
     let row: Option<SettingsRow> = sqlx::query_as(READ).bind(tenant.0).fetch_optional(conn).await?;
     row.map(settings_of).transpose()

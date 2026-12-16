@@ -143,6 +143,10 @@ pub(super) fn action_label(action: Action) -> &'static str {
     }
 }
 
+/// The password field's error when a directory's limit, which is in bytes, is passed.
+pub(super) const PASSWORD_TOO_MANY_BYTES: &str =
+    "This password is too long for a directory sign-in.";
+
 /// Why a field's type does not take what it holds, as the field's error shows it.
 pub(super) fn issue_text(issue: Issue) -> String {
     match issue {

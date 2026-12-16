@@ -286,6 +286,14 @@ A tenant has one way to sign in besides passwords: an OpenID Connect provider as
 
 **1. A read-only service account.** In Active Directory, create an ordinary user (for example `erpcraft-reader` in a service OU), with a long random password that does not expire, member of no group but Domain Users. It needs only to read people's entries, which Domain Users may by default. In OpenLDAP, FreeIPA or 389 DS, create an entry with a password that may search and read the people below the base (FreeIPA: a system account under `cn=sysaccounts,cn=etc`). It must not be able to change anything.
 
+Besides names, mail and the stable id, it must be able to read the attributes that say an account is closed, or an open session goes on after the account is: in OpenLDAP `pwdAccountLockedTime` and `pwdEndTime`; in 389 DS `nsAccountLock` and `accountUnlockTime`. Active Directory and FreeIPA allow what is needed by default. In 389 DS this permission on the suffix is enough:
+
+```
+aci: (targetattr = "objectClass || uid || mail || nsUniqueId || nsAccountLock || accountUnlockTime")(version 3.0; acl "ERPCraft reads people"; allow (read, search, compare) userdn="ldap:///cn=erpcraft-reader,dc=example,dc=com";)
+```
+
+`check` (step 5) says so when 389 DS or FreeIPA hides one of them. OpenLDAP cannot be asked, so look one locked person up there to be sure.
+
 **2. Its password as a file**, in the folder of secrets, as for a client secret:
 
 ```sh

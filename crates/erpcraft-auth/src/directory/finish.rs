@@ -77,6 +77,9 @@ impl AuthService {
         let is_under_way = delete_under_way(&mut tx, attempt).await?;
         let (user_id, now) = match resolved {
             Ok(found) => found,
+            Err(error) if counts_as_failure(&error) && !is_under_way => {
+                return not_counted(tx, AuthError::NoSignInProvider).await;
+            }
             Err(error) if counts_as_failure(&error) => {
                 return refuse(tx, &recorded(attempt, self), error).await;
             }

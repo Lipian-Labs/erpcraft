@@ -16,7 +16,10 @@
 //!
 //! An attribute that is absent says "no", except the two Active Directory always has
 //! (`userAccountControl`, and the computed one when asked for), whose absence means the service
-//! account may not read them. A value that cannot be read, or several values, say "unreadable".
+//! account may not read them. In the other kinds a service account that may not read an attribute
+//! sees it absent too, and so a "no": `check` asks 389 DS and FreeIPA which it may read
+//! (`rights.rs`), and `docs/setup.md` says what to allow. A value that cannot be read, or several
+//! values, say "unreadable".
 
 use crate::account::{AccountState, Ended};
 use crate::entry::{Entry, One};
@@ -105,6 +108,32 @@ impl Assessment {
             return AccountState::Ended(Ended::Unreadable);
         }
         AccountState::Active
+    }
+
+    /// The same, with a "no" that rests on an attribute `is_hidden` from the service account as
+    /// "unreadable": nobody could tell.
+    pub(crate) fn with_hidden(
+        mut self,
+        kind: DirectoryKind,
+        is_hidden: impl Fn(&str) -> bool,
+    ) -> Self {
+        let unless_hidden = |answer: &mut StateAnswer, attribute| {
+            if *answer == StateAnswer::No && is_hidden(attribute) {
+                *answer = StateAnswer::Unreadable;
+            }
+        };
+        match kind {
+            DirectoryKind::FreeIpa => {
+                unless_hidden(&mut self.disabled, "nsAccountLock");
+                unless_hidden(&mut self.expired, "krbPrincipalExpiration");
+            }
+            DirectoryKind::Ds389 => {
+                unless_hidden(&mut self.disabled, "nsAccountLock");
+                unless_hidden(&mut self.locked, "accountUnlockTime");
+            }
+            DirectoryKind::ActiveDirectory | DirectoryKind::OpenLdap => {}
+        }
+        self
     }
 
     /// Whether the entry says disabled, expired and locked, for `check`.

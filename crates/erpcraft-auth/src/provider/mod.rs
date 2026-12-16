@@ -22,7 +22,7 @@ mod types;
 pub use field_error::ProviderFieldError;
 pub use links::{MAX_LINK_WINDOW, ProviderLinkRemoved};
 pub use local_admins::LocalAdministrator;
-pub(crate) use lock::may_use_password;
+pub(crate) use lock::{lock_provider, may_use_password};
 pub use new_provider::NewSignInProvider;
 pub(crate) use new_provider::{is_label, is_secret_name};
 pub use settings::{ProviderChange, ProviderRemoved, ProviderSet};

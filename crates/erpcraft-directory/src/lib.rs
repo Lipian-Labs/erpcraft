@@ -28,6 +28,7 @@ mod error;
 mod filter;
 mod id;
 mod kind;
+mod rights;
 mod server;
 mod settings;
 mod state;

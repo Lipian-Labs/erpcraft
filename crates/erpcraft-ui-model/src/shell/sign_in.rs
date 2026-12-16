@@ -119,13 +119,15 @@ impl SignInScreen {
         let email_label =
             if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
         let password_spec = Spec { max_length: self.password_max_length(), ..PASSWORD_SPEC };
+        let password = field(&password_spec, &self.password.0);
         let fields = vec![
             field(&TENANT_SPEC, &self.tenant),
             FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
             FieldState {
                 value: Value::Null,
                 secret: true,
-                ..field(&password_spec, &self.password.0)
+                error: password.error.clone().or_else(|| self.password_bytes_error()),
+                ..password
             },
         ];
         Snapshot {
@@ -327,6 +329,14 @@ impl SignInScreen {
     /// How many characters the password field takes: a directory's passwords may be longer.
     fn password_max_length(&self) -> u16 {
         if self.has_directory() { DIRECTORY_PASSWORD_MAX_LENGTH } else { PASSWORD_MAX_LENGTH }
+    }
+
+    /// Why a directory cannot be asked about a password that has few enough characters, but too
+    /// many bytes: letters beyond the plain ones take two to four each.
+    fn password_bytes_error(&self) -> Option<String> {
+        let bytes = self.password.0.as_str().map_or(0, str::len);
+        let is_too_long = bytes > usize::from(DIRECTORY_PASSWORD_MAX_LENGTH);
+        (self.has_directory() && is_too_long).then(|| text::PASSWORD_TOO_MANY_BYTES.to_owned())
     }
 
     /// The provider of the tenant the field names now, with that tenant's methods, if the

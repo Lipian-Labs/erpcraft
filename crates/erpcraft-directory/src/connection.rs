@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use ldap3::controls::RawControl;
 use ldap3::result::LdapError;
 use ldap3::{DerefAliases, Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchOptions};
 use native_tls::TlsConnector;
@@ -17,6 +18,7 @@ use crate::code::{self, SIZE_LIMIT_EXCEEDED, SUCCESS};
 use crate::entry::Entry;
 use crate::error::{Problem, Step};
 use crate::kind::Security;
+use crate::rights::GET_EFFECTIVE_RIGHTS;
 use crate::server::Target;
 
 /// The most entries asked of one search: two are enough to know a name is not one person's.
@@ -106,6 +108,22 @@ impl Connection {
         attributes: &[&str],
     ) -> Result<Found, Problem> {
         self.search_in(Scope::Subtree, (base, filter), attributes).await
+    }
+
+    /// As [`Connection::search`], with what the account bound as `dn` may read of each attribute
+    /// asked for (`rights.rs`). A server that does not know the control leaves the rights out.
+    pub(crate) async fn search_rights(
+        &mut self,
+        (base, filter): (&str, &str),
+        attributes: &[&str],
+        dn: &str,
+    ) -> Result<Found, Problem> {
+        self.ldap.with_controls(vec![RawControl {
+            ctype: GET_EFFECTIVE_RIGHTS.to_owned(),
+            crit: false,
+            val: Some(format!("dn:{dn}").into_bytes()),
+        }]);
+        self.search(base, filter, attributes).await
     }
 
     /// Whether the entry `base` exists, for `check`.

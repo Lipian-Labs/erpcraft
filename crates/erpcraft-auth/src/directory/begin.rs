@@ -17,7 +17,7 @@ use super::types::{BeginDirectorySignIn, DirectoryAttempt};
 use crate::clock::Timestamp;
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::TenantId;
-use crate::provider::{ProviderKind, SignInProviderSettings};
+use crate::provider::{ProviderKind, SignInProviderSettings, lock_provider};
 use crate::service::AuthService;
 use crate::sign_in::{
     Attempt, Outcome, limit_refusal, lock, lock_address, record, under_way_since,
@@ -56,12 +56,14 @@ impl AuthService {
         let email = key.as_deref();
         let mut attempt = Attempt { tenant, email, client_address, now: self.now() };
         let mut tx = self.pool().begin().await?;
+        lock(&mut tx, &attempt).await?;
+        lock_address(&mut tx, &attempt).await?;
+        // Held until this commits: a change of the provider after this read finds the row to take.
+        lock_provider(&mut tx, tenant).await?;
         let settings = self.sign_in_provider_on(&mut tx, tenant).await?;
         let Some(settings) = settings.filter(is_directory) else {
             return Err(AuthError::NoSignInProvider);
         };
-        lock(&mut tx, &attempt).await?;
-        lock_address(&mut tx, &attempt).await?;
         // Read again under the lock, so the attempts counted are those before this one.
         let now = self.now();
         attempt.now = now;

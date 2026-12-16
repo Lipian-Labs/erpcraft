@@ -216,6 +216,15 @@ async fn a_directory_changed_and_changed_back_while_it_was_asked_starts_no_sessi
     let refused = f.app.finish_directory_sign_in(attempt, verified).await;
     assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     assert_eq!(f.db.count("provider_links").await, 0);
+    // Nor does an account that goes with no user count as a failure then.
+    let attempt = f.begin_directory(USER_NAME).await.unwrap();
+    f.set_directory(&directory(&other_servers, BASE_DN)).await.unwrap();
+    let nobody = account(OTHER_DIRECTORY_ID, None);
+    let refused = f.app.finish_directory_sign_in(attempt, DirectoryOutcome::Verified(&nobody));
+    let refused = refused.await;
+    assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
+    assert_eq!(f.db.count("sign_in_attempts").await, 0);
+    f.set_directory(&directory(&servers, BASE_DN)).await.unwrap();
     // Another label asks the same directory: a sign-in under way goes on.
     let attempt = f.begin_directory(USER_NAME).await.unwrap();
     let relabelled =

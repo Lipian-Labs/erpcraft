@@ -259,7 +259,7 @@ pub(crate) async fn look_up<T>(
 }
 
 /// A search below the base on `service`, a connection bound as the service account.
-async fn search<T>(
+pub(crate) async fn search<T>(
     context: &Context<'_>,
     service: &mut Connection,
     filter: &str,

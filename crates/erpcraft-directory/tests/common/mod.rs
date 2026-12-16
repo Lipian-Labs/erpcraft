@@ -38,6 +38,9 @@ pub enum FakeKind {
     ActiveDirectory,
     /// OpenLDAP with the password policy overlay: `uid`, `entryUUID`, `pwdAccountLockedTime`.
     OpenLdap,
+    /// 389 Directory Server: `uid`, `nsUniqueId`, `nsAccountLock`, `accountUnlockTime`, and the
+    /// "get effective rights" control, as a real one answered it on 2026-12-15.
+    Ds389,
 }
 
 /// How an entry's account stands.
@@ -112,6 +115,8 @@ struct State {
     tasks: Vec<JoinHandle<()>>,
     /// The most entries a search sends, whatever the client asks for; 0 for no limit.
     size_limit: usize,
+    /// Attributes the service account may not read: never sent.
+    hidden: Vec<String>,
     /// What replaces the entry with this id once somebody's name has been looked up.
     successor: Option<(String, FakeEntry)>,
 }
@@ -135,6 +140,10 @@ impl Shared {
 
     fn bound_as(&self, dn: &str) {
         self.lock().binds.push(dn.to_owned());
+    }
+
+    fn hidden(&self) -> Vec<String> {
+        self.lock().hidden.clone()
     }
 
     fn size_limit(&self) -> usize {
@@ -262,6 +271,11 @@ impl FakeDirectory {
         for task in self.shared.lock().tasks.drain(..) {
             task.abort();
         }
+    }
+
+    /// From now on, the service account may not read the attribute `name`.
+    pub fn hide(&self, name: &str) {
+        self.shared.lock().hidden.push(name.to_owned());
     }
 
     /// From now on, takes connections and never answers (`true`), or answers again.

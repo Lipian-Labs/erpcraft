@@ -71,6 +71,12 @@ fn the_directory_is_offered_after_the_password_and_waits_for_both_fields() {
     assert_eq!(enabled(&shell, Action::SignInWithProvider), None, "no browser is offered");
 }
 
+fn password_error(shell: &Shell) -> Option<String> {
+    let snapshot = shell.snapshot();
+    let mut fields = snapshot.sections.iter().flat_map(|section| section.fields.iter());
+    fields.find(|field| field.name == "password").and_then(|field| field.error.clone())
+}
+
 #[test]
 fn a_directory_password_may_be_longer_than_ours() {
     let mut shell = filled();
@@ -82,11 +88,15 @@ fn a_directory_password_may_be_longer_than_ours() {
         ("x".repeat(129), (Some(false), Some(true))),
         ("x".repeat(1_024), (Some(false), Some(true))),
         ("x".repeat(1_025), (Some(false), Some(false))),
+        ("é".repeat(512), (Some(false), Some(true))),
         // 513 characters of two bytes each: more bytes than a directory is asked about.
         ("é".repeat(513), (Some(false), Some(false))),
     ] {
         set(&mut shell, "password", json!(password)).unwrap();
         assert_eq!(offered(&shell), expected, "{} bytes", password.len());
+        // A password no button takes says why on its field.
+        let error = password_error(&shell);
+        assert_eq!(error.is_some(), expected.1 == Some(false), "{error:?}");
     }
     let long = "x".repeat(129);
     set(&mut shell, "password", json!(long)).unwrap();

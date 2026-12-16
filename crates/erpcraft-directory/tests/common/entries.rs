@@ -13,7 +13,10 @@ pub const BASE_DN: &str = "dc=example,dc=com";
 /// A time long past, as LDAP writes it.
 const PAST: &str = "20010101000000Z";
 
-/// The same moment in Active Directory's 100 ns since 1601.
+/// A time far off.
+const FAR_OFF: &str = "29991231235959Z";
+
+/// The same moment as [`PAST`] in Active Directory's 100 ns since 1601.
 const PAST_FILETIME: &str = "126227808000000000";
 
 /// What Active Directory says about a refused bind, with its reason.
@@ -27,7 +30,9 @@ fn ad_refusal(subcode: &str) -> String {
 pub fn dn(kind: FakeKind, entry: &FakeEntry) -> String {
     match kind {
         FakeKind::ActiveDirectory => format!("CN={},OU=People,{BASE_DN}", entry.user_name),
-        FakeKind::OpenLdap => format!("uid={},ou=people,{BASE_DN}", entry.user_name),
+        FakeKind::OpenLdap | FakeKind::Ds389 => {
+            format!("uid={},ou=people,{BASE_DN}", entry.user_name)
+        }
     }
 }
 
@@ -77,6 +82,19 @@ pub fn attributes(kind: FakeKind, entry: &FakeEntry) -> Attributes {
                 FakeState::Locked => attributes.push(text("pwdAccountLockedTime", &[PAST])),
             }
         }
+        FakeKind::Ds389 => {
+            attributes.push(text("objectClass", &["top", "person", "inetOrgPerson"]));
+            attributes.push(text("uid", &[&entry.user_name]));
+            if !entry.id.is_empty() {
+                attributes.push(text("nsUniqueId", &[&entry.id]));
+            }
+            match entry.state {
+                // An account expired by policy shows nothing of it.
+                FakeState::Active | FakeState::Expired => {}
+                FakeState::Disabled => attributes.push(text("nsAccountLock", &["true"])),
+                FakeState::Locked => attributes.push(text("accountUnlockTime", &[FAR_OFF])),
+            }
+        }
     }
     attributes
 }
@@ -100,7 +118,8 @@ pub fn bind(kind: FakeKind, entry: &FakeEntry, password: &[u8]) -> (i64, String)
         (FakeKind::OpenLdap, FakeState::Active | FakeState::Expired) if is_right => {
             (0, String::new())
         }
-        (FakeKind::OpenLdap, _) => (49, String::new()),
+        (FakeKind::Ds389, FakeState::Active) if is_right => (0, String::new()),
+        (FakeKind::OpenLdap | FakeKind::Ds389, _) => (49, String::new()),
     }
 }
 
@@ -108,7 +127,7 @@ pub fn bind(kind: FakeKind, entry: &FakeEntry, password: &[u8]) -> (i64, String)
 pub fn bind_nobody(kind: FakeKind) -> (i64, String) {
     match kind {
         FakeKind::ActiveDirectory => (49, ad_refusal("52e")),
-        FakeKind::OpenLdap => (49, String::new()),
+        FakeKind::OpenLdap | FakeKind::Ds389 => (49, String::new()),
     }
 }
 

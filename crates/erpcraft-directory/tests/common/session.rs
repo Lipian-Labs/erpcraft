@@ -16,6 +16,9 @@ use super::{FakeDirectory, Mode, Shared};
 /// StartTLS's request name (RFC 4511, 4.14.1).
 const START_TLS: &[u8] = b"1.3.6.1.4.1.1466.20037";
 
+/// 389 DS's "get effective rights" control.
+const GET_EFFECTIVE_RIGHTS: &[u8] = b"1.3.6.1.4.1.42.2.27.9.5.2";
+
 /// The first byte of a TLS handshake record.
 const TLS_HANDSHAKE: u8 = 0x16;
 
@@ -125,7 +128,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let phase = phase(connection);
-    let Message { id, op } = message;
+    let Message { id, op, controls } = message;
     let replies = match op.id {
         0 => {
             shared.record(&format!("{phase}:bind"));
@@ -137,7 +140,9 @@ where
         }
         3 => {
             shared.record(&format!("{phase}:search"));
-            search(shared, connection, op)
+            let own_rights = format!("dn:{}", FakeDirectory::BIND_DN).into_bytes();
+            let asks_rights = controls.contains(&(GET_EFFECTIVE_RIGHTS.to_vec(), own_rights));
+            search(shared, connection, (op, asks_rights))
         }
         16 => {
             shared.record(&format!("{phase}:abandon"));
@@ -236,7 +241,11 @@ fn bind(shared: &Shared, connection: &mut Connection, op: StructureTag) -> Struc
 }
 
 /// A search, answered for the service account only.
-fn search(shared: &Shared, connection: &Connection, op: StructureTag) -> Vec<StructureTag> {
+fn search(
+    shared: &Shared,
+    connection: &Connection,
+    (op, asks_rights): (StructureTag, bool),
+) -> Vec<StructureTag> {
     let parts = op.expect_constructed().unwrap_or_default();
     let [base, scope, _deref, size_limit, _time_limit, _types_only, filter, wanted] =
         parts.as_slice()
@@ -286,7 +295,13 @@ fn search(shared: &Shared, connection: &Connection, op: StructureTag) -> Vec<Str
             replies.push(ber::result(5, 4, ""));
             return replies;
         }
-        replies.push(ber::entry(&entries::dn(kind, &entry), &chosen(attributes, &wanted)));
+        let mut sent_attributes = chosen(attributes, &wanted);
+        let hidden = shared.hidden();
+        sent_attributes.retain(|(name, _)| !hidden.contains(name));
+        if asks_rights && kind == super::FakeKind::Ds389 {
+            sent_attributes.push(rights(&wanted, &hidden));
+        }
+        replies.push(ber::entry(&entries::dn(kind, &entry), &sent_attributes));
         sent = sent.saturating_add(1);
     }
     if kind == super::FakeKind::ActiveDirectory {
@@ -294,6 +309,17 @@ fn search(shared: &Shared, connection: &Connection, op: StructureTag) -> Vec<Str
     }
     replies.push(ber::result(5, 0, ""));
     replies
+}
+
+/// What the service account may do with each attribute asked for, as 389 DS writes it.
+fn rights(wanted: &[Vec<u8>], hidden: &[String]) -> (String, Vec<Vec<u8>>) {
+    let each = wanted.iter().map(|name| {
+        let name = String::from_utf8_lossy(name);
+        let rights = if hidden.iter().any(|other| *other == name) { "none" } else { "rsc" };
+        format!("{name}:{rights}")
+    });
+    let value = each.collect::<Vec<_>>().join(", ");
+    ("attributeLevelRights".to_owned(), vec![value.into_bytes()])
 }
 
 /// The attributes asked for: all of them for none or `*`, none for `1.1`.

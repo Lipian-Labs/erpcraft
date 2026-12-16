@@ -21,6 +21,7 @@ pub fn kind_of(kind: FakeKind) -> DirectoryKind {
     match kind {
         FakeKind::ActiveDirectory => DirectoryKind::ActiveDirectory,
         FakeKind::OpenLdap => DirectoryKind::OpenLdap,
+        FakeKind::Ds389 => DirectoryKind::Ds389,
     }
 }
 

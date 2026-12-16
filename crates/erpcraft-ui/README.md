@@ -55,7 +55,7 @@ sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-d
 | `src/ids.rs` | The element ids the screens are drawn with |
 | `tests/screens/main.rs` | The views' tests in a headless window: the test crate's root |
 | `tests/screens/support.rs` | The scripted model and backend, and opening the screens on them |
-| `tests/screens/fields.rs` | A field's input beyond its kind: required fields named as required, and a field that turns secret masked |
+| `tests/screens/fields.rs` | A field's input beyond its kind: required fields named as required, a field that turns secret masked, and a secret whose greatest length changes kept |
 | `tests/screens/forms.rs` | Forms and the sign-in form: fields and their names, typing, checkboxes, actions, refusals, busy, notices, Discard, the password, Retry |
 | `tests/screens/directory.rs` | Signing in with a directory: its button drawn and clicked, Enter doing it once it is enabled, the password's action before that and with a browser provider |
 | `tests/screens/provider.rs` | Signing in through a provider: `LeaveField` sent on leaving a field with a typed password kept, the question it asks run, the provider's button, the wait for the browser and Cancel |

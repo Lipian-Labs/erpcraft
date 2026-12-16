@@ -86,7 +86,7 @@ ERPCraft's users and sign-in (#60): argon2id passwords, opaque revocable tokens,
 | `src/directory/new_directory.rs` | `NewSignInDirectory` and the checks on its settings (servers, DNs, CA name, label) |
 | `src/directory/settings.rs` | `set_sign_in_directory_on`, as the tables' owner |
 | `src/directory/name.rs` | The limits' key of a typed name: trimmed, lower case, `DOMAIN\` dropped |
-| `src/directory/begin.rs` | `begin_directory_sign_in`: the provider read, the limits, the row under way |
+| `src/directory/begin.rs` | `begin_directory_sign_in`: the provider read with its row locked, the limits, the row under way |
 | `src/directory/finish.rs` | `finish_directory_sign_in`: the row taken, the outcome recorded, the account resolved and the settings compared under the locks, the session |
 
 ## Decisions
