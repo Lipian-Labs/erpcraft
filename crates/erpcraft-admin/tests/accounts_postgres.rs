@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The set-up program's audit rows and its commands on an existing user, against Postgres (#94):
-//! what `tenant create`, `user create`, `user disable`, `user enable` and `user reset-password`
-//! leave in `audit_log` and `security_events` (the program, the operating-system account, the
-//! record, the change, and never a password or its hash); a disabled user refused at sign-in
-//! and signing in again once enabled; a new password that signs in where the old one does not,
+//! what `tenant create`, `user create`, `user disable`, `user enable`, `user reset-password` and
+//! `user reset-two-factor` leave in `audit_log` and `security_events` (the program, the
+//! operating-system account, the record, the change, and never a password or its hash); a
+//! disabled user refused at sign-in and signing in again once enabled; a new password that signs
+//! in where the old one does not, with the old sessions ended; a two-factor sign-in turned off,
 //! with the old sessions ended; and a user or tenant that does not exist, refused by name with
 //! nothing written.
 
@@ -20,13 +21,15 @@ use erpcraft_admin::cli::{DEFAULT_ROLE, NewAdminUser, UserRef};
 use erpcraft_admin::tenant::create_tenant;
 use erpcraft_admin::user::{
     Switched, UserAccount, create_user, disable_user, enable_user, reset_password,
+    reset_two_factor,
 };
 use erpcraft_admin::{AdminError, Exit};
-use erpcraft_auth::clock::SystemClock;
+use erpcraft_auth::clock::{Clock as _, SystemClock};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{
-    AuthError, AuthService, CredentialRefusal, SecondFactor, SessionTokens, SignIn, TenantId,
-    TokenRefusal,
+    AuthError, AuthService, BeginTwoFactor, CredentialRefusal, Principal, SecondFactor,
+    SessionTokens, SignIn, TenantId, TokenRefusal, TwoFactorKey, UseTwoFactor, UserId,
+    two_factor_code,
 };
 use serde_json::{Value, json};
 use sqlx::postgres::PgPool;
@@ -37,6 +40,8 @@ const EMAIL: &str = "ana@example.com";
 const PROGRAM: &str = "erpcraft_admin";
 /// The password `user reset-password` is given.
 const NEW_PASSWORD: &str = "four fresh words entirely";
+/// The servers' two-factor key in these tests.
+const TWO_FACTOR_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 /// How an argon2id hash starts, wherever it is stored.
 const HASH_PREFIX: &str = "$argon2";
 
@@ -82,6 +87,21 @@ impl Fixture {
             second_factor: SecondFactor::NONE,
         };
         self.auth.sign_in(self.tenant, sign_in).await
+    }
+
+    /// Turns on two-factor sign-in for the user, signed in as `tokens`, with `key`.
+    async fn turn_on_two_factor(&self, tokens: &SessionTokens, key: &TwoFactorKey) {
+        let principal = Principal { tenant_id: self.tenant, user_id: UserId(self.user.id) };
+        let (access_token, client_address) =
+            (tokens.access_token.expose(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let current_password = Some(Password::new(PASSWORD.to_owned()));
+        let begin =
+            BeginTwoFactor { principal, access_token, current_password, client_address, key };
+        let setup = self.auth.begin_two_factor(begin).await.expect("begin the set-up");
+        let code = two_factor_code(setup.secret_base32(), SystemClock.now()).expect("a code");
+        let (code, key) = (code.as_str(), Some(key));
+        let confirm = UseTwoFactor { principal, access_token, code, client_address, key };
+        self.auth.confirm_two_factor(confirm).await.expect("confirm the set-up");
     }
 
     /// Why the access token of `tokens` is refused now.
@@ -144,6 +164,11 @@ fn changes_of(row: &AuditRow, record: (&str, i64, Option<&str>), operation: &str
 fn enabled_change(old: bool, new: bool) -> Value {
     let field = json!({"kind": "value", "field": "enabled", "old": old, "new": new});
     json!({"fields": [field], "rows": []})
+}
+
+/// The security event of the operator turning off the two-factor sign-in of `user`.
+fn two_factor_reset(user: i64) -> EventRow {
+    ("two_factor_reset".to_owned(), user, None, Some(PROGRAM.to_owned()), Some(OS_USER.to_owned()))
 }
 
 /// The security event of the operator setting the password of `user`.
@@ -307,4 +332,35 @@ async fn a_user_or_tenant_that_does_not_exist_is_refused_by_name_with_nothing_wr
     assert_eq!(audit.len(), 2, "{audit:?}");
     assert_eq!(events, [password_set(f.user.id)]);
     assert!(still_signs_in.is_ok(), "{still_signs_in:?}");
+}
+
+#[tokio::test]
+async fn a_reset_two_factor_lets_the_password_alone_sign_in_and_ends_the_old_sessions() {
+    let f = Fixture::new().await;
+    let admin = as_operator(&f.db.pool);
+    let key = TwoFactorKey::from_hex(TWO_FACTOR_KEY).unwrap();
+    let before = f.sign_in(PASSWORD).await.expect("sign in before the set-up");
+    f.turn_on_two_factor(&before, &key).await;
+    let without_code = f.sign_in(PASSWORD).await;
+    let reset = reset_two_factor(&admin, &ana()).await;
+    let after = f.sign_in(PASSWORD).await;
+    let old_session = f.access_refusal(&before).await;
+    let again = reset_two_factor(&admin, &ana()).await;
+    let events = event_rows(&f.db.pool).await;
+    let secrets: i64 = sqlx::query_scalar("SELECT count(*) FROM two_factor_secrets")
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    f.db.drop_db().await;
+
+    let refusal = without_code.expect_err("the password alone does not sign in");
+    assert!(matches!(refusal, AuthError::SecondFactorRequired), "{refusal:?}");
+    assert_eq!(reset.expect("reset the factor"), Switched { user: f.user.clone(), changed: true });
+    assert!(after.is_ok(), "the password alone signs in again: {after:?}");
+    assert_eq!(old_session, TokenRefusal::Revoked);
+    // A second run finds nothing to do and writes nothing.
+    assert_eq!(again.expect("run it again"), Switched { user: f.user.clone(), changed: false });
+    assert_eq!(secrets, 0);
+    let enabled = ("two_factor_enabled".to_owned(), f.user.id, Some(f.user.id), None, None);
+    assert_eq!(events, [password_set(f.user.id), enabled, two_factor_reset(f.user.id)]);
 }

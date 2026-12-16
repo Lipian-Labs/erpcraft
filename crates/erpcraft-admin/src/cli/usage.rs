@@ -21,6 +21,10 @@ Usage:
       A disabled user can sign in again, with the password they had.
   erpcraft-admin user reset-password --tenant <name> --email <email>
       A new password for the user; every session they have open ends.
+  erpcraft-admin user reset-two-factor --tenant <name> --email <email>
+      Turns off the user's two-factor sign-in, for one who lost their authenticator and their
+      recovery codes; every session they have open ends. They sign in with their password alone
+      and may turn it on again.
   erpcraft-admin agent-key create --tenant <name> --email <email> --label <label> [--allow-writes]
       A key for an AI agent, which acts as the user over MCP. It may only read, unless
       --allow-writes is given; that is fixed, so to change it revoke the key and make another. The

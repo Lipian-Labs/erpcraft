@@ -20,7 +20,9 @@ use crate::output::Output;
 use crate::password::Terminal;
 use crate::sign_in;
 use crate::tenant::{create_tenant, list_tenants};
-use crate::user::{Switched, UserAccount, create_user, disable_user, enable_user, reset_password};
+use crate::user::{
+    Switched, UserAccount, create_user, disable_user, enable_user, reset_password, reset_two_factor,
+};
 
 /// What the program was started with.
 #[derive(Debug, Clone, Default)]
@@ -125,6 +127,10 @@ async fn dispatch(
             let user = reset_password(admin, &named, &mut *console.terminal).await?;
             result_line(&mut console.output, &new_password_line(&named, &user))
         }
+        Command::UserResetTwoFactor(named) => {
+            let reset = reset_two_factor(admin, &named).await?;
+            result_line(&mut console.output, &two_factor_reset_line(&named, &reset))
+        }
         Command::AgentKey(command) => agent_key::run(admin, &command, &mut console.output).await,
         Command::SignIn(command) => sign_in::run(admin, &command, &mut console.output).await,
     }
@@ -137,6 +143,19 @@ fn new_password_line(named: &UserRef, user: &UserAccount) -> String {
         "set a new password for user {id} {email} in tenant {tenant}; their open sessions were \
          ended"
     )
+}
+
+/// The line `user reset-two-factor` ends with.
+fn two_factor_reset_line(named: &UserRef, reset: &Switched) -> String {
+    let (id, email, tenant) = (reset.user.id, &reset.user.email, &named.tenant);
+    if reset.changed {
+        format!(
+            "turned off two-factor sign-in for user {id} {email} in tenant {tenant}; their open \
+             sessions were ended"
+        )
+    } else {
+        format!("user {id} {email} in tenant {tenant} has no two-factor sign-in; nothing changed")
+    }
 }
 
 /// What `user disable` or `user enable` set out to make the user.
