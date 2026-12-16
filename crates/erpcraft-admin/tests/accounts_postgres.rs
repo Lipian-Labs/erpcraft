@@ -25,7 +25,8 @@ use erpcraft_admin::{AdminError, Exit};
 use erpcraft_auth::clock::SystemClock;
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{
-    AuthError, AuthService, CredentialRefusal, SessionTokens, SignIn, TenantId, TokenRefusal,
+    AuthError, AuthService, CredentialRefusal, SecondFactor, SessionTokens, SignIn, TenantId,
+    TokenRefusal,
 };
 use serde_json::{Value, json};
 use sqlx::postgres::PgPool;
@@ -78,6 +79,7 @@ impl Fixture {
             email: EMAIL,
             password: Password::new(password.to_owned()),
             client_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            second_factor: SecondFactor::NONE,
         };
         self.auth.sign_in(self.tenant, sign_in).await
     }

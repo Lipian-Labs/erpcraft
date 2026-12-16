@@ -17,8 +17,8 @@ use erpcraft_auth::token::IssuedToken;
 use erpcraft_auth::user::{NewUser, UserType};
 use erpcraft_auth::{
     AuthError, AuthService, BeginProviderSignIn, CredentialRefusal, FinishProvider,
-    NewSignInProvider, PendingProviderSignIn, ProviderIdentity, ProviderSet, SessionTokens, SignIn,
-    TenantId, TokenRefusal, UserId,
+    NewSignInProvider, PendingProviderSignIn, ProviderIdentity, ProviderSet, SecondFactor,
+    SessionTokens, SignIn, TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Postgres, Transaction};
@@ -202,7 +202,8 @@ impl Fixture {
     /// A sign-in with `email` and [`PASSWORD`].
     pub async fn sign_in_with_password(&self, email: &str) -> Result<SessionTokens, AuthError> {
         let password = Password::new(PASSWORD.to_owned());
-        self.app.sign_in(HERE, SignIn { email, password, client_address: ADDRESS }).await
+        let (client_address, second_factor) = (ADDRESS, SecondFactor::NONE);
+        self.app.sign_in(HERE, SignIn { email, password, client_address, second_factor }).await
     }
 }
 

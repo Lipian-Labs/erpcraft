@@ -20,6 +20,10 @@ argon2 = { version = "0.5.3", default-features = false, features = ["password-ha
 getrandom = "0.4.4"
 # Tokens are written as lower-case hexadecimal.
 hex = "0.4.3"
+# Two-factor sign-in: HMAC-SHA256 derives each user's secret from the server's key, and
+# HMAC-SHA1 makes the codes (RFC 6238), in the versions that go with sha2 0.11.
+hmac = "0.13.0"
+sha1 = "0.11.0"
 # The length of the User record's data fields.
 erpcraft-meta = { path = "../erpcraft-meta" }
 # Stored token hashes.

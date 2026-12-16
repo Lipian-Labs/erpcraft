@@ -22,6 +22,12 @@
 //! this sign-in and revokes its session. The same look refuses a right password when the tenant has
 //! turned password sign-in off and the user is not one of its local administrators, with the same
 //! text and the same record.
+//!
+//! Then, still under those locks, the second factor (`crate::two_factor`): a user whose factor is
+//! on needs a code with the password. None, and the attempt is refused with
+//! `SecondFactorRequired` and recorded as `code_required`; a wrong one is recorded as
+//! `wrong_code`. A wrong password answers exactly as before, factor or not: nothing about the
+//! factor is read until the password is right.
 
 use std::net::IpAddr;
 
@@ -34,6 +40,7 @@ use crate::service::{AuthService, run_blocking};
 use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
 use crate::sign_in::attempts::{Attempt, Outcome, limit_refusal, lock, record};
 use crate::sign_in::recheck::recheck;
+use crate::two_factor::{FactorVerdict, SecondFactor, check_second_factor};
 use crate::user::Email;
 
 /// What a client sends to sign in.
@@ -45,6 +52,8 @@ pub struct SignIn<'input> {
     pub password: Password,
     /// The address the request came from, for the per-address rate limit and the record.
     pub client_address: IpAddr,
+    /// The second factor's code, if the client sent one, and the server's key.
+    pub second_factor: SecondFactor<'input>,
 }
 
 /// A user found by email: their id, whether they are enabled, and their password hash if set.
@@ -66,9 +75,11 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::InvalidCredentials`] for a wrong email, a wrong password, a disabled user or a
     /// password where only a local administrator may use one (one text for all),
-    /// [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a limit, or
-    /// [`AuthError::Database`], [`AuthError::Hashing`], [`AuthError::Random`],
-    /// [`AuthError::Task`], [`AuthError::TimeOutOfRange`].
+    /// [`AuthError::RateLimited`] or [`AuthError::AccountLocked`] when over a limit (the second
+    /// one also when the user's wrong codes of the day reached theirs), once the password is right
+    /// [`AuthError::SecondFactorRequired`], [`AuthError::SecondFactorRefused`] or
+    /// [`AuthError::SecondFactorUnavailable`], or [`AuthError::Database`], [`AuthError::Hashing`],
+    /// [`AuthError::Random`], [`AuthError::Task`], [`AuthError::TimeOutOfRange`].
     pub async fn sign_in(
         &self,
         tenant: TenantId,
@@ -98,10 +109,16 @@ impl AuthService {
                 return Err(AuthError::InvalidCredentials(refusal));
             }
         };
-        record(&mut tx, &attempt, Outcome::Succeeded).await?;
         let principal = Principal { tenant_id: tenant, user_id };
+        let verdict = check_second_factor(&mut tx, principal, request.second_factor, now).await?;
+        let second_factor = match verdict {
+            FactorVerdict::NotOn => None,
+            FactorVerdict::Passed(factor) => Some(factor),
+            FactorVerdict::Refused(refusal) => return Err(refusal.commit(tx, &attempt).await),
+        };
+        record(&mut tx, &attempt, Outcome::Succeeded).await?;
         let (client_address, started) = (request.client_address, StartedWith::Password);
-        let start = SessionStart { principal, client_address, now, started };
+        let start = SessionStart { principal, client_address, now, started, second_factor };
         let tokens = start_session(&mut tx, start).await?;
         tx.commit().await?;
         Ok(tokens)

@@ -25,7 +25,7 @@ use erpcraft_admin::user::create_user;
 use erpcraft_admin::{AdminError, Exit};
 use erpcraft_auth::clock::SystemClock;
 use erpcraft_auth::password::Password;
-use erpcraft_auth::{AuthError, AuthService, SignIn, TenantId};
+use erpcraft_auth::{AuthError, AuthService, SecondFactor, SignIn, TenantId};
 use sqlx::migrate::Migrate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
@@ -216,6 +216,7 @@ async fn a_new_user_signs_in_with_the_password_given() {
                 email: EMAIL,
                 password: Password::new(PASSWORD.to_owned()),
                 client_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                second_factor: SecondFactor::NONE,
             },
         )
         .await;

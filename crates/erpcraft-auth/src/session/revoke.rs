@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 
 use crate::clock::Timestamp;
 use crate::error::{AuthError, TokenRefusal};
-use crate::ids::{TenantId, UserId};
+use crate::ids::{Principal, TenantId, UserId};
 use crate::service::AuthService;
 use crate::session::issue::Session;
 use crate::token::{TokenHash, TokenKind};
@@ -30,6 +30,12 @@ const SIGN_OUT_REFRESH: &str = "UPDATE user_sessions AS s \
        FROM refresh_tokens AS t \
       WHERE t.tenant_id = $1 AND t.token_hash = $2 \
         AND s.tenant_id = t.tenant_id AND s.id = t.session_id";
+
+/// Revokes, at time `$4`, the open sessions of user `$2` of tenant `$1` but session `$3`.
+const REVOKE_OTHER_SESSIONS: &str = "UPDATE user_sessions \
+        SET revoked_at = greatest(created_at, \
+                'epoch'::timestamptz + $4::bigint * interval '1 microsecond') \
+      WHERE tenant_id = $1 AND user_id = $2 AND id <> $3 AND revoked_at IS NULL";
 
 /// Revokes, at time `$2`, the open password sessions of tenant `$1`'s users who are not its local
 /// administrators.
@@ -128,6 +134,26 @@ pub(crate) async fn revoke_user_sessions(
     .bind(now.unix_micros())
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+/// Revokes, at `now`, every open session of `principal` but `keep` (the session of the request
+/// that turned two-factor sign-in on); never before a session started.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn revoke_other_sessions(
+    conn: &mut PgConnection,
+    (principal, keep): (Principal, i64),
+    now: Timestamp,
+) -> Result<(), AuthError> {
+    sqlx::query(REVOKE_OTHER_SESSIONS)
+        .bind(principal.tenant_id.0)
+        .bind(principal.user_id.0)
+        .bind(keep)
+        .bind(now.unix_micros())
+        .execute(conn)
+        .await?;
     Ok(())
 }
 

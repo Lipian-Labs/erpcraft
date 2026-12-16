@@ -16,6 +16,13 @@
 //!   account tells nobody the email exists;
 //! - [`ADDRESS_RATE_LIMIT`], per client address, against one address trying many emails.
 //!
+//! A wrong second-factor code counts as a failure in both. On top, [`WRONG_CODE_LIMIT`] holds per
+//! user: its wrong codes of the last day, which no success clears, refuse further codes from the
+//! authenticator app until the oldest leaves the window. Somebody who knows the password could
+//! otherwise try a few codes every quarter of an hour without end; a code is one in a million,
+//! with three accepted at any time. Recovery codes are still taken then: 80 random bits can't be
+//! guessed, and the ordinary limits hold for them.
+//!
 //! The time is always an argument; nothing here reads a clock.
 
 use std::time::Duration;
@@ -35,6 +42,13 @@ pub const ADDRESS_MAX_FAILURES: u32 = 20;
 /// The window an address's failures are counted in.
 pub const ADDRESS_FAILURE_WINDOW: Duration = Duration::from_mins(15);
 
+/// Wrong second-factor codes for one user within [`WRONG_CODE_WINDOW`] that refuse further codes
+/// from the authenticator app.
+pub const WRONG_CODE_MAX_FAILURES: u32 = 10;
+
+/// The window a user's wrong codes are counted in.
+pub const WRONG_CODE_WINDOW: Duration = Duration::from_hours(24);
+
 /// The account lockout.
 pub const ACCOUNT_LOCKOUT: FailureLimit =
     FailureLimit { max_failures: ACCOUNT_MAX_FAILURES, window: ACCOUNT_FAILURE_WINDOW };
@@ -42,6 +56,10 @@ pub const ACCOUNT_LOCKOUT: FailureLimit =
 /// The per-address rate limit.
 pub const ADDRESS_RATE_LIMIT: FailureLimit =
     FailureLimit { max_failures: ADDRESS_MAX_FAILURES, window: ADDRESS_FAILURE_WINDOW };
+
+/// The limit on a user's wrong second-factor codes.
+pub const WRONG_CODE_LIMIT: FailureLimit =
+    FailureLimit { max_failures: WRONG_CODE_MAX_FAILURES, window: WRONG_CODE_WINDOW };
 
 /// At most `max_failures` failures within any `window`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +152,16 @@ mod tests {
         assert_eq!(ADDRESS_RATE_LIMIT.check(recent, at(101)), Ok(()));
         let recent = failures(ADDRESS_MAX_FAILURES, 100);
         assert_eq!(ADDRESS_RATE_LIMIT.check(recent, at(101)), Err(at(115)));
+    }
+
+    #[test]
+    fn ten_wrong_codes_refuse_codes_for_a_day_from_the_first() {
+        let recent = failures(WRONG_CODE_MAX_FAILURES - 1, 100);
+        assert_eq!(WRONG_CODE_LIMIT.check(recent, at(101)), Ok(()));
+        let recent = failures(WRONG_CODE_MAX_FAILURES, 100);
+        let a_day_later = at(100 + 24 * 60);
+        assert_eq!(WRONG_CODE_LIMIT.check(recent, at(101)), Err(a_day_later));
+        assert_eq!(WRONG_CODE_LIMIT.check(recent, a_day_later), Ok(()));
     }
 
     #[test]

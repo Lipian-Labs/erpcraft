@@ -134,6 +134,35 @@ pub enum AuthError {
          is enabled, has a password and has the System Manager role"
     )]
     LastLocalAdministrator,
+    /// The password was right, and the user's two-factor sign-in is on: send the request again
+    /// with a code. Said only once the password was right, so it reveals nothing to a guess.
+    #[error("enter the code from your authenticator app, or one of your recovery codes")]
+    SecondFactorRequired,
+    /// The second factor's code is wrong, was used already, or is too old.
+    #[error(
+        "the code is not valid; enter the current code from your authenticator app, or an unused \
+         recovery code"
+    )]
+    SecondFactorRefused,
+    /// The server has no two-factor key, or not the one the user's factor was set up with, so a
+    /// code from the app can't be checked; nothing was recorded against the person.
+    #[error(
+        "codes from an authenticator app can't be checked on this server now; use a recovery code \
+         or ask an administrator"
+    )]
+    SecondFactorUnavailable,
+    /// Two-factor sign-in is on already for the user.
+    #[error("two-factor sign-in is on already; turn it off first to set it up again")]
+    TwoFactorAlreadyOn,
+    /// Two-factor sign-in is not on for the user.
+    #[error("two-factor sign-in is not on")]
+    TwoFactorNotOn,
+    /// A code was sent to confirm a set-up that was never begun.
+    #[error("two-factor sign-in was not set up; begin the set-up first")]
+    TwoFactorNotStarted,
+    /// The user has a password, and setting up two-factor sign-in needs it.
+    #[error("enter your current password to set up two-factor sign-in")]
+    CurrentPasswordRequired,
     /// The clock is so far off that an expiry can't be computed.
     #[error("the time is out of range")]
     TimeOutOfRange,

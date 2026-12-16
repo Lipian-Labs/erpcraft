@@ -17,7 +17,7 @@ mod provider_fixture;
 use std::time::Duration;
 
 use erpcraft_auth::{
-    AuthError, DirectoryOutcome, NewSignInDirectory, ProviderChange, TokenRefusal,
+    AuthError, DirectoryOutcome, NewSignInDirectory, ProviderChange, SecondFactor, TokenRefusal,
 };
 use sqlx::{Connection, PgConnection};
 
@@ -136,7 +136,8 @@ async fn a_directory_changed_and_changed_back_while_a_sign_in_begins_refuses_it(
     let (begun, (), ()) = tokio::join!(f.begin_directory(USER_NAME), change_and_back, release);
     let identity = account(DIRECTORY_ID, Some(EMAIL));
     let verified = DirectoryOutcome::Verified(&identity);
-    let refused = f.app.finish_directory_sign_in(begun.unwrap(), verified).await;
+    let refused = f.app.finish_directory_sign_in(begun.unwrap(), verified, SecondFactor::NONE);
+    let refused = refused.await;
     assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     f.finish().await;
 }

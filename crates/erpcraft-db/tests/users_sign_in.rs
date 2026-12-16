@@ -29,8 +29,8 @@ use erpcraft_auth::password::Password;
 use erpcraft_auth::token::{ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME};
 use erpcraft_auth::user::{NewUser, PreparedPassword, UserType};
 use erpcraft_auth::{
-    ApiKeyId, AuthError, AuthService, CredentialRefusal, Principal, SessionTokens, SignIn,
-    TenantId, TokenRefusal, UserId,
+    ApiKeyId, AuthError, AuthService, CredentialRefusal, Principal, SecondFactor, SessionTokens,
+    SignIn, TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
@@ -122,7 +122,8 @@ impl Fixture {
         client_address: IpAddr,
     ) -> SignInResult {
         let password = Password::new(password.to_owned());
-        self.auth.sign_in(tenant, SignIn { email, password, client_address }).await
+        let second_factor = SecondFactor::NONE;
+        self.auth.sign_in(tenant, SignIn { email, password, client_address, second_factor }).await
     }
 
     /// Creates `OTHER_TENANT`.

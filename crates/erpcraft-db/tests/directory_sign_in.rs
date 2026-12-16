@@ -23,7 +23,7 @@ use erpcraft_auth::clock::Clock as _;
 use erpcraft_auth::limits::{ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
 use erpcraft_auth::{
     AccountAt, AuthError, CredentialRefusal, DirectoryKind, DirectoryOutcome, NewSignInDirectory,
-    Principal, RefreshStep, SignInProviderSettings, TokenRefusal,
+    Principal, RefreshStep, SecondFactor, SignInProviderSettings, TokenRefusal,
 };
 
 use directory_fixture::{
@@ -157,7 +157,8 @@ async fn sign_ins_under_way_count_as_failures_until_they_finish() {
     );
     // One answered as down counts no more.
     let first = under_way.pop().unwrap();
-    let down = f.app.finish_directory_sign_in(first, DirectoryOutcome::Unavailable).await;
+    let unavailable = DirectoryOutcome::Unavailable;
+    let down = f.app.finish_directory_sign_in(first, unavailable, SecondFactor::NONE).await;
     assert!(matches!(down, Err(AuthError::DirectoryUnavailable)));
     assert!(f.begin_directory(USER_NAME).await.is_ok());
     f.finish().await;
@@ -216,14 +217,15 @@ async fn a_directory_changed_and_changed_back_while_it_was_asked_starts_no_sessi
     f.set_directory(&directory(&servers, BASE_DN)).await.unwrap();
     let identity = account(DIRECTORY_ID, Some(EMAIL));
     let verified = DirectoryOutcome::Verified(&identity);
-    let refused = f.app.finish_directory_sign_in(attempt, verified).await;
+    let refused = f.app.finish_directory_sign_in(attempt, verified, SecondFactor::NONE).await;
     assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     assert_eq!(f.db.count("provider_links").await, 0);
     // Nor does an account that goes with no user count as a failure then.
     let attempt = f.begin_directory(USER_NAME).await.unwrap();
     f.set_directory(&directory(&other_servers, BASE_DN)).await.unwrap();
     let nobody = account(OTHER_DIRECTORY_ID, None);
-    let refused = f.app.finish_directory_sign_in(attempt, DirectoryOutcome::Verified(&nobody));
+    let as_nobody = DirectoryOutcome::Verified(&nobody);
+    let refused = f.app.finish_directory_sign_in(attempt, as_nobody, SecondFactor::NONE);
     let refused = refused.await;
     assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     assert_eq!(f.db.count("sign_in_attempts").await, 0);
@@ -233,7 +235,7 @@ async fn a_directory_changed_and_changed_back_while_it_was_asked_starts_no_sessi
     let relabelled =
         erpcraft_auth::NewSignInDirectory { label: Some("Work"), ..directory(&servers, BASE_DN) };
     f.set_directory(&relabelled).await.unwrap();
-    f.app.finish_directory_sign_in(attempt, verified).await.unwrap();
+    f.app.finish_directory_sign_in(attempt, verified, SecondFactor::NONE).await.unwrap();
     f.finish().await;
 }
 
@@ -276,7 +278,8 @@ async fn one_address_guessing_many_names_is_held_back() {
     for n in 0..ADDRESS_MAX_FAILURES {
         let name = format!("guess-{n}");
         let attempt = f.begin_directory_from(&name, address(7)).await.unwrap();
-        let refused = f.app.finish_directory_sign_in(attempt, DirectoryOutcome::Refused).await;
+        let no = DirectoryOutcome::Refused;
+        let refused = f.app.finish_directory_sign_in(attempt, no, SecondFactor::NONE).await;
         assert!(matches!(refused, Err(AuthError::InvalidCredentials(_))));
     }
     let held_back = f.begin_directory_from("one-more", address(7)).await;
@@ -348,7 +351,7 @@ async fn a_directory_changed_while_it_was_asked_starts_no_session() {
         f.set_directory(&changed).await.unwrap();
         let identity = account(DIRECTORY_ID, None);
         let verified = DirectoryOutcome::Verified(&identity);
-        let refused = f.app.finish_directory_sign_in(attempt, verified).await;
+        let refused = f.app.finish_directory_sign_in(attempt, verified, SecondFactor::NONE).await;
         assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
         f.set_directory(&directory(&servers, BASE_DN)).await.unwrap();
     }
@@ -367,7 +370,7 @@ async fn a_directory_changed_while_it_was_asked_links_nobody() {
     f.set_directory(&directory(&other_servers, BASE_DN)).await.unwrap();
     let identity = account(DIRECTORY_ID, Some(EMAIL));
     let verified = DirectoryOutcome::Verified(&identity);
-    let refused = f.app.finish_directory_sign_in(attempt, verified).await;
+    let refused = f.app.finish_directory_sign_in(attempt, verified, SecondFactor::NONE).await;
     assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
     assert_eq!(f.db.count("provider_links").await, 0, "the old servers' word links nobody");
     assert_eq!(f.db.count("directory_sign_ins").await, 0);

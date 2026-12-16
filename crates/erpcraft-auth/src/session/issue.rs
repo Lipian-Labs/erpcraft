@@ -19,6 +19,7 @@ use crate::error::AuthError;
 use crate::ids::{Principal, UserId};
 use crate::service::later;
 use crate::token::{ACCESS_TOKEN_LIFETIME, IssuedToken, REFRESH_TOKEN_LIFETIME, TokenKind};
+use crate::two_factor::SessionFactor;
 
 /// The tokens a client gets at sign-in and at each refresh. Each token's text is shown here once
 /// and never again.
@@ -90,6 +91,9 @@ pub(crate) struct SessionStart {
     pub(crate) client_address: IpAddr,
     pub(crate) now: Timestamp,
     pub(crate) started: StartedWith,
+    /// The second factor the sign-in was given, if any. Postgres refuses a password or directory
+    /// session without one for a user whose factor is on (`user_sessions_need_second_factor`).
+    pub(crate) second_factor: Option<SessionFactor>,
 }
 
 /// Creates a session for `start.principal` and issues its first token pair.
@@ -104,12 +108,14 @@ pub(crate) async fn start_session(
     let expires_at = capped(later(start.now, REFRESH_TOKEN_LIFETIME)?, ends_at);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO user_sessions \
-           (tenant_id, user_id, client_address, created_at, expires_at, started_with, ends_at) \
+           (tenant_id, user_id, client_address, created_at, expires_at, started_with, ends_at, \
+            second_factor) \
          VALUES ($1, $2, $3::inet, \
                  'epoch'::timestamptz + $4::bigint * interval '1 microsecond', \
                  'epoch'::timestamptz + $5::bigint * interval '1 microsecond', \
                  $6, \
-                 'epoch'::timestamptz + $7::bigint * interval '1 microsecond') \
+                 'epoch'::timestamptz + $7::bigint * interval '1 microsecond', \
+                 $8) \
          RETURNING id",
     )
     .bind(start.principal.tenant_id.0)
@@ -119,6 +125,7 @@ pub(crate) async fn start_session(
     .bind(expires_at.unix_micros())
     .bind(start.started.as_str())
     .bind(ends_at.map(Timestamp::unix_micros))
+    .bind(start.second_factor.map(SessionFactor::as_str))
     .fetch_one(&mut *conn)
     .await?;
     issue_pair(conn, Session { principal: start.principal, id, ends_at }, start.now).await
