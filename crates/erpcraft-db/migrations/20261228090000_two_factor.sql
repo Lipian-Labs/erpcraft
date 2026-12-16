@@ -298,7 +298,8 @@ BEGIN
     END IF;
 
     IF (SELECT count(*) FROM pg_trigger AS t
-         WHERE NOT t.tgisinternal AND t.tgenabled = 'O'
+          JOIN pg_class AS c ON c.oid = t.tgrelid
+         WHERE c.relnamespace = here AND NOT t.tgisinternal AND t.tgenabled = 'O'
            AND t.tgname IN ('two_factor_secrets_forward_only',
                             'two_factor_recovery_codes_used_once',
                             'user_sessions_need_second_factor')) <> 3 THEN

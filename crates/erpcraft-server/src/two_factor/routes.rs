@@ -238,7 +238,8 @@ mod tests {
 
     #[test]
     fn a_code_that_could_not_be_checked_at_confirming_means_not_set_up() {
-        let unchecked = || ServerError::TwoFactor(TwoFactorRefusal::CodeUnchecked(KeyFailure::Changed));
+        let unchecked =
+            || ServerError::TwoFactor(TwoFactorRefusal::CodeUnchecked(KeyFailure::Changed));
         let shown = api_error(&confirming(unchecked(), Use::Confirm));
         let not_set_up = TwoFactorRefusal::NotSetUp(KeyFailure::Changed).shown();
         assert_eq!(shown, not_set_up);

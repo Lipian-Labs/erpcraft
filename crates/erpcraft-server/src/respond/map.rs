@@ -550,7 +550,8 @@ mod tests {
             assert_eq!(code(&ServerError::Auth(error)), (expected, status));
         }
         let missing = api_error(&ServerError::Auth(AuthError::CurrentPasswordRequired));
-        let fields: Vec<&str> = missing.details.iter().map(|detail| detail.field.as_str()).collect();
+        let fields: Vec<&str> =
+            missing.details.iter().map(|detail| detail.field.as_str()).collect();
         assert_eq!(fields, ["current_password"]);
         // A code refused never reads as a password refused, and neither names the code.
         let wrong = AuthError::InvalidCredentials(CredentialRefusal::WrongPassword);

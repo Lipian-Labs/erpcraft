@@ -80,9 +80,10 @@ async fn turning_it_on_ends_the_other_sessions_and_keeps_its_own() {
     let ended = f.app.authenticate(f.principal().tenant_id, other.access_token.expose()).await;
     let status = f.two_factor_status().await;
     let again = f.begin_two_factor(&on.session, (Some(PASSWORD), &key())).await;
+    let principal = f.principal();
     f.finish().await;
 
-    assert_eq!(own.unwrap(), f.principal());
+    assert_eq!(own.unwrap(), principal);
     assert_eq!(token_refusal(ended), TokenRefusal::Revoked);
     assert!(status.is_on);
     assert_eq!(status.recovery_codes_left, 10);

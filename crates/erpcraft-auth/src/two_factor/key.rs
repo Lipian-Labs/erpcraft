@@ -82,10 +82,8 @@ impl TwoFactorKey {
 
     /// The key's id, as stored beside each salt derived under it.
     pub(crate) fn id(&self) -> [u8; KEY_ID_BYTES] {
-        let digest = Sha256::new()
-            .chain_update(KEY_ID_CONTEXT)
-            .chain_update(self.0.as_slice())
-            .finalize();
+        let digest =
+            Sha256::new().chain_update(KEY_ID_CONTEXT).chain_update(self.0.as_slice()).finalize();
         let mut id = [0_u8; KEY_ID_BYTES];
         copy_prefix(&mut id, digest.as_slice());
         id

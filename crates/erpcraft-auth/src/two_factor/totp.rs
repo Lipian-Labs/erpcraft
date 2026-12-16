@@ -98,7 +98,7 @@ mod tests {
     const SEED: &[u8] = b"12345678901234567890";
 
     fn at_seconds(seconds: i64) -> Timestamp {
-        Timestamp::from_unix_micros(seconds * MICROS_PER_SECOND)
+        Timestamp::from_unix_micros(seconds.checked_mul(MICROS_PER_SECOND).unwrap())
     }
 
     /// RFC 6238, appendix B, the SHA-1 rows: the time and the 8-digit TOTP. The six digits an app

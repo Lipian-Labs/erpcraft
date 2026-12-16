@@ -237,9 +237,8 @@ async fn the_last_step_taken_and_a_used_recovery_code_never_go_back() {
     let used = f.sign_in_with_factor(SecondFactor { code: Some(recovery), key: None }).await;
     assert!(used.is_ok(), "{used:?}");
     let mut tx = f.owner_tx().await;
-    let step_back = sqlx::query("UPDATE two_factor_secrets SET last_used_step = 0")
-        .execute(&mut *tx)
-        .await;
+    let step_back =
+        sqlx::query("UPDATE two_factor_secrets SET last_used_step = 0").execute(&mut *tx).await;
     tx.rollback().await.unwrap();
     let mut tx = f.owner_tx().await;
     let unused_again = sqlx::query(

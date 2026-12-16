@@ -56,7 +56,8 @@ pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
     } else {
         block[..key.len()].copy_from_slice(key);
     }
-    let inner: Vec<u8> = block.iter().map(|byte| byte ^ 0x36).chain(message.iter().copied()).collect();
+    let inner: Vec<u8> =
+        block.iter().map(|byte| byte ^ 0x36).chain(message.iter().copied()).collect();
     let outer: Vec<u8> = block.iter().map(|byte| byte ^ 0x5c).chain(sha1(&inner)).collect();
     sha1(&outer)
 }

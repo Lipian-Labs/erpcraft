@@ -95,7 +95,8 @@ impl AuthService {
         let mut tx = self.begin(principal.tenant_id).await?;
         let now = self.now();
         let session = lock_caller(&mut tx, (principal, access_token), now).await?;
-        let stored = read_factor(&mut tx, principal).await?.ok_or(AuthError::TwoFactorNotStarted)?;
+        let stored =
+            read_factor(&mut tx, principal).await?.ok_or(AuthError::TwoFactorNotStarted)?;
         if stored.is_confirmed {
             return Err(AuthError::TwoFactorAlreadyOn);
         }

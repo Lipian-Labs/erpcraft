@@ -84,7 +84,8 @@ mod tests {
         // An older client sends no code.
         assert_eq!(request.code, None);
         assert_eq!(serde_json::to_string(&request).unwrap(), json);
-        let json = r#"{"tenant":"acme","user_name":"ana","password":"p","code":"ABCD-EFGH-2345-6789"}"#;
+        let json =
+            r#"{"tenant":"acme","user_name":"ana","password":"p","code":"ABCD-EFGH-2345-6789"}"#;
         let request: DirectorySignInRequest = serde_json::from_str(json).unwrap();
         assert_eq!(request.code.as_deref(), Some("ABCD-EFGH-2345-6789"));
     }

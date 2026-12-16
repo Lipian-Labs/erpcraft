@@ -104,7 +104,10 @@ mod tests {
     #[test]
     fn debug_shows_no_secret() {
         let shown = [
-            format!("{:?}", TwoFactorSetupRequest { current_password: Some("secret-1".to_owned()) }),
+            format!(
+                "{:?}",
+                TwoFactorSetupRequest { current_password: Some("secret-1".to_owned()) }
+            ),
             format!(
                 "{:?}",
                 TwoFactorSetup {

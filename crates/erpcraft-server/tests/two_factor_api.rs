@@ -227,7 +227,8 @@ fn recovery_codes(reply: &Reply) -> Vec<String> {
         let groups: Vec<&str> = code.split('-').collect();
         assert_eq!(groups.len(), 4, "{code}");
         let is_base32 = |group: &&str| {
-            group.len() == 4 && group.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+            group.len() == 4
+                && group.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
         };
         assert!(groups.iter().all(is_base32), "{code}");
     }
@@ -296,7 +297,10 @@ async fn setting_up_checks_the_current_password_and_confirming_needs_the_right_c
     let user = stage.fixture.user("ana@example.com", &[]).await;
     let this = stage.session(&user).await;
     let missing = stage.post(&this, SETUP, &json!({})).await;
-    assert_eq!(status_and_code(&missing), (StatusCode::UNPROCESSABLE_ENTITY, Some("VALIDATION_FAILED")));
+    assert_eq!(
+        status_and_code(&missing),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("VALIDATION_FAILED"))
+    );
     assert_eq!(missing.body["error"]["details"][0]["field"], "current_password");
     let wrong = stage.post(&this, SETUP, &json!({ "current_password": "not the password" })).await;
     assert_eq!(status_and_code(&wrong), UNAUTHENTICATED, "{wrong:?}");
@@ -306,7 +310,9 @@ async fn setting_up_checks_the_current_password_and_confirming_needs_the_right_c
     let body = json!({ "current_password": PASSWORD });
     let setup = stage.post(&this, SETUP, &body).await;
     let secret = base32_decode(setup.body["data"]["secret"].as_str().unwrap());
-    let refused = stage.post(&this, CONFIRM, &json!({ "code": wrong_code(&secret, stage.clock.step()) })).await;
+    let refused = stage
+        .post(&this, CONFIRM, &json!({ "code": wrong_code(&secret, stage.clock.step()) }))
+        .await;
     assert_eq!(status_and_code(&refused), INVALID, "{refused:?}");
     assert_eq!(stage.status(&this).await["is_on"], false);
     // Nothing secret comes back in a refusal.
@@ -376,7 +382,8 @@ async fn new_recovery_codes_replace_the_old_and_turning_it_off_lets_the_password
     let this = stage.session(&user).await;
     let factor = stage.turn_on(&this).await;
 
-    let wrong = stage.post(&this, RECOVERY_CODES, &json!({ "code": stage.wrong_code(&factor) })).await;
+    let wrong =
+        stage.post(&this, RECOVERY_CODES, &json!({ "code": stage.wrong_code(&factor) })).await;
     assert_eq!(status_and_code(&wrong), INVALID, "{wrong:?}");
     let replaced = stage.post(&this, RECOVERY_CODES, &json!({ "code": stage.code(&factor) })).await;
     assert_eq!(replaced.status, StatusCode::OK, "{replaced:?}");
@@ -388,7 +395,10 @@ async fn new_recovery_codes_replace_the_old_and_turning_it_off_lets_the_password
     // Turned off with a recovery code, which needs no app.
     let off = stage.post(&this, DISABLE, &json!({ "code": new_codes[0] })).await;
     assert_eq!(off.status, StatusCode::NO_CONTENT, "{off:?}");
-    assert_eq!(stage.status(&this).await, json!({ "is_on": false, "recovery_codes_left": 0, "is_available": true }));
+    assert_eq!(
+        stage.status(&this).await,
+        json!({ "is_on": false, "recovery_codes_left": 0, "is_available": true })
+    );
     let alone = stage.sign_in(&user, PASSWORD, None).await;
     assert_eq!(alone.status, StatusCode::OK, "{alone:?}");
     let again = stage.post(&this, DISABLE, &json!({ "code": new_codes[1] })).await;
@@ -443,8 +453,13 @@ async fn a_server_with_no_folder_of_secrets_runs_as_before() {
     let user = fixture.user("ana@example.com", &[]).await;
     let this = session(&fixture, &user).await;
     let status = fixture.call(&this, (Method::GET, STATUS), None).await;
-    assert_eq!(status.body["data"], json!({ "is_on": false, "recovery_codes_left": 0, "is_available": false }));
-    let setup = fixture.call(&this, (Method::POST, SETUP), Some(&json!({ "current_password": PASSWORD }))).await;
+    assert_eq!(
+        status.body["data"],
+        json!({ "is_on": false, "recovery_codes_left": 0, "is_available": false })
+    );
+    let setup = fixture
+        .call(&this, (Method::POST, SETUP), Some(&json!({ "current_password": PASSWORD })))
+        .await;
     assert_eq!(status_and_code(&setup), UNAVAILABLE, "{setup:?}");
     fixture.finish().await;
 }
@@ -483,7 +498,11 @@ async fn each_tenant_has_its_own_factor_for_the_same_email() {
     assert_ne!(factor.secret, other_factor.secret);
     // Our code is not theirs: refused at the other tenant, unless it happens to be theirs too.
     let code = stage.code(&factor);
-    let taken = [stage.clock.step().wrapping_sub(1), stage.clock.step(), stage.clock.step().wrapping_add(1)];
+    let taken = [
+        stage.clock.step().wrapping_sub(1),
+        stage.clock.step(),
+        stage.clock.step().wrapping_add(1),
+    ];
     if taken.iter().all(|step| totp(&other_factor.secret, *step, 6) != code) {
         let refused = stage.sign_in(&theirs, PASSWORD, Some(&code)).await;
         assert_eq!(status_and_code(&refused), INVALID, "{refused:?}");

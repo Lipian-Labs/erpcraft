@@ -101,7 +101,7 @@ impl Fixture {
     /// The time `steps` steps from now.
     pub fn steps_from_now(&self, steps: i64) -> Timestamp {
         let now = self.clock.now();
-        let offset = STEP * u32::try_from(steps.unsigned_abs()).unwrap();
+        let offset = STEP.checked_mul(u32::try_from(steps.unsigned_abs()).unwrap()).unwrap();
         if steps < 0 { now.checked_sub(offset) } else { now.checked_add(offset) }.unwrap()
     }
 

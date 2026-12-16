@@ -20,8 +20,7 @@ use common::{NotAsked, OS_USER, PASSWORD, Piped, TestDb, as_operator, migrated_b
 use erpcraft_admin::cli::{DEFAULT_ROLE, NewAdminUser, UserRef};
 use erpcraft_admin::tenant::create_tenant;
 use erpcraft_admin::user::{
-    Switched, UserAccount, create_user, disable_user, enable_user, reset_password,
-    reset_two_factor,
+    Switched, UserAccount, create_user, disable_user, enable_user, reset_password, reset_two_factor,
 };
 use erpcraft_admin::{AdminError, Exit};
 use erpcraft_auth::clock::{Clock as _, SystemClock};

@@ -110,11 +110,17 @@ mod tests {
         let sent = CodeKey::read(&SignInConfig::default(), Some("123456")).await;
         let refused = sent.refusal(AuthError::SecondFactorUnavailable, now);
         let missing = TwoFactorRefusal::CodeUnchecked(KeyFailure::NoSecretsFolder);
-        assert!(matches!(refused, ServerError::TwoFactor(ref r) if same(r, &missing)), "{refused:?}");
+        assert!(
+            matches!(refused, ServerError::TwoFactor(ref r) if same(r, &missing)),
+            "{refused:?}"
+        );
         let read = CodeKey { key: None, failure: None };
         let refused = read.refusal(AuthError::SecondFactorUnavailable, now);
         let changed = TwoFactorRefusal::CodeUnchecked(KeyFailure::Changed);
-        assert!(matches!(refused, ServerError::TwoFactor(ref r) if same(r, &changed)), "{refused:?}");
+        assert!(
+            matches!(refused, ServerError::TwoFactor(ref r) if same(r, &changed)),
+            "{refused:?}"
+        );
         let other = CodeKey { key: None, failure: None };
         let refused = other.refusal(AuthError::SecondFactorRefused, now);
         assert!(matches!(refused, ServerError::Auth(AuthError::SecondFactorRefused)));

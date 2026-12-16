@@ -59,7 +59,10 @@ mod tests {
         let session = TwoFactorRefusal::SessionOnly.shown();
         assert_eq!((session.code, session.code.status()), (ErrorCode::Forbidden, 403));
         let setup = TwoFactorRefusal::NotSetUp(KeyFailure::NoSecretsFolder).shown();
-        assert_eq!((setup.code, setup.message.as_str()), (ErrorCode::Unavailable, NOT_SET_UP_MESSAGE));
+        assert_eq!(
+            (setup.code, setup.message.as_str()),
+            (ErrorCode::Unavailable, NOT_SET_UP_MESSAGE)
+        );
         let code = TwoFactorRefusal::CodeUnchecked(KeyFailure::Changed).shown();
         assert_eq!(code.code, ErrorCode::Unavailable);
         assert!(code.message.contains("recovery codes"), "{}", code.message);

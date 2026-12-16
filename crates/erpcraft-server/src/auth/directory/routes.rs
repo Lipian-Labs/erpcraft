@@ -105,7 +105,9 @@ async fn ask_and_finish(state: &AppState, typed: Typed) -> Result<SessionTokens,
     match (finished, asked) {
         // The directory's own failure says more than "unavailable" does.
         (Err(AuthError::DirectoryUnavailable), Err(Asked::Failed(failure))) => Err(failed(failure)),
-        (Err(error @ AuthError::SecondFactorUnavailable), _) => Err(key.refusal(error, state.now())),
+        (Err(error @ AuthError::SecondFactorUnavailable), _) => {
+            Err(key.refusal(error, state.now()))
+        }
         (finished, _) => finished.map_err(|error| from_auth(state, error)),
     }
 }
