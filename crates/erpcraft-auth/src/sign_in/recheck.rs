@@ -59,7 +59,8 @@ impl AuthService {
     /// connection: in autocommit the row lock would end before the session is inserted, and a reset
     /// could commit in between; the lock holds until the caller commits. Opens no way in: only
     /// [`AuthService::set_password_on`] stores a [`PreparedPassword`], and whoever can set a user's
-    /// password can sign in as them anyway.
+    /// password can sign in as them anyway. The caller's transaction must have set the tenant
+    /// (`crate::set_tenant`, #21).
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored

@@ -3,7 +3,10 @@
 //! owner.
 //!
 //! - The writes take the caller's transaction, so the caller's security event commits with them,
-//!   and work only on a connection acting as the tables' owner (`erpcraft-admin`'s).
+//!   and work only on a connection acting as the tables' owner (`erpcraft-admin`'s). The owner is
+//!   exempt from row-level security, but `lock_sign_in_provider` checks the tenant setting for
+//!   every caller (#21), so the caller's transaction must have set the tenant
+//!   (`crate::set_tenant`), as every `*_on` method here expects.
 //! - Another issuer, or another claim, names other accounts: the links made for the old one, the
 //!   open windows and the sessions started through it go. Another client id, secret name or label
 //!   leaves them, since the accounts are the same. A directory's issuer is made from its base DN,
@@ -83,11 +86,14 @@ impl AuthService {
         &self,
         tenant: TenantId,
     ) -> Result<Option<SignInProviderSettings>, AuthError> {
-        let mut conn = self.pool().acquire().await?;
-        self.sign_in_provider_on(&mut conn, tenant).await
+        let mut tx = self.begin(tenant).await?;
+        let settings = self.sign_in_provider_on(&mut tx, tenant).await?;
+        tx.commit().await?;
+        Ok(settings)
     }
 
-    /// As [`AuthService::sign_in_provider`], on the caller's connection.
+    /// As [`AuthService::sign_in_provider`], on the caller's connection, in a transaction that has
+    /// set the tenant (`crate::set_tenant`).
     ///
     /// # Errors
     /// [`AuthError::Database`].

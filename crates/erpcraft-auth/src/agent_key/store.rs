@@ -11,6 +11,9 @@
 //!   connection acting as the tables' owner, which the set-up program (erpcraft-admin) is. It
 //!   uses the variants ending in `_on`, which take the caller's `Transaction`, so the key and the
 //!   security event that says who made or revoked it commit together.
+//! - The owner is exempt from row-level security (#21), but the variants ending in `_on` still
+//!   expect the caller to have set the tenant on its transaction (`crate::set_tenant`), as every
+//!   statement on a per-tenant table must under the application role.
 
 use sqlx::{PgConnection, Postgres, Transaction};
 
@@ -77,7 +80,7 @@ impl AuthService {
         may_write: bool,
     ) -> Result<NewAgentKey, AuthError> {
         let options = AgentKeyOptions { label, may_write };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         let made = self.create_agent_key_on(&mut tx, (tenant, user), options).await?;
         tx.commit().await?;
         Ok(made)
@@ -125,7 +128,7 @@ impl AuthService {
         tenant: TenantId,
         key: AgentKeyId,
     ) -> Result<(), AuthError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         self.revoke_agent_key_on(&mut tx, (tenant, key)).await?;
         tx.commit().await?;
         Ok(())
@@ -181,11 +184,13 @@ impl AuthService {
         presented: &str,
     ) -> Result<(Principal, AgentKey), AuthError> {
         let hash = presented_hash(TokenKind::AgentKey, presented)?;
+        let mut tx = self.begin(tenant).await?;
         let row: Option<(i64, i64, bool, bool, bool)> = sqlx::query_as(AUTHENTICATE)
             .bind(tenant.0)
             .bind(hash.to_bytes())
-            .fetch_optional(self.pool())
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let Some((id, user_id, may_write, revoked, user_enabled)) = row else {
             return Err(AuthError::TokenRefused(TokenRefusal::Unknown));
         };

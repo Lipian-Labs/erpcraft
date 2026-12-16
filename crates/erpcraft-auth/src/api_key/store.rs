@@ -37,6 +37,7 @@ impl AuthService {
     ) -> Result<NewApiKey, AuthError> {
         let label = key_label(label).ok_or(AuthError::InvalidApiKeyLabel)?;
         let (key, hash) = IssuedToken::generate(TokenKind::ApiKey)?;
+        let mut tx = self.begin(tenant).await?;
         let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO api_keys (tenant_id, user_id, label, key_hash, created_at) \
              VALUES ($1, $2, $3, $4, \
@@ -48,13 +49,15 @@ impl AuthService {
         .bind(label)
         .bind(hash.to_bytes())
         .bind(self.now().unix_micros())
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await;
-        match inserted {
-            Ok(id) => Ok(NewApiKey { id: ApiKeyId(id), key }),
-            Err(error) if is_foreign_key_violation(&error) => Err(AuthError::NotFound),
-            Err(error) => Err(AuthError::Database(error)),
-        }
+        let id = match inserted {
+            Ok(id) => id,
+            Err(error) if is_foreign_key_violation(&error) => return Err(AuthError::NotFound),
+            Err(error) => return Err(AuthError::Database(error)),
+        };
+        tx.commit().await?;
+        Ok(NewApiKey { id: ApiKeyId(id), key })
     }
 
     /// Revokes API key `key` of `tenant`. Revoking a revoked key keeps its first revocation.
@@ -62,6 +65,7 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::NotFound`] if `tenant` has no such key, or [`AuthError::Database`].
     pub async fn revoke_api_key(&self, tenant: TenantId, key: ApiKeyId) -> Result<(), AuthError> {
+        let mut tx = self.begin(tenant).await?;
         let updated = sqlx::query(
             "UPDATE api_keys \
                 SET revoked_at = coalesce(revoked_at, \
@@ -71,11 +75,12 @@ impl AuthService {
         .bind(tenant.0)
         .bind(key.0)
         .bind(self.now().unix_micros())
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {
             return Err(AuthError::NotFound);
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -90,6 +95,7 @@ impl AuthService {
         presented: &str,
     ) -> Result<Principal, AuthError> {
         let hash = presented_hash(TokenKind::ApiKey, presented)?;
+        let mut tx = self.begin(tenant).await?;
         let row: Option<(i64, bool, bool)> = sqlx::query_as(
             "SELECT k.user_id, k.revoked_at IS NOT NULL, u.enabled \
                FROM api_keys AS k \
@@ -98,8 +104,9 @@ impl AuthService {
         )
         .bind(tenant.0)
         .bind(hash.to_bytes())
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         let Some((user_id, revoked, user_enabled)) = row else {
             return Err(AuthError::TokenRefused(TokenRefusal::Unknown));
         };
