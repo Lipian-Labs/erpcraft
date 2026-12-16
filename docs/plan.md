@@ -434,7 +434,7 @@ Each module's "done" includes its spec (what the ported ERPNext code does, in ou
 | **3. Payables and receivables** | Suppliers, customers, invoices, payments, credit notes, aging, bank accounts, bank reconciliation, US sales tax | Allocation (tax, discounts), payment matching sums |
 | **4. Inventory** | Items, units, warehouses, stock ledger, FIFO and moving-average valuation, serial and batch numbers, stock counts | Stock conservation, back-dated repost |
 | **5. Buying and selling** | Quotes, sales orders, purchase orders, receipts, deliveries, price lists, light CRM | Order → invoice → ledger totals match |
-| **6. Manufacturing** | BOMs (from SolidFab and Solid Edge parts), routings, workstations, work orders, job cards, nesting results, MRP, job costing | Cost roll-up = sum of material + labour + overhead; WIP clears to finished goods |
+| **6. Manufacturing** | Part revisions and engineering changes (PLM, below), BOMs (from SolidFab and Solid Edge parts), routings, workstations, work orders, job cards, nesting results, MRP, job costing | Cost roll-up = sum of material + labour + overhead; WIP clears to finished goods |
 | **7. HR and time** | Employees, attendance (time clocks), timesheets, leave, payroll export to a provider | Hours → labour cost allocation sums |
 | **8. Multi-currency and assets** | Currency revaluation, fixed assets and depreciation, budgets | Revaluation, depreciation schedule sums to cost − salvage |
 | **9. Projects, quality, maintenance, help desk** | As in the 2026-12-04 plan's help-desk section, now our own module | — |
@@ -443,6 +443,13 @@ Each module's "done" includes its spec (what the ported ERPNext code does, in ou
 | **12. Release** | Public repository, licence files, DCO, docs site, installers and hosting, the installation manual with the three-server architecture, security review, trademark | — |
 
 Payroll calculation (US tax tables and filings) stays with a provider; we export approved hours. Building it ourselves comes after release, if at all.
+
+### Product lifecycle management, Solid Edge first (the user, 2026-12-16)
+
+ERPNext can build a BOM from a STEP or CSV file, which we port, but it has no part revisions, engineering changes or controlled store for CAD files. ERPCraft gets a PLM module of its own for those. It is designed with Solid Edge first; SolidFab, and other programs through STEP, come later on the same records. The modelling stays in the CAD program. Not started: the work is [#114](https://github.com/lipian-labs/erpcraft/issues/114), for later.
+
+- **Revisions come first.** Their records are designed before the BOMs and work orders of phase 6, because each job records the revision it was built to, and that is hard to add afterwards. Change approvals and file check-out can follow.
+- **The Solid Edge link is a separate Windows program or add-in** that uses the API. Solid Edge is automated through COM, which is Windows only, and ERPCraft's crates use no Windows-only APIs.
 
 ### Sources beyond ERPNext (the user, 2026-12-10)
 
