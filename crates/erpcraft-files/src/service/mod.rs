@@ -7,6 +7,11 @@
 //! decided on the record the file belongs to, through `erpcraft-permissions`: write to upload or
 //! delete (as Frappe's `has_permission` for File asks write of the attached document), read to
 //! download or list. The attachment record type's own rules govern only the generic record API.
+//!
+//! Upload, download, list and delete run on the caller's connection, inside a transaction that
+//! has set the principal's tenant (`erpcraft_auth::set_tenant`): under row-level security (#21)
+//! nothing of a tenant is seen otherwise. The sweep, which works across tenants, takes the pool and
+//! sets each content's tenant itself.
 
 mod read;
 mod remove;
