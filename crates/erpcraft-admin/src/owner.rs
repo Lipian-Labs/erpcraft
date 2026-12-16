@@ -4,6 +4,10 @@
 //! then the role is switched for this transaction only (`SET LOCAL`), so it ends with the
 //! transaction, committed or not. Before any of it, [`check_set_up`] makes sure the role may act
 //! as the owner and the database holds every migration this program does.
+//!
+//! The owner is exempt from row-level security (#21), so these transactions see every tenant;
+//! the tenant itself is set once it is known (`crate::tenant::find_tenant`), for the functions
+//! that check it whoever calls.
 
 use sqlx::postgres::PgPool;
 use sqlx::{PgConnection, Postgres, Transaction};
