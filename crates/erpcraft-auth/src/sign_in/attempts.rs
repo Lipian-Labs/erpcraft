@@ -4,7 +4,10 @@
 //! Every attempt is recorded with the email typed (normalised, or none if it was not an
 //! address), the client's address and its outcome. Refused attempts (locked, rate-limited) are
 //! recorded too, for the audit, but only failures count towards the limits, so a lock ends when
-//! its window has passed however often someone knocks.
+//! its window has passed however often someone knocks. A wrong second-factor code (`wrong_code`)
+//! is a failure too; an attempt that stopped for want of a code (`code_required`) is neither a
+//! failure nor a success. Both name the user whose password was right, and a user's wrong codes
+//! of the last day are counted for the limit on codes ([`wrong_code_lock`]).
 //!
 //! Attempts on one email are serialised with a transaction-scoped advisory lock, so parallel
 //! guesses can't all pass the lockout check before any of them is recorded.
@@ -22,8 +25,10 @@ use sqlx::PgConnection;
 
 use crate::clock::Timestamp;
 use crate::error::AuthError;
-use crate::ids::TenantId;
-use crate::limits::{ACCOUNT_LOCKOUT, ADDRESS_RATE_LIMIT, FailureLimit, RecentFailures};
+use crate::ids::{Principal, TenantId, UserId};
+use crate::limits::{
+    ACCOUNT_LOCKOUT, ADDRESS_RATE_LIMIT, FailureLimit, RecentFailures, WRONG_CODE_LIMIT,
+};
 
 /// How long a directory sign-in under way counts as a failure; one older than this was never
 /// finished (the directory's own time limit is 15 seconds), and is deleted by the next one.
@@ -48,6 +53,10 @@ pub(crate) enum Outcome {
     Failed,
     /// Refused unchecked: the account was locked or the address rate-limited.
     Refused,
+    /// The password of this user was right and the second factor's code was not.
+    WrongCode(UserId),
+    /// The password of this user was right and no code came, though their factor is on.
+    CodeRequired(UserId),
 }
 
 impl Outcome {
@@ -56,6 +65,16 @@ impl Outcome {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Refused => "refused",
+            Self::WrongCode(_) => "wrong_code",
+            Self::CodeRequired(_) => "code_required",
+        }
+    }
+
+    /// The user the attempt names: only one that reached the second factor does.
+    const fn user(self) -> Option<UserId> {
+        match self {
+            Self::WrongCode(user) | Self::CodeRequired(user) => Some(user),
+            Self::Succeeded | Self::Failed | Self::Refused => None,
         }
     }
 }
@@ -145,18 +164,47 @@ pub(crate) async fn record(
 ) -> Result<(), AuthError> {
     sqlx::query(
         "INSERT INTO sign_in_attempts \
-           (tenant_id, attempted_at, email, client_address, outcome) \
+           (tenant_id, attempted_at, email, client_address, outcome, user_id) \
          VALUES ($1, 'epoch'::timestamptz + $2::bigint * interval '1 microsecond', \
-                 $3, $4::inet, $5)",
+                 $3, $4::inet, $5, $6)",
     )
     .bind(attempt.tenant.0)
     .bind(attempt.now.unix_micros())
     .bind(attempt.email)
     .bind(attempt.client_address.to_string())
     .bind(outcome.as_str())
+    .bind(outcome.user().map(|user| user.0))
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// The refusal of a code from the authenticator app for `principal` at `now`, if their wrong codes
+/// of the last day have reached the limit ([`WRONG_CODE_LIMIT`]). A successful sign-in does not
+/// clear them; the refusal ends when the oldest leaves the window.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn wrong_code_lock(
+    conn: &mut PgConnection,
+    principal: Principal,
+    now: Timestamp,
+) -> Result<Option<AuthError>, AuthError> {
+    let row: (i64, Option<i64>) = sqlx::query_as(
+        "SELECT count(*), (extract(epoch FROM min(attempted_at)) * 1000000)::bigint \
+           FROM sign_in_attempts \
+          WHERE tenant_id = $1 AND user_id = $2 AND outcome = 'wrong_code' \
+            AND attempted_at > 'epoch'::timestamptz + $3::bigint * interval '1 microsecond'",
+    )
+    .bind(principal.tenant_id.0)
+    .bind(principal.user_id.0)
+    .bind(window_start(WRONG_CODE_LIMIT, now).unix_micros())
+    .fetch_one(conn)
+    .await?;
+    Ok(WRONG_CODE_LIMIT
+        .check(recent_failures(row), now)
+        .err()
+        .map(|retry_at| AuthError::AccountLocked { retry_at }))
 }
 
 /// Failures from the attempt's address inside `limit`'s window, with the directory sign-ins from
@@ -170,7 +218,7 @@ async fn address_failures(
         "SELECT count(*), (extract(epoch FROM min(f.at)) * 1000000)::bigint \
            FROM (SELECT a.attempted_at AS at FROM sign_in_attempts AS a \
                   WHERE a.tenant_id = $1 AND a.client_address = $2::inet \
-                    AND a.outcome = 'failed' \
+                    AND a.outcome IN ('failed', 'wrong_code') \
                     AND a.attempted_at > \
                         'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
                  UNION ALL \
@@ -200,7 +248,8 @@ async fn account_failures(
     let row: (i64, Option<i64>) = sqlx::query_as(
         "SELECT count(*), (extract(epoch FROM min(f.at)) * 1000000)::bigint \
            FROM (SELECT a.attempted_at AS at FROM sign_in_attempts AS a \
-                  WHERE a.tenant_id = $1 AND a.email = $2 AND a.outcome = 'failed' \
+                  WHERE a.tenant_id = $1 AND a.email = $2 \
+                    AND a.outcome IN ('failed', 'wrong_code') \
                     AND a.attempted_at > \
                         'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
                     AND a.attempted_at > coalesce( \

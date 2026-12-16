@@ -20,6 +20,10 @@
 //!   the limits and counts as under way while erpcraft-server asks the directory, then starts a
 //!   session as a provider's does. A refresh of such a session stops for the server to ask the
 //!   directory whether the account is still there.
+//! - Two-factor sign-in (part of #23, `two_factor`): a user may turn on a code from an
+//!   authenticator app, with ten recovery codes; a password or a directory's password then starts
+//!   no session without one. The secret is derived from a key the servers keep
+//!   ([`TwoFactorKey`]) and never stored.
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
 //! tenant's token is refused as unknown. Behind that, Postgres's row-level security (#21) shows a
@@ -50,12 +54,14 @@ mod service;
 mod session;
 mod sign_in;
 mod tenant_scope;
+mod two_factor;
 
 pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, StoredAgentKey};
 pub use api_key::NewApiKey;
 pub use directory::{
     BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome, DirectorySecurity,
-    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep, is_directory_user_name,
+    DirectorySession, DirectorySettings, NewSignInDirectory, RefreshStep, VerifiedDirectoryAccount,
+    is_directory_user_name,
 };
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
@@ -69,3 +75,7 @@ pub use service::AuthService;
 pub use session::SessionTokens;
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};
 pub use tenant_scope::{begin_for_tenant, set_tenant};
+pub use two_factor::{
+    BeginTwoFactor, RecoveryCodes, SecondFactor, SetupProof, TwoFactorKey, TwoFactorKeyError,
+    TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
+};

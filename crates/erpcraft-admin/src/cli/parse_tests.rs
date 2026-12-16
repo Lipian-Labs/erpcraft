@@ -249,6 +249,7 @@ fn the_commands_on_an_existing_user_are_read_in_both_option_forms() {
         assert_eq!(read_as("disable"), Ok(Command::UserDisable(ana())));
         assert_eq!(read_as("enable"), Ok(Command::UserEnable(ana())));
         assert_eq!(read_as("reset-password"), Ok(Command::UserResetPassword(ana())));
+        assert_eq!(read_as("reset-two-factor"), Ok(Command::UserResetTwoFactor(ana())));
     }
 }
 
@@ -258,6 +259,7 @@ fn a_command_on_an_existing_user_needs_the_tenant_and_the_email() {
         ("disable", "user disable"),
         ("enable", "user enable"),
         ("reset-password", "user reset-password"),
+        ("reset-two-factor", "user reset-two-factor"),
     ] {
         let no_email = UsageError::MissingOption { command, option: "--email" };
         assert_eq!(read(&["user", sub, "--tenant", "Acme"]), Err(no_email));
@@ -290,15 +292,16 @@ fn a_new_password_is_never_an_argument_of_reset_password() {
 }
 
 #[test]
-fn an_unknown_user_subcommand_lists_the_four() {
+fn an_unknown_user_subcommand_lists_the_five() {
     let unknown = UsageError::UnknownSubcommand {
         command: "user",
-        takes: "create, disable, enable, reset-password",
+        takes: "create, disable, enable, reset-password, reset-two-factor",
     };
     assert_eq!(read(&["user", "delete"]), Err(unknown.clone()));
     assert_eq!(
         unknown.to_string(),
-        "unknown subcommand of `user`; it takes create, disable, enable, reset-password"
+        "unknown subcommand of `user`; it takes create, disable, enable, reset-password, \
+         reset-two-factor"
     );
 }
 

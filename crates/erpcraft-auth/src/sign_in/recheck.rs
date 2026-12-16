@@ -40,6 +40,7 @@ use crate::password::StoredHash;
 use crate::provider::may_use_password;
 use crate::service::AuthService;
 use crate::session::{SessionStart, SessionTokens, StartedWith, start_session};
+use crate::two_factor::factor_is_on;
 use crate::user::PreparedPassword;
 
 /// Locks user `$2` of tenant `$1`'s row (`FOR NO KEY UPDATE`) and gives whether they are
@@ -65,8 +66,9 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored
     /// now; `UserDisabled`; `UnknownEmail` when the user is gone; `PasswordSignInOff` when the
-    /// tenant takes only its local administrators' passwords), [`AuthError::Database`],
-    /// [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
+    /// tenant takes only its local administrators' passwords), [`AuthError::SecondFactorRequired`]
+    /// when the user's two-factor sign-in is on (this path takes no code: they sign in again with
+    /// one), [`AuthError::Database`], [`AuthError::Random`], [`AuthError::TimeOutOfRange`].
     pub async fn start_session_if_password_unchanged(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -76,8 +78,11 @@ impl AuthService {
         let conn: &mut PgConnection = tx;
         let verdict = recheck(conn, principal, password.stored()).await?;
         verdict.map_err(AuthError::InvalidCredentials)?;
+        if factor_is_on(conn, principal).await? {
+            return Err(AuthError::SecondFactorRequired);
+        }
         let (now, started) = (self.now(), StartedWith::Password);
-        let start = SessionStart { principal, client_address, now, started };
+        let start = SessionStart { principal, client_address, now, started, second_factor: None };
         start_session(conn, start).await
     }
 }

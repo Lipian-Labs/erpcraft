@@ -15,6 +15,7 @@ use thiserror::Error;
 use super::agent::AgentRefusal;
 use crate::auth::{DirectoryFailure, ProviderFailure};
 use crate::db::is_serialization_failure;
+use crate::two_factor::TwoFactorRefusal;
 
 /// Microseconds in a second, for turning a sign-in lock's end into `Retry-After` seconds.
 const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -136,6 +137,10 @@ pub(crate) enum ServerError {
     /// The one-time code that ends a sign-in through a provider was refused.
     #[error("the one-time code was refused: {0:?}")]
     CodeRefused(TokenRefusal),
+    /// This server refused a two-factor request on its own: an API key, or no usable key
+    /// (`crate::two_factor`).
+    #[error("two-factor sign-in was refused")]
+    TwoFactor(#[source] TwoFactorRefusal),
     /// An agent was refused before any record route was asked (`crate::mcp`).
     #[error("the agent was refused")]
     Agent(#[source] AgentRefusal),
@@ -151,6 +156,14 @@ impl ServerError {
         source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
     ) -> Self {
         Self::Malformed { message, source: source.into() }
+    }
+
+    /// [`ServerError::Malformed`] for a body that may hold a password or a code: the log gets
+    /// serde's kind of error and where it stopped, never its text, which can quote a value it read
+    /// (`invalid type: integer 123456`).
+    pub(crate) fn malformed_secret(message: &'static str, source: &serde_json::Error) -> Self {
+        let (kind, line, column) = (source.classify(), source.line(), source.column());
+        Self::malformed(message, format!("{kind:?} error at line {line}, column {column}"))
     }
 
     /// The sign-in service's error, with a lock's end turned into seconds from `now`.
@@ -205,6 +218,14 @@ mod tests {
         assert_eq!(seconds_until(Timestamp::from_unix_micros(12_000_000), now), 2);
         assert_eq!(seconds_until(Timestamp::from_unix_micros(9_000_000), now), 1);
         assert_eq!(seconds_until(now, now), 1);
+    }
+
+    #[test]
+    fn a_body_that_may_hold_a_secret_logs_where_it_failed_and_not_what_it_read() {
+        let source = serde_json::from_str::<String>("12345").unwrap_err();
+        let error = ServerError::malformed_secret("Not JSON.", &source);
+        let logged = super::super::chain(&error);
+        assert!(logged.contains("line 1") && !logged.contains("12345"), "{logged}");
     }
 
     #[test]

@@ -400,6 +400,7 @@ fn a_request_asked_for_before_a_new_sign_in_sends_nothing_under_it() {
         tenant: "globex".to_owned(),
         email: "hank@globex.test".to_owned(),
         password: "secret".to_owned(),
+        code: None,
     };
     other.block_on(harness.client.sign_in(body)).unwrap();
     assert_eq!(harness.runtime.block_on(pending), Err(Failure::SignedOut));

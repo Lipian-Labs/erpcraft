@@ -10,7 +10,10 @@
 //! client that hangs up does not leave a sign-in begun and never finished.
 //!
 //! The password is a `Secret` from the moment the body is read, and is never logged; neither is
-//! the user name. An unknown tenant reads like a wrong password; a tenant whose provider is not a
+//! the user name, nor a second factor's code. The code goes to erpcraft-auth's finish step, which
+//! looks at the person's factor only once the directory has said the password is right, so a
+//! wrong password reads the same whether or not the person has one; the two-factor key is read
+//! only when a code came (`crate::two_factor::CodeKey`). An unknown tenant reads like a wrong password; a tenant whose provider is not a
 //! directory, or that has none, is `NOT_FOUND`.
 
 use std::net::IpAddr;
@@ -25,7 +28,7 @@ use axum::routing::post;
 use erpcraft_api::{DIRECTORY_SIGN_IN_PATH, DirectorySignInRequest, SessionResponse};
 use erpcraft_auth::{
     AuthError, BeginDirectorySignIn, CredentialRefusal, DirectoryAttempt, DirectoryOutcome,
-    ProviderIdentity, SessionTokens, TenantId,
+    ProviderIdentity, SecondFactor, SessionTokens, TenantId,
 };
 use erpcraft_directory::{Credentials, DirectoryError};
 use erpcraft_secrets::Secret;
@@ -37,6 +40,7 @@ use crate::auth::routes::{from_auth, read_body, session_response};
 use crate::auth::tenant::find_tenant;
 use crate::edge::{ClientAddress, RequestId};
 use crate::respond::{ServerError, error_response, ok_response};
+use crate::two_factor::CodeKey;
 
 /// The directory's sign-in route.
 pub(in crate::auth) fn directory_routes() -> Router<AppState> {
@@ -56,11 +60,13 @@ async fn sign_in(
 }
 
 /// What one person typed, and where from.
-struct Typed {
-    tenant: TenantId,
-    user_name: String,
-    password: Secret,
-    client: IpAddr,
+pub(super) struct Typed {
+    pub(super) tenant: TenantId,
+    pub(super) user_name: String,
+    pub(super) password: Secret,
+    /// A second factor's code, if one came. Secret: never logged.
+    pub(super) code: Option<Secret>,
+    pub(super) client: IpAddr,
 }
 
 async fn signed_in(
@@ -68,12 +74,12 @@ async fn signed_in(
     client: IpAddr,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<SessionResponse, ServerError> {
-    let DirectorySignInRequest { tenant, user_name, password } = read_body(body)?;
-    let password = Secret::new(password);
+    let DirectorySignInRequest { tenant, user_name, password, code } = read_body(body)?;
+    let (password, code) = (Secret::new(password), code.map(Secret::new));
     // As for a password: erpcraft-auth can't record an attempt for a tenant that does not exist.
     let unknown = AuthError::InvalidCredentials(CredentialRefusal::UnknownEmail);
     let tenant = find_tenant(state.pool(), &tenant).await?.ok_or(ServerError::Auth(unknown))?;
-    let typed = Typed { tenant, user_name, password, client };
+    let typed = Typed { tenant, user_name, password, code, client };
     let task = tokio::spawn(async move { ask_and_finish(&state, typed).await });
     let tokens = task.await.map_err(|error| failed(DirectoryFailure::Interrupted(error)))??;
     session_response(&tokens)
@@ -92,16 +98,22 @@ async fn ask_and_finish(state: &AppState, typed: Typed) -> Result<SessionTokens,
         Err(Asked::Refused) => DirectoryOutcome::Refused,
         Err(Asked::Failed(_)) => DirectoryOutcome::Unavailable,
     };
-    let finished = state.auth().finish_directory_sign_in(attempt, outcome).await;
+    let code = typed.code.as_ref().map(Secret::expose);
+    let key = CodeKey::read(&state.config().sign_in, code).await;
+    let second_factor = SecondFactor { code, key: key.key() };
+    let finished = state.auth().finish_directory_sign_in(attempt, outcome, second_factor).await;
     match (finished, asked) {
         // The directory's own failure says more than "unavailable" does.
         (Err(AuthError::DirectoryUnavailable), Err(Asked::Failed(failure))) => Err(failed(failure)),
+        (Err(error @ AuthError::SecondFactorUnavailable), _) => {
+            Err(key.refusal(error, state.now()))
+        }
         (finished, _) => finished.map_err(|error| from_auth(state, error)),
     }
 }
 
 /// What came of asking the directory, short of the person it vouched for.
-enum Asked {
+pub(super) enum Asked {
     /// The person's own doing: a wrong name or password, a closed account.
     Refused,
     /// The directory could not be asked, or not as this server is set up.
@@ -109,7 +121,7 @@ enum Asked {
 }
 
 /// Asks the directory of `attempt` whether `typed` is right, and who it is.
-async fn ask(
+pub(super) async fn ask(
     state: &AppState,
     attempt: &DirectoryAttempt,
     typed: &Typed,
@@ -136,6 +148,6 @@ async fn ask(
     }
 }
 
-fn failed(failure: DirectoryFailure) -> ServerError {
+pub(super) fn failed(failure: DirectoryFailure) -> ServerError {
     ServerError::SignInDirectory(failure)
 }

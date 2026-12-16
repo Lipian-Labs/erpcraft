@@ -73,7 +73,8 @@ impl AuthService {
         }
         let started = StartedWith::Provider { ends_at: later(now, PROVIDER_SESSION_LIFETIME)? };
         let client_address = finish.client_address;
-        let start = SessionStart { principal, client_address, now, started };
+        // No second factor: the provider's own sign-in rules hold for its users.
+        let start = SessionStart { principal, client_address, now, started, second_factor: None };
         let tokens = start_session(&mut tx, start).await?;
         tx.commit().await?;
         Ok(tokens)

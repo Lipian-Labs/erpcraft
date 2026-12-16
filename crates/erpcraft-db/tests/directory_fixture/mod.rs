@@ -10,7 +10,8 @@ use std::net::IpAddr;
 
 use erpcraft_auth::{
     AuthError, BeginDirectorySignIn, DirectoryAttempt, DirectoryKind, DirectoryOutcome,
-    DirectorySecurity, NewSignInDirectory, ProviderIdentity, ProviderSet, SessionTokens,
+    DirectorySecurity, NewSignInDirectory, ProviderIdentity, ProviderSet, SecondFactor,
+    SessionTokens,
 };
 
 use crate::provider_fixture::{ADDRESS, Fixture, HERE};
@@ -106,7 +107,7 @@ impl Fixture {
         outcome: DirectoryOutcome<'_>,
     ) -> Result<SessionTokens, AuthError> {
         let attempt = self.begin_directory(user_name).await?;
-        self.app.finish_directory_sign_in(attempt, outcome).await
+        self.app.finish_directory_sign_in(attempt, outcome, SecondFactor::NONE).await
     }
 
     /// A whole directory sign-in as the account `identity`, with [`USER_NAME`].

@@ -2013,6 +2013,8 @@ dependencies = [
  "erpcraft-meta",
  "getrandom 0.4.4",
  "hex",
+ "hmac 0.13.0",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "sqlx",
  "subtle",

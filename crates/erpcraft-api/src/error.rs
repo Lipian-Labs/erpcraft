@@ -74,6 +74,13 @@ pub enum ErrorCode {
     /// This server has no file store configured, so attachments can't be uploaded, listed or
     /// downloaded; an administrator must set one.
     AttachmentsNotConfigured,
+    /// The password was right, but the person has two-factor sign-in on and the request carried
+    /// no code: ask for the code from their authenticator app (or a recovery code) and send the
+    /// whole request again with it.
+    SecondFactorRequired,
+    /// The code from the authenticator app, or the recovery code, was wrong, already used or too
+    /// old. Nothing was changed; ask for a new code.
+    SecondFactorInvalid,
 }
 
 impl ErrorCode {
@@ -81,7 +88,7 @@ impl ErrorCode {
     pub fn status(self) -> u16 {
         match self {
             Self::BadRequest | Self::IdempotencyKeyRequired => 400,
-            Self::Unauthenticated => 401,
+            Self::Unauthenticated | Self::SecondFactorRequired | Self::SecondFactorInvalid => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
@@ -113,6 +120,18 @@ mod tests {
         let stale = serde_json::to_string(&ErrorCode::PreconditionFailed).unwrap();
         assert_eq!(stale, r#""PRECONDITION_FAILED""#);
         assert_eq!(ErrorCode::PreconditionFailed.status(), 412);
+    }
+
+    #[test]
+    fn the_second_factor_codes_are_written_in_upper_snake_case_and_are_401() {
+        for (code, written) in [
+            (ErrorCode::SecondFactorRequired, r#""SECOND_FACTOR_REQUIRED""#),
+            (ErrorCode::SecondFactorInvalid, r#""SECOND_FACTOR_INVALID""#),
+        ] {
+            assert_eq!(serde_json::to_string(&code).unwrap(), written);
+            assert_eq!(serde_json::from_str::<ErrorCode>(written).unwrap(), code);
+            assert_eq!(code.status(), 401);
+        }
     }
 
     #[test]

@@ -42,7 +42,7 @@ const COMMANDS: &str = "migrate, tenant, user, agent-key, sign-in-provider, sign
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
-const USER_SUBCOMMANDS: &str = "create, disable, enable, reset-password";
+const USER_SUBCOMMANDS: &str = "create, disable, enable, reset-password, reset-two-factor";
 
 /// Why the command line could not be read. No variant holds a word that was typed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -285,6 +285,9 @@ fn parse_user(rest: &[String]) -> Result<Command, UsageError> {
         "enable" => parse_user_ref("user enable", options, Command::UserEnable),
         "reset-password" => {
             parse_user_ref("user reset-password", options, Command::UserResetPassword)
+        }
+        "reset-two-factor" => {
+            parse_user_ref("user reset-two-factor", options, Command::UserResetTwoFactor)
         }
         _ => Err(UsageError::UnknownSubcommand { command: "user", takes: USER_SUBCOMMANDS }),
     }

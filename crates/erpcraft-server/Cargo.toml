@@ -224,5 +224,13 @@ required-features = ["postgres-tests"]
 name = "tenant_isolation_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "two_factor_api"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "two_factor_directory_api"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

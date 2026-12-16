@@ -36,6 +36,8 @@ pub enum Command {
     UserEnable(UserRef),
     /// `user reset-password --tenant <name> --email <email>`.
     UserResetPassword(UserRef),
+    /// `user reset-two-factor --tenant <name> --email <email>`.
+    UserResetTwoFactor(UserRef),
     /// `agent-key ...`.
     AgentKey(AgentKeyCommand),
     /// `sign-in-provider ...`, `password-sign-in ...`, `local-admin ...` and `sign-in-link ...`.

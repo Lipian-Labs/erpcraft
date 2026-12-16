@@ -152,5 +152,17 @@ required-features = ["postgres-tests"]
 name = "tenant_isolation"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "two_factor"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "two_factor_setup"
+required-features = ["postgres-tests"]
+
+[[test]]
+name = "two_factor_directory"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true
