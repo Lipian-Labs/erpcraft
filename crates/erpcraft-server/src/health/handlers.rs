@@ -5,9 +5,16 @@
 //!
 //! - `GET /healthz`: the process is up and answering. It never touches the database, so a
 //!   database failover does not get healthy servers restarted.
-//! - `GET /readyz`: the database answers `SELECT 1` within the readiness timeout, and it holds
-//!   every migration this binary embeds. Otherwise `503 UNAVAILABLE`, so traffic goes elsewhere
-//!   until the database (or its migration step) catches up.
+//! - `GET /readyz`: the database answers within the readiness timeout, it holds every migration
+//!   this binary embeds, and row-level security binds the pool's role. Otherwise
+//!   `503 UNAVAILABLE`, so traffic goes elsewhere until the database (or its migration step)
+//!   catches up, or the server is connected as it should be.
+//!
+//! Tenant isolation in Postgres (#21) holds only for a role the policies bind. A server connected
+//! as a superuser, as the tables' owner or as a role with `BYPASSRLS` would run with no isolation
+//! but the server's own `WHERE tenant_id`, and nothing would say so; so readiness asks
+//! `row_security_active('tenants')` for the pool's role, after the migrations (the policies come
+//! with one), and a server that is exempt is never ready, the log saying why.
 
 use axum::Router;
 use axum::extract::State;
@@ -31,6 +38,15 @@ const READY_PATH: &str = "/readyz";
 /// sqlx's table by `20261216090000_api_idempotency_and_rate_limits.sql`).
 const APPLIED_VERSION: &str =
     "SELECT coalesce(max(version), 0) FROM _sqlx_migrations WHERE success";
+
+/// Whether row-level security applies to the current role on `tenants`: false for a superuser,
+/// the table's owner and a role with `BYPASSRLS`.
+const ROW_SECURITY_ACTIVE: &str = "SELECT row_security_active('tenants')";
+
+/// Why a server whose role is exempt from row-level security is not ready.
+const NO_ISOLATION: &str = "the database role is exempt from row-level security, so tenants \
+     would not be isolated: connect as a role that acts as erpcraft_app, not as a superuser, the \
+     tables' owner or a role with BYPASSRLS";
 
 /// What a health route answers with.
 #[derive(Debug, Serialize)]
@@ -67,6 +83,13 @@ async fn check(state: &AppState) -> Result<(), ServerError> {
         .map_err(ServerError::ReadinessFailed)?;
     if applied < embedded_version() {
         return Err(ServerError::NotReady("the database lacks migrations this binary embeds"));
+    }
+    let isolated: bool = sqlx::query_scalar(ROW_SECURITY_ACTIVE)
+        .fetch_one(state.pool())
+        .await
+        .map_err(ServerError::ReadinessFailed)?;
+    if !isolated {
+        return Err(ServerError::NotReady(NO_ISOLATION));
     }
     Ok(())
 }

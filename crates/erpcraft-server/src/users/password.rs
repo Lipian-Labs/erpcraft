@@ -100,6 +100,7 @@ use super::access::{SelfAllowed, find_for_write, is_self};
 use super::context::{UserContext, user_name};
 use super::write::{Change, Plan, from_auth, no_content, respond};
 use crate::app::AppState;
+use crate::db::begin_read_only;
 use crate::edge::ClientAddress;
 use crate::idempotency::{Claim, IdempotencyKey, Reply, is_answered, request_hash};
 use crate::respond::ServerError;
@@ -179,7 +180,7 @@ async fn check_current(
     request: &Claim<'_>,
     (password, client_address): (Password, IpAddr),
 ) -> Result<Option<VerifiedPassword>, ServerError> {
-    if is_answered(state.pool(), request).await? {
+    if is_answered_now(state, request).await? {
         return Ok(None);
     }
     let check = CurrentPassword { principal: request.principal, password, client_address };
@@ -211,15 +212,28 @@ async fn settle_refusal(
     Err(from_auth(state, pending.record().await))
 }
 
-/// `true` when `name` is the caller's own user, asked on a pooled connection of its own, before
-/// the write's transaction (which asks again, authoritatively).
+/// Whether `request`'s key has a stored response to it, looked at in a read-only transaction of
+/// its own for the caller's tenant, before the check.
+async fn is_answered_now(state: &AppState, request: &Claim<'_>) -> Result<bool, ServerError> {
+    let tenant = request.principal.tenant_id;
+    let mut tx = begin_read_only(state.pool(), tenant).await.map_err(ServerError::Database)?;
+    let answered = is_answered(&mut *tx, request).await?;
+    tx.commit().await.map_err(ServerError::Database)?;
+    Ok(answered)
+}
+
+/// `true` when `name` is the caller's own user, asked in a read-only transaction of its own for
+/// the caller's tenant, before the write's transaction (which asks again, authoritatively).
 async fn names_the_caller(
     state: &AppState,
     context: &UserContext,
     name: &str,
 ) -> Result<bool, ServerError> {
-    let mut conn = state.pool().acquire().await.map_err(ServerError::Database)?;
-    is_self(&mut conn, (context.principal, name)).await
+    let tenant = context.principal.tenant_id;
+    let mut tx = begin_read_only(state.pool(), tenant).await.map_err(ServerError::Database)?;
+    let is_caller = is_self(&mut tx, (context.principal, name)).await?;
+    tx.commit().await.map_err(ServerError::Database)?;
+    Ok(is_caller)
 }
 
 /// Sets the password of `plan`'s user, as `principal`, in the write's transaction: their own

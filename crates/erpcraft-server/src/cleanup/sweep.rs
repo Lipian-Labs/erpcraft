@@ -17,8 +17,10 @@
 //!
 //! Last, unless the job was stopped, one statement deletes directory sign-ins nobody finished (a
 //! server that stopped while it asked): the tenant's next sign-in does so too, but a name typed
-//! must not stay in the database until there is one. They are few, so one batch a run is enough,
-//! and the application role may delete them itself.
+//! must not stay in the database until there is one. They are few, so one batch a run is enough.
+//! They are every tenant's, which row-level security (#21) hides from a statement with no tenant
+//! set, so the statement calls `directory_delete_unfinished_sign_ins`, a function of the tables'
+//! owner that runs only with no tenant set.
 
 use sqlx::postgres::PgPool;
 use thiserror::Error;
@@ -33,11 +35,9 @@ const DELETE_EXPIRED_KEYS: &str = "SELECT api_delete_expired_idempotency_keys($1
 /// uses at least a window plus a grace period, 660 seconds), oldest first; returns how many.
 const DELETE_OLD_WINDOWS: &str = "SELECT api_delete_old_rate_limit_windows($1, $2)";
 
-/// Deletes up to `$1` directory sign-ins that began over two minutes ago, and so count no more.
-const DELETE_UNFINISHED_SIGN_INS: &str = "DELETE FROM directory_sign_ins \
-      WHERE (tenant_id, id) IN ( \
-            SELECT tenant_id, id FROM directory_sign_ins \
-             WHERE started_at < now() - interval '2 minutes' LIMIT $1)";
+/// Deletes up to `$1` directory sign-ins of any tenant that began over two minutes ago, and so
+/// count no more.
+const DELETE_UNFINISHED_SIGN_INS: &str = "SELECT directory_delete_unfinished_sign_ins($1)";
 
 /// Which table a statement cleans, in the order a run cleans them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +174,8 @@ pub async fn run_cleanup(
     run_once(pool, config, || false).await
 }
 
-/// One run: both tables, in batches, then the unfinished directory sign-ins, until done or until `stopped` says so between two
-/// statements.
+/// One run: both tables, in batches, then the unfinished directory sign-ins, until done or until
+/// `stopped` says so between two statements.
 ///
 /// # Errors
 /// [`CleanupError`] naming the table whose delete failed.

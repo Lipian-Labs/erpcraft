@@ -69,7 +69,9 @@ async fn list_files(
 ) -> Result<Response, ServerError> {
     let files = attachments(state)?;
     let record = record_path(state, context, params)?;
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let id = record_id(state, &mut tx, (context.principal, &record)).await?;
     let on = RecordRef { record_type: &record.target.record_type, id };
     let found = files.list(&mut tx, (context.principal, on)).await.map_err(read_failure)?;
@@ -85,7 +87,9 @@ async fn read_metadata(
 ) -> Result<Response, ServerError> {
     let files = attachments(state)?;
     let id = file_id(id)?;
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let attachment = files.get(&mut tx, (context.principal, id)).await.map_err(read_failure)?;
     tx.commit().await.map_err(ServerError::Database)?;
     Ok(ok_response(READ_STATUS, wire(&attachment), &context.request_id))
@@ -98,7 +102,9 @@ async fn download(
 ) -> Result<Response, ServerError> {
     let files = attachments(state)?;
     let id = file_id(id)?;
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let attachment = files.get(&mut tx, (context.principal, id)).await.map_err(read_failure)?;
     // The connection goes back before the store is asked: a slow store must not hold one.
     tx.commit().await.map_err(ServerError::Database)?;

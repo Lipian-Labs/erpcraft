@@ -4,6 +4,10 @@
 //! (sign-in names it in its body instead). A value that does not decode
 //! ([`erpcraft_api::decode_tenant_name`]) and an unknown tenant are refused alike, as a refused
 //! credential, saying no more. The name is compared with the stored one as it is, byte for byte.
+//!
+//! The name is looked up before any tenant is known, so not in `tenants` itself, which row-level
+//! security (#21) hides from a transaction that set no tenant, but through `tenant_id_by_name`, a
+//! function of the tables' owner that gives one id, or none, for one name.
 
 use axum::http::HeaderMap;
 use erpcraft_api::{TENANT_HEADER, decode_tenant_name};
@@ -15,7 +19,8 @@ use crate::respond::ServerError;
 /// The longest tenant name (`tenants.name` is `varchar(140)`).
 const MAX_TENANT_NAME_CHARS: usize = 140;
 
-const FIND_TENANT: &str = "SELECT id FROM tenants WHERE name = $1";
+/// One row: the id, or `NULL` for a name no tenant has.
+const FIND_TENANT: &str = "SELECT tenant_id_by_name($1)";
 
 /// The tenant `headers` name.
 ///
@@ -50,7 +55,7 @@ pub(crate) async fn find_tenant(
     }
     let id: Option<i64> = sqlx::query_scalar(FIND_TENANT)
         .bind(name)
-        .fetch_optional(pool)
+        .fetch_one(pool)
         .await
         .map_err(ServerError::Database)?;
     Ok(id.map(TenantId))
