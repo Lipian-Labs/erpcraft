@@ -148,5 +148,9 @@ required-features = ["postgres-tests"]
 name = "directory_sign_in"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "tenant_isolation"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

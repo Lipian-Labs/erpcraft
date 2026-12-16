@@ -11,6 +11,13 @@
 //! outlasts sessions slow to end in a full parallel run), so tests share nothing but the
 //! cluster-wide roles `erpcraft_owner` and `erpcraft_app`, which the migrations create only if
 //! missing. Tests that need a role with bad privileges make a throwaway one of their own.
+//!
+//! Row-level security (`20261227090000_tenant_isolation.sql`) holds the application role to the
+//! tenant in `erpcraft.tenant_id`: [`TestDb::connect_as_app`] acts for [`TENANT`] for the whole
+//! connection, [`TestDb::connect_as_app_for`] for another and
+//! [`TestDb::connect_as_app_without_tenant`] for none. The superuser of the pool sees every
+//! tenant, but the functions that take a tenant refuse any caller not acting for it, so a test
+//! calls them in [`begin_for`]'s transaction or on a connection given [`act_for`].
 // Each test binary compiles this module and uses only part of it.
 #![allow(dead_code)]
 
@@ -20,7 +27,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Postgres, Row, Transaction};
 use tokio::sync::RwLock;
 
 use erpcraft_db::MIGRATOR;
@@ -138,9 +145,23 @@ impl TestDb {
         conn.close().await.expect("close");
     }
 
-    /// A connection of its own (not from the pool) acting as the application role, so the role
-    /// never leaks into another test's connection.
+    /// A connection of its own (not from the pool) acting as the application role for
+    /// [`TENANT`], for the whole connection, so neither the role nor the tenant ever leaks into
+    /// another test's connection.
     pub async fn connect_as_app(&self) -> PgConnection {
+        self.connect_as_app_for(TENANT).await
+    }
+
+    /// Like [`TestDb::connect_as_app`], acting for `tenant` instead.
+    pub async fn connect_as_app_for(&self, tenant: i64) -> PgConnection {
+        let mut conn = self.connect_as_app_without_tenant().await;
+        act_for(&mut conn, tenant).await;
+        conn
+    }
+
+    /// A connection of its own acting as the application role for no tenant: row-level security
+    /// shows it no row of any per-tenant table and lets it write none.
+    pub async fn connect_as_app_without_tenant(&self) -> PgConnection {
         let mut conn = PgConnection::connect_with(&self.admin.clone().database(&self.name))
             .await
             .expect("connect to the test database");
@@ -275,6 +296,36 @@ pub async fn add_other_tenant(db: &TestDb) {
     .execute(&db.pool)
     .await
     .expect("create the other tenant");
+}
+
+/// Makes `conn` act for `tenant` until it closes or is told otherwise (`erpcraft.tenant_id` for
+/// the session; a transaction that sets it for itself goes back to this when it ends). Test
+/// connections only: the server sets it for one transaction at a time.
+pub async fn act_for(conn: &mut PgConnection, tenant: i64) {
+    sqlx::query("SELECT set_config('erpcraft.tenant_id', $1::bigint::text, false)")
+        .bind(tenant)
+        .execute(&mut *conn)
+        .await
+        .expect("act for the tenant");
+}
+
+/// Makes `conn` act for no tenant again, for the session.
+pub async fn act_for_none(conn: &mut PgConnection) {
+    sqlx::query("SELECT set_config('erpcraft.tenant_id', '', false)")
+        .execute(&mut *conn)
+        .await
+        .expect("act for no tenant");
+}
+
+/// A transaction on `pool` acting for `tenant` until it ends, as the server begins one.
+pub async fn begin_for(pool: &PgPool, tenant: i64) -> Transaction<'static, Postgres> {
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SELECT set_config('erpcraft.tenant_id', $1::bigint::text, true)")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .expect("act for the tenant in the transaction");
+    tx
 }
 
 /// The SQLSTATE of a database error, if `err` is one.
