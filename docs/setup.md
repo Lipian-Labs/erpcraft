@@ -384,3 +384,26 @@ Signing out of ERPCraft does not sign the person out at the provider. To stop us
 erpcraft-admin password-sign-in on --tenant "Acme Ltd"
 erpcraft-admin sign-in-provider remove --tenant "Acme Ltd"
 ```
+
+## 12. Protect the server's database login
+
+Postgres keeps tenants apart by the tenant the server names ([the plan](plan.md), "Tenant isolation in Postgres"). That stops a query that forgets its tenant. It does not stop someone who holds the server's own database login and runs SQL of their choosing: they can name any tenant themselves. They could then read that tenant's data, password hashes included, change its ordinary records, and add journals, users and sessions. They could not change or delete posted journals or the audit log, turn the isolation off, or become the tables' owner.
+
+So guard that login as you would the data:
+
+- **Keep its password in one place,** readable only by the server's system user: not in a repository, a ticket, a shared script or a backup others can read. Give no person and no reporting tool this login.
+- **Keep Postgres off the public network.** Let `listen_addresses` and `pg_hba.conf` admit only the machines that run ERPCraft and its administration, with `scram-sha-256`, and with TLS (`hostssl`) when they are other machines.
+- **Keep the server's machine up to date, and few people on it.** Whoever controls the server controls the login.
+- **Give customers who must be strictly separate a Postgres cluster and a server each.** Tenants in one database share one login. A second database on the same cluster is not enough, because ERPCraft's roles belong to the whole cluster ("One cluster for each environment").
+
+If the login may have leaked, stop the servers, change its password (`\password erpcraft_server`) and end its open connections, as a superuser:
+
+```sql
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'erpcraft_server';
+```
+
+Then treat every tenant in that database as read: look for users, roles, sessions, keys and journals nobody recognises, revoke what should not be there, and have users choose new passwords before you start the servers again.
+
+## Upgrading
+
+Stop every old server, run `erpcraft-admin migrate` with the new version, then start the new servers. An old server left running through a migration can stop working while `/readyz` still answers `200`. With the migration that brought tenant isolation (`20261227090000_tenant_isolation.sql`), for example, it refuses every sign-in. No data is lost, and the new server carries on with the same sessions.
