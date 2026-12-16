@@ -47,6 +47,7 @@ async fn sign_in(client: &Client, user: &User) {
         tenant: TENANT_NAME.to_owned(),
         email: user.email.clone(),
         password: PASSWORD.to_owned(),
+        code: None,
     };
     client.sign_in(request).await.expect("sign in");
 }

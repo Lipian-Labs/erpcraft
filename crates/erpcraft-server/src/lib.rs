@@ -26,6 +26,9 @@
 //!   an agent key and its user's permissions.
 //! - A tenant may sign in through its organisation's OpenID Connect provider (erpcraft-oidc),
 //!   which needs this server's address and a folder of secrets ([`SignInConfig`]).
+//! - A person may turn on two-factor sign-in (#23) with an authenticator app at
+//!   `erpcraft_api::TWO_FACTOR_PATH`; the sign-in routes then take a code too. The key the TOTP
+//!   secrets come from is a file in the same folder of secrets.
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
 //!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
 //!   row needs any more.
@@ -48,6 +51,7 @@ mod meta;
 mod rate_limit;
 mod records;
 mod respond;
+mod two_factor;
 mod users;
 
 pub use app::{AppState, StartError, app};

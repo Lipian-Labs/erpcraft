@@ -7,10 +7,12 @@
 //! | Status | Code | When |
 //! |---|---|---|
 //! | 401 | `UNAUTHENTICATED` | any refusal, an unknown tenant, a disabled user, read alike |
+//! | 401 | `SECOND_FACTOR_REQUIRED` | the password was right, the person has two-factor sign-in on, and no `code` came |
+//! | 401 | `SECOND_FACTOR_INVALID` | the password was right and the `code` was wrong, used or too old |
 //! | 403 | `FORBIDDEN` | the password was right, but no ERPCraft user goes with the account |
 //! | 404 | `NOT_FOUND` | the tenant has no directory |
 //! | 429 | `RATE_LIMITED` | over a limit, as a password sign-in |
-//! | 503 | `UNAVAILABLE` | the directory can't be reached or is set up wrongly |
+//! | 503 | `UNAVAILABLE` | the directory can't be reached or is set up wrongly, or an app's code can't be checked on this server |
 //!
 //! A client learns that a tenant signs in through a directory from [`crate::SignInMethods`]: its
 //! provider's [`SignInProviderKind`] is `directory`.
@@ -30,6 +32,10 @@ pub struct DirectorySignInRequest {
     pub user_name: String,
     /// The directory password as typed.
     pub password: String,
+    /// A second factor's code, as [`crate::SignInRequest::code`]: for a person who has two-factor
+    /// sign-in on, left out otherwise and by older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 // It holds a password.
@@ -58,6 +64,7 @@ mod tests {
             tenant: "acme".to_owned(),
             user_name: "secret-name".to_owned(),
             password: "secret-password".to_owned(),
+            code: Some("secret-code".to_owned()),
         };
         let shown = format!("{request:?}");
         assert!(!shown.contains("secret"), "{shown}");
@@ -74,5 +81,11 @@ mod tests {
         let json = r#"{"tenant":"acme","user_name":"ACME\\ana","password":"p"}"#;
         let request: DirectorySignInRequest = serde_json::from_str(json).unwrap();
         assert_eq!((request.tenant.as_str(), request.user_name.as_str()), ("acme", "ACME\\ana"));
+        // An older client sends no code.
+        assert_eq!(request.code, None);
+        assert_eq!(serde_json::to_string(&request).unwrap(), json);
+        let json = r#"{"tenant":"acme","user_name":"ana","password":"p","code":"ABCD-EFGH-2345-6789"}"#;
+        let request: DirectorySignInRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.code.as_deref(), Some("ABCD-EFGH-2345-6789"));
     }
 }

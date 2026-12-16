@@ -306,7 +306,7 @@ A tenant has one way to sign in besides passwords: an OpenID Connect provider as
 **What to know first.**
 
 - A wrong password typed into ERPCraft counts in the directory's own lock-out too. ERPCraft limits wrong passwords per account and per address as it does for its own passwords; keep the directory's lock-out threshold (in Active Directory, the "Account lockout threshold" of the domain's password policy) higher than that, so ERPCraft usually turns a guesser away before the directory locks the real person out. ERPCraft refuses a name after 5 wrong passwords within 15 minutes, but in Active Directory one account has two names that count apart here, `ana` (the same as `EXAMPLE\ana`) and `ana@example.com`: set the threshold above 10. The time the directory counts over matters as much (in Active Directory, "Reset account lockout counter after"): the longer it is, the more wrong passwords add up there. ERPCraft counts for each tenant alone, so where several tenants use the same directory, multiply the 10 by how many of them can reach the same people. None of this stops a patient guesser: one wrong password every 14 minutes stays under ERPCraft's limit and still reaches the directory's.
-- A directory sign-in brings no second factor: it is the password alone. Where two-factor sign-in matters, use an OpenID Connect provider instead.
+- The directory checks only the password. For a second factor, people turn on two-factor sign-in in ERPCraft (step 13): it then asks for a code from their app at every directory sign-in too. With an OpenID Connect provider instead, the organisation's own two-factor rules apply at the provider.
 - ERPCraft links a directory account to a user by its email (`mail`) the first time, as for a provider. Where people may change their own `mail` in the directory, someone could give their own entry a colleague's address while linking is open and be linked to that colleague's user. There, name each person's directory account when you open linking (`sign-in-link open --email ana@example.com --directory-user ana`), and never use `--all`: then no other account can be linked.
 
 **1. A read-only service account.** In Active Directory, create an ordinary user (for example `erpcraft-reader` in a service OU), with a long random password that does not expire, member of no group but Domain Users. It needs only to read people's entries, which Domain Users may by default. In OpenLDAP, FreeIPA or 389 DS, create an entry with a password that may search and read the people below the base (FreeIPA: a system account under `cn=sysaccounts,cn=etc`). It must not be able to change anything.
@@ -428,6 +428,42 @@ SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'erpcraft
 ```
 
 Then treat every tenant in that database as read: look for users, roles, sessions, keys and journals nobody recognises, revoke what should not be there, and have users choose new passwords before you start the servers again.
+
+## 13. Turn on two-factor sign-in (optional)
+
+People can protect their account with a code from an authenticator app on top of their password: any app that takes TOTP codes (RFC 6238), such as Microsoft Authenticator, Google Authenticator, Aegis or a password manager that keeps codes. Each person turns it on for themself; from then on their password, or their directory password (step 11), signs them in only with a code from the app or one of ten recovery codes, which they are shown once. For now it is turned on through the server's `/api/v1/two-factor` routes (`crates/erpcraft-server/README.md`, "Two-factor sign-in"); the desktop program's screens for it come in a later version.
+
+It does not cover API keys or agent keys (step 10), which are not sign-ins, nor a sign-in through an OpenID Connect provider, where the provider's own rules apply. It does not protect from someone who holds the server's database login either (step 12).
+
+**Upgrade first.** Every server and every desktop program must be a version that knows two-factor sign-in before anyone turns it on. An older desktop program can't sign in a person who has it on.
+
+### Make the key
+
+The server derives each person's secret from a key of its own: the file `two-factor-key` in the folder of secrets. The database holds only a random salt for each person and a short fingerprint of the key, never the secret. Make the folder as in step 11 if it is not there yet, then the key, 32 random bytes written as 64 hex digits:
+
+```sh
+sudo install -d -o root -g erpcraft -m 750 /etc/erpcraft /etc/erpcraft/secrets
+sudo install -o root -g erpcraft -m 640 /dev/null /etc/erpcraft/secrets/two-factor-key
+openssl rand -hex 32 | sudo tee /etc/erpcraft/secrets/two-factor-key > /dev/null
+```
+
+The file must hold exactly the 64 hex digits (a line break at the end is fine). Only root may write it and only the server's group read it, as the commands above leave it; don't loosen that. Add `export ERPCRAFT_SECRETS_DIR=/etc/erpcraft/secrets` to the server's environment (step 7) if it is not there, and start the server again. The server reads the file each time it needs it, so a file put in place is used at once.
+
+**The same file on every server.** Copy it to every server of the deployment, with the same owner and permissions. A server with no key, or another one, can't set the factor up and refuses codes from the app (`503`); people can still sign in there with a recovery code. Where customers are kept apart, each has a key of their own, in their own folder of secrets ("Tenants together, or customers apart").
+
+**A backup kept apart from the database's.** Keep a copy of the file somewhere safe that the database's backups don't go to: a password manager or a secrets store. Whoever has both a database backup and the key can make anyone's codes; either one alone is not enough.
+
+**What losing or changing it means.** The key can't be made again from the database. Without it, or with a new one, no code from anyone's app works any more. Each person who had the factor on then signs in with a recovery code, turns the factor off and sets it up again (the old entry in their app is useless from then on); someone with no recovery code left needs an administrator, below. So change the key only on purpose, when it may have leaked, and on every server at once.
+
+### Someone who lost their app and their recovery codes
+
+With the runner's credentials, as in step 6, and only once you are sure the request comes from that person, since this undoes their second factor:
+
+```sh
+erpcraft-admin user reset-two-factor --tenant "Acme Ltd" --email ana@example.com
+```
+
+It removes their factor and their recovery codes and ends every session they have open, in one transaction. They sign in with their password alone and can set the factor up again. A password reset (step 6) leaves the factor on.
 
 ## Upgrading
 

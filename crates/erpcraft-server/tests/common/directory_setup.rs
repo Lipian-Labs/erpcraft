@@ -16,7 +16,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, header};
 use erpcraft_api::{DIRECTORY_SIGN_IN_PATH, SIGN_IN_METHODS_PATH};
-use erpcraft_auth::clock::SystemClock;
+use erpcraft_auth::clock::{Clock, SystemClock};
 use erpcraft_auth::{
     AuthService, DirectoryKind, DirectorySecurity, NewSignInDirectory, ProviderSet, TenantId,
     begin_for_tenant,
@@ -66,14 +66,28 @@ impl DirectoryStage {
         Self::with(directory, &servers).await
     }
 
+    /// The seeded tenant's directory is the fake, with Ana in it, and the app reads the time from
+    /// `clock` (a test's fake one).
+    pub async fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        let directory = FakeDirectory::start(FakeKind::ActiveDirectory).await;
+        let servers = vec![directory.server()];
+        Self::build(directory, &servers, clock).await
+    }
+
     /// The seeded tenant's directory is `directory`, at `servers`, with Ana in it.
     pub async fn with(directory: FakeDirectory, servers: &[String]) -> Self {
+        Self::build(directory, servers, Arc::new(SystemClock)).await
+    }
+
+    /// The seeded tenant's directory is `directory`, at `servers`, with Ana in it, and the app
+    /// reads the time from `clock`.
+    async fn build(directory: FakeDirectory, servers: &[String], clock: Arc<dyn Clock>) -> Self {
         let secrets = tempfile::tempdir().expect("a folder for the secrets");
         let password = format!("{}\n", FakeDirectory::BIND_PASSWORD);
         std::fs::write(secrets.path().join(SECRET_NAME), password).expect("write the secret");
         std::fs::write(secrets.path().join(CA_NAME), directory.ca_pem()).expect("write the CA");
         let sign_in = SignInConfig { public_url: None, secrets_dir: Some(secrets.path().into()) };
-        let fixture = Fixture::with_config(Config { sign_in, ..Config::default() }).await;
+        let fixture = Fixture::with_clock(Config { sign_in, ..Config::default() }, clock).await;
         let owner = AuthService::new(fixture.db.pool.clone(), Arc::new(SystemClock));
         let owner = owner.expect("start auth as the owner");
         directory.put(FakeEntry::active(ANA_ID, ANA, ANA_PASSWORD));

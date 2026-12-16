@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The bodies of the sign-in routes: `POST /api/v1/auth/sign-in`, `/auth/refresh` and
-//! `/auth/sign-out` (the last has no body and answers `204`).
+//! `/auth/sign-out` (the last has no body and answers `204`). Sign-in's body carries a second
+//! factor's code when the person has one on (`crate::two_factor`).
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,13 @@ pub struct SignInRequest {
     pub email: String,
     /// The password as typed.
     pub password: String,
+    /// The code from the person's authenticator app, or one of their recovery codes, for a person
+    /// who has two-factor sign-in on; left out otherwise. Without it such a person is refused as
+    /// `SECOND_FACTOR_REQUIRED` (only once the password was found right), and the client sends the
+    /// whole request again with it. A request from a client older than two-factor sign-in has no
+    /// such field and reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// What a client sends to exchange its refresh token for a new pair.
@@ -61,8 +69,22 @@ mod tests {
             tenant: "acme".to_owned(),
             email: "a@example.com".to_owned(),
             password: "correct horse".to_owned(),
+            code: Some("492039".to_owned()),
         };
         let shown = format!("{request:?}");
         assert!(!shown.contains("horse") && !shown.contains("example"), "{shown}");
+        assert!(!shown.contains("492039"), "{shown}");
+    }
+
+    #[test]
+    fn a_request_without_a_code_reads_as_one_from_an_older_client() {
+        let json = r#"{"tenant":"acme","email":"a@example.com","password":"p"}"#;
+        let request: SignInRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.code, None);
+        // Written back without the field, so an older server reads it as before.
+        assert_eq!(serde_json::to_string(&request).unwrap(), json);
+        let json = r#"{"tenant":"acme","email":"a@example.com","password":"p","code":"123456"}"#;
+        let request: SignInRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.code.as_deref(), Some("123456"));
     }
 }
