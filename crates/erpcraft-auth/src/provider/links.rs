@@ -9,6 +9,7 @@ use std::time::Duration;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::lock::lock_provider;
+use super::types::SignInProviderSettings;
 use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::{Principal, TenantId, UserId};
@@ -53,6 +54,16 @@ enum OpenFor<'a> {
     Everybody,
 }
 
+/// One account at a provider, and the settings it was looked up with: its id means nothing at
+/// another provider.
+#[derive(Debug, Clone, Copy)]
+pub struct AccountAt<'a> {
+    /// The tenant's provider as it was when the account was looked up.
+    pub provider: &'a SignInProviderSettings,
+    /// The account's id there, as a sign-in gives it ([`crate::ProviderIdentity`]'s subject).
+    pub subject: &'a str,
+}
+
 /// What removing a user's link found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderLinkRemoved {
@@ -81,32 +92,40 @@ impl AuthService {
         self.open_link_of(tx, (tenant, user, None), lifetime).await
     }
 
-    /// As [`AuthService::open_provider_link_on`], for the account `subject` at the provider alone:
+    /// As [`AuthService::open_provider_link_on`], for `account` at the provider alone:
     /// another account with the user's email is not linked. For a provider where people may change
     /// their own email, such as a directory whose `mail` is theirs to write.
     ///
     /// # Errors
-    /// As [`AuthService::open_provider_link_on`].
+    /// As [`AuthService::open_provider_link_on`]; [`AuthError::NoSignInProvider`] also when the
+    /// tenant's provider was changed since the account was looked up.
     pub async fn open_provider_link_for_account_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        (tenant, user, subject): (TenantId, UserId, &str),
+        (tenant, user, account): (TenantId, UserId, AccountAt<'_>),
         lifetime: Duration,
     ) -> Result<Timestamp, AuthError> {
-        self.open_link_of(tx, (tenant, user, Some(subject)), lifetime).await
+        self.open_link_of(tx, (tenant, user, Some(account)), lifetime).await
     }
 
     async fn open_link_of(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        (tenant, user, subject): (TenantId, UserId, Option<&str>),
+        (tenant, user, account): (TenantId, UserId, Option<AccountAt<'_>>),
         lifetime: Duration,
     ) -> Result<Timestamp, AuthError> {
         let conn: &mut PgConnection = tx;
         let principal = Principal { tenant_id: tenant, user_id: user };
         lock_user(&mut *conn, principal).await?.ok_or(AuthError::NotFound)?;
         ensure_provider(&mut *conn, tenant).await?;
-        let target = (tenant, OpenFor::User(user, subject));
+        if let Some(account) = account {
+            // Read under the lock, so it holds until the window is committed.
+            let current = self.sign_in_provider_on(&mut *conn, tenant).await?;
+            if !current.is_some_and(|current| current.asks_as(account.provider)) {
+                return Err(AuthError::NoSignInProvider);
+            }
+        }
+        let target = (tenant, OpenFor::User(user, account.map(|account| account.subject)));
         let (opened, expires_at) = self.open_links(conn, target, lifetime).await?;
         if opened.is_empty() {
             return Err(AuthError::ProviderAccountLinked);

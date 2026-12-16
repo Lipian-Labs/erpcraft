@@ -204,6 +204,11 @@ pub enum AdminError {
          check --user` with the same name to see why"
     )]
     DirectoryAccountNotFound,
+    /// `sign-in-link open --directory-user` while somebody changed the tenant's directory.
+    #[error(
+        "the tenant's directory was changed meanwhile, so linking was not opened; run it again"
+    )]
+    DirectoryChanged,
     /// `sign-in-link open --directory-user` with an account that could not become the user's.
     #[error(
         "the directory account does not go with this user, so linking was not opened: its mail \

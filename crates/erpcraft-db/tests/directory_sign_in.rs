@@ -22,11 +22,13 @@ use std::time::Duration;
 use erpcraft_auth::clock::Clock as _;
 use erpcraft_auth::limits::{ACCOUNT_MAX_FAILURES, ADDRESS_MAX_FAILURES};
 use erpcraft_auth::{
-    AuthError, CredentialRefusal, DirectoryOutcome, Principal, RefreshStep, TokenRefusal,
+    AccountAt, AuthError, CredentialRefusal, DirectoryKind, DirectoryOutcome, NewSignInDirectory,
+    Principal, RefreshStep, SignInProviderSettings, TokenRefusal,
 };
 
 use directory_fixture::{
     BASE_DN, DIRECTORY_ID, DIRECTORY_ISSUER, OTHER_DIRECTORY_ID, USER_NAME, account, directory,
+    servers,
 };
 use provider_fixture::{
     A_WEEK, EMAIL, Fixture, HERE, ISSUER, OTHER_EMAIL, SUBJECT, credential_refusal, identity,
@@ -450,10 +452,32 @@ async fn a_sign_in_under_way_keeps_the_key_and_not_what_was_typed() {
 
 /// Opens linking for the fixture's user, for the account [`DIRECTORY_ID`] alone.
 async fn open_for_her_account(f: &Fixture) {
+    let provider = f.owner.sign_in_provider(HERE).await.unwrap().expect("the directory");
+    open_at(f, &provider).await.expect("open linking for her account");
+}
+
+/// The same, her account looked up with `provider`.
+async fn open_at(f: &Fixture, provider: &SignInProviderSettings) -> Result<(), AuthError> {
     let mut tx = f.db.pool.begin().await.unwrap();
-    let target = (HERE, f.user, DIRECTORY_ID);
-    f.owner.open_provider_link_for_account_on(&mut tx, target, A_WEEK).await.unwrap();
+    let target = (HERE, f.user, AccountAt { provider, subject: DIRECTORY_ID });
+    f.owner.open_provider_link_for_account_on(&mut tx, target, A_WEEK).await?;
     tx.commit().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_account_looked_up_before_the_directory_changed_opens_nothing() {
+    let f = Fixture::with_directory().await;
+    let before = f.owner.sign_in_provider(HERE).await.unwrap().expect("the directory");
+    // The same base, so the issuer stays; another kind, whose ids are not the old one's.
+    let servers = servers();
+    let other_kind =
+        NewSignInDirectory { kind: DirectoryKind::OpenLdap, ..directory(&servers, BASE_DN) };
+    f.set_directory(&other_kind).await.unwrap();
+    let refused = open_at(&f, &before).await;
+    assert!(matches!(refused, Err(AuthError::NoSignInProvider)), "{refused:?}");
+    assert_eq!(f.db.count("provider_link_windows").await, 0);
+    f.finish().await;
 }
 
 #[tokio::test]

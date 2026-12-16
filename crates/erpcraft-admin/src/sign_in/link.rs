@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use erpcraft_audit::SignInChange;
 use erpcraft_auth::clock::Timestamp;
-use erpcraft_auth::{TenantId, UserId};
+use erpcraft_auth::{AccountAt, AuthError, TenantId, UserId};
 use sqlx::PgConnection;
 
 use super::directory::{DirectoryAccount, find_account};
@@ -37,7 +37,8 @@ pub struct OpenedLinks {
 ///
 /// # Errors
 /// [`AdminError::Auth`] (the tenant has no provider, the user is linked already, an email that is
-/// not one), [`AdminError::DirectoryAccountNotFound`], [`AdminError::DirectoryAccountMismatch`] and
+/// not one), [`AdminError::DirectoryAccountNotFound`], [`AdminError::DirectoryAccountMismatch`],
+/// [`AdminError::DirectoryChanged`] and
 /// what `check_directory` refuses when an account is named,
 /// [`AdminError::UnknownTenant`], [`AdminError::UnknownUser`], [`AdminError::Audit`],
 /// what the set-up check refuses, or [`AdminError::Database`].
@@ -61,8 +62,9 @@ pub async fn open_links(
             let opened = match &account {
                 Some(account) => {
                     ensure_goes_with(&mut tx, (tenant, user), account).await?;
-                    let target = (tenant, user, account.subject.as_str());
-                    auth.open_provider_link_for_account_on(&mut tx, target, lifetime).await
+                    let at = AccountAt { provider: &account.provider, subject: &account.subject };
+                    auth.open_provider_link_for_account_on(&mut tx, (tenant, user, at), lifetime)
+                        .await
                 }
                 None => auth.open_provider_link_on(&mut tx, (tenant, user), lifetime).await,
             };
@@ -70,7 +72,10 @@ pub async fn open_links(
         }
         None => auth.open_provider_link_for_all_on(&mut tx, tenant, lifetime).await,
     };
-    let (users, expires_at) = opened.map_err(AdminError::Auth)?;
+    let (users, expires_at) = opened.map_err(|error| match error {
+        AuthError::NoSignInProvider if account.is_some() => AdminError::DirectoryChanged,
+        error => AdminError::Auth(error),
+    })?;
     for user in &users {
         audit(&mut tx, admin, (tenant, SignInChange::LinkOpened(*user))).await?;
     }
@@ -85,7 +90,7 @@ async fn ensure_goes_with(
     (tenant, user): (TenantId, UserId),
     account: &DirectoryAccount,
 ) -> Result<(), AdminError> {
-    let found = user_of(conn, (tenant, &account.issuer), &account.lookup).await?;
+    let found = user_of(conn, (tenant, &account.provider.issuer), &account.lookup).await?;
     if found.is_some_and(|found| found.id == user.0) {
         return Ok(());
     }

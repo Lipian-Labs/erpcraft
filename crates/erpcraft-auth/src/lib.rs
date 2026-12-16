@@ -56,9 +56,9 @@ pub use directory::{
 pub use error::{AuthError, CredentialRefusal, TokenRefusal};
 pub use ids::{AgentKeyId, ApiKeyId, Principal, TenantId, UserId};
 pub use provider::{
-    BeginProviderSignIn, FinishProvider, LocalAdministrator, MAX_LINK_WINDOW, NewSignInProvider,
-    PendingProviderSignIn, ProviderChange, ProviderFieldError, ProviderIdentity, ProviderKind,
-    ProviderLinkRemoved, ProviderRemoved, ProviderSet, SignInProviderSettings,
+    AccountAt, BeginProviderSignIn, FinishProvider, LocalAdministrator, MAX_LINK_WINDOW,
+    NewSignInProvider, PendingProviderSignIn, ProviderChange, ProviderFieldError, ProviderIdentity,
+    ProviderKind, ProviderLinkRemoved, ProviderRemoved, ProviderSet, SignInProviderSettings,
     StartedProviderSignIn, SubjectClaim,
 };
 pub use service::AuthService;
