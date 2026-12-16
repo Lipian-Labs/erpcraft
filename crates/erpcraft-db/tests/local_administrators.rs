@@ -110,7 +110,7 @@ async fn a_password_checked_before_it_was_turned_off_changes_nothing_after() {
         panic!("the password is right, and everybody may use one");
     };
     f.set_passwords(false).await.unwrap();
-    let mut tx = f.app_pool.begin().await.unwrap();
+    let mut tx = f.app_tx().await;
     let late = f.app.ensure_password_unchanged_on(&mut tx, (HERE, ben), &proof).await;
     assert_eq!(credential_refusal(late), CredentialRefusal::PasswordSignInOff);
     tx.rollback().await.unwrap();
@@ -124,7 +124,7 @@ async fn a_new_password_starts_no_session_for_an_ordinary_user() {
         let password = Password::new(NEW_PASSWORD.to_owned());
         let prepared = f.app.prepare_password(password).await.unwrap();
         let principal = Principal { tenant_id: HERE, user_id: user };
-        let mut tx = f.app_pool.begin().await.unwrap();
+        let mut tx = f.app_tx().await;
         f.app.set_password_on(&mut tx, (HERE, user), &prepared).await.unwrap();
         let started = f
             .app
@@ -265,7 +265,7 @@ async fn of_two_going_at_once_in_serializable_transactions_one_is_kept() {
 #[tokio::test]
 async fn the_provider_cannot_be_removed_while_it_is_off_but_may_be_changed() {
     let (f, ben) = without_passwords().await;
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let refused = f.owner.remove_sign_in_provider_on(&mut tx, HERE).await;
     assert!(matches!(refused, Err(AuthError::PasswordSignInOff)), "{refused:?}");
     tx.rollback().await.unwrap();

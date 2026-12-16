@@ -184,7 +184,9 @@ async fn a_role_name_is_unique_per_tenant_and_reusable_across_tenants() {
     add_role(&mut conn, TENANT, "Clerk").await.expect("the first Clerk");
     let again = add_role(&mut conn, TENANT, "Clerk").await.expect_err("a second Clerk");
     assert_eq!(sqlstate(&again).as_deref(), Some(UNIQUE_VIOLATION));
-    add_role(&mut conn, OTHER_TENANT, "Clerk").await.expect("another tenant's Clerk");
+    let mut there = db.connect_as_app_for(OTHER_TENANT).await;
+    add_role(&mut there, OTHER_TENANT, "Clerk").await.expect("another tenant's Clerk");
+    drop(there);
     let untrimmed = add_role(&mut conn, TENANT, " Clerk").await.expect_err("an untrimmed name");
     assert_eq!(sqlstate(&untrimmed).as_deref(), Some(CHECK_VIOLATION));
     drop(conn);
@@ -381,14 +383,17 @@ async fn another_tenants_roles_and_rules_never_apply() {
     let mut conn = db.connect_as_app().await;
     // The other tenant's Clerk may read companies; this tenant's Clerk has no rule.
     add_role(&mut conn, TENANT, "Clerk").await.expect("this tenant's Clerk");
-    let other_clerk = add_role(&mut conn, OTHER_TENANT, "Clerk").await.expect("the other Clerk");
+    // The other tenant's rows are written, and asked about, as the server would: on a connection
+    // acting for that tenant.
+    let mut there = db.connect_as_app_for(OTHER_TENANT).await;
+    let other_clerk = add_role(&mut there, OTHER_TENANT, "Clerk").await.expect("the other Clerk");
     sqlx::query(
         "INSERT INTO permission_rule (tenant_id, name, \"role\", record_type) \
          VALUES ($1, 'other-clerk-company', $2, 'company')",
     )
     .bind(OTHER_TENANT)
     .bind(other_clerk)
-    .execute(&mut conn)
+    .execute(&mut there)
     .await
     .expect("the other tenant's rule");
     let user = add_user(&mut conn, TENANT, ("ana@example.com", &["Clerk"])).await;
@@ -402,8 +407,9 @@ async fn another_tenants_roles_and_rules_never_apply() {
         operation: PermissionType::Read,
         subject: Subject::RecordType,
     };
-    let answer = authorize(&mut conn, &schema(), &currency).await;
+    let answer = authorize(&mut there, &schema(), &currency).await;
     assert_eq!(refusal(answer), Some(Refusal::NoRule));
+    drop(there);
     drop(conn);
     db.drop_db().await;
 }

@@ -135,7 +135,7 @@ async fn a_directory_and_an_openid_connect_provider_replace_each_other() {
 #[tokio::test]
 async fn a_removed_directory_takes_its_settings_with_it() {
     let f = Fixture::with_directory().await;
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let removed = f.owner.remove_sign_in_provider_on(&mut tx, HERE).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(removed.issuer, DIRECTORY_ISSUER);
@@ -321,7 +321,7 @@ async fn an_openid_connect_provider_set_after_the_migration_reads_back() {
         secret_name: "acme",
         label: Some("Acme account"),
     };
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let set = f.owner.set_sign_in_provider_on(&mut tx, (HERE, &new)).await.unwrap();
     tx.commit().await.unwrap();
     let expected = ProviderKind::OpenIdConnect {

@@ -21,9 +21,9 @@ use erpcraft_auth::{
     TenantId, TokenRefusal, UserId,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::{AssertSqlSafe, Executor};
+use sqlx::{AssertSqlSafe, Executor, Postgres, Transaction};
 
-use crate::common::{APP_ROLE, TENANT, TestDb};
+use crate::common::{APP_ROLE, TENANT, TestDb, begin_for};
 
 /// 2026-12-10T00:00:00Z, where every test's clock starts.
 const START: i64 = 1_796_860_800_000_000;
@@ -108,6 +108,17 @@ impl Fixture {
         self.db.drop_db().await;
     }
 
+    /// A transaction as the owner (the superuser pool) acting for [`HERE`], as the server begins
+    /// one: the guarded functions the `_on` methods call refuse any other.
+    pub async fn owner_tx(&self) -> Transaction<'static, Postgres> {
+        begin_for(&self.db.pool, TENANT).await
+    }
+
+    /// A transaction as the application role acting for [`HERE`].
+    pub async fn app_tx(&self) -> Transaction<'static, Postgres> {
+        begin_for(&self.app_pool, TENANT).await
+    }
+
     /// Another user of the tenant, with [`PASSWORD`].
     pub async fn add_user(&self, email: &str) -> UserId {
         add_user(&self.owner, email).await
@@ -120,14 +131,14 @@ impl Fixture {
             secret_name: "acme",
             label: Some("Acme account"),
         };
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let set = self.owner.set_sign_in_provider_on(&mut tx, (HERE, &new)).await;
         tx.commit().await.unwrap();
         set.expect("set the provider")
     }
 
     pub async fn open_link(&self, user: UserId) {
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let opened = self.owner.open_provider_link_on(&mut tx, (HERE, user), A_WEEK).await;
         opened.expect("open linking");
         tx.commit().await.unwrap();
@@ -136,7 +147,7 @@ impl Fixture {
     /// Makes `user` a System Manager and a local administrator.
     pub async fn add_local_admin(&self, user: UserId) {
         make_system_manager(&self.db.pool, user).await;
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let added = self.owner.add_local_administrator_on(&mut tx, (HERE, user)).await;
         assert!(added.expect("add the local administrator"));
         tx.commit().await.unwrap();
@@ -144,7 +155,7 @@ impl Fixture {
 
     /// Takes `user` off the list in a transaction of its own.
     pub async fn remove_local_admin(&self, user: UserId) -> Result<bool, AuthError> {
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let removed = self.owner.remove_local_administrator_on(&mut tx, (HERE, user)).await?;
         tx.commit().await.unwrap();
         Ok(removed)
@@ -152,7 +163,7 @@ impl Fixture {
 
     /// Turns password sign-in on or off in a transaction of its own.
     pub async fn set_passwords(&self, is_allowed: bool) -> Result<bool, AuthError> {
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let changed = self.owner.set_password_sign_in_on(&mut tx, (HERE, is_allowed)).await?;
         tx.commit().await.unwrap();
         Ok(changed)
