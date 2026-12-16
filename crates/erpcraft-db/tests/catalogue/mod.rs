@@ -28,8 +28,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 /// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`), left out of every comparison, and the
 /// function every table's policy calls (`erpcraft_meta::CURRENT_TENANT_FUNCTION`), as
 /// `20261227090000_tenant_isolation.sql` creates it.
-pub const MINIMAL_TENANTS: &str =
-    "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);\n\
+pub const MINIMAL_TENANTS: &str = "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);\n\
      CREATE FUNCTION current_tenant_id() RETURNS bigint LANGUAGE sql STABLE PARALLEL SAFE \
      AS $$ SELECT nullif(pg_catalog.current_setting('erpcraft.tenant_id', true), '')::bigint $$;";
 

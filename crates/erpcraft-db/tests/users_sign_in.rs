@@ -35,9 +35,7 @@ use erpcraft_auth::{
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
 
-use common::{
-    APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, begin_for, sqlstate,
-};
+use common::{APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, begin_for, sqlstate};
 
 /// 2026-12-10T00:00:00Z, where every test's clock starts.
 const START: i64 = 1_796_860_800_000_000;

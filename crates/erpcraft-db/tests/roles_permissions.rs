@@ -111,7 +111,7 @@ async fn a_tenant_made_before_the_migration_gets_them_too() {
     let rows = "INSERT INTO tenants (id, name) OVERRIDING SYSTEM VALUE VALUES (5, 'Existing')";
     let (db, rest) = TestDb::migrated_over(BEFORE_ROLES, rows).await;
     assert_eq!(rest, Ok(()));
-    let mut conn = db.connect_as_app().await;
+    let mut conn = db.connect_as_app_for(EXISTING_TENANT).await;
     assert_eq!(sorted(role_names(&mut conn, EXISTING_TENANT).await), expected_roles());
     assert_eq!(stored_rules(&mut conn, EXISTING_TENANT).await, expected_rules());
     drop(conn);

@@ -80,9 +80,8 @@ fn tenant_column(table: &str) -> &'static str {
 async fn count(conn: &mut PgConnection, table: &str, tenant: Option<i64>) -> i64 {
     assert!(table.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{table}");
     let column = tenant_column(table);
-    let sql = format!(
-        "SELECT count(*) FROM \"{table}\" WHERE $1::bigint IS NULL OR \"{column}\" = $1"
-    );
+    let sql =
+        format!("SELECT count(*) FROM \"{table}\" WHERE $1::bigint IS NULL OR \"{column}\" = $1");
     sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(tenant)
         .fetch_one(&mut *conn)

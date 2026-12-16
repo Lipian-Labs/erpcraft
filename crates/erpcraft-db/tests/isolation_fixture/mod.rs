@@ -156,8 +156,7 @@ pub const CROSS_TENANT: [CrossTenant; 8] = [
 /// The content digest of the seeded attachment, and of the seeded sweep entry.
 pub const ATTACHED_DIGEST: &str =
     "5eed00000000000000000000000000000000000000000000000000000000000a";
-pub const QUEUED_DIGEST: &str =
-    "5eed00000000000000000000000000000000000000000000000000000000000b";
+pub const QUEUED_DIGEST: &str = "5eed00000000000000000000000000000000000000000000000000000000000b";
 
 /// The seeded user's email, and its name.
 const SEED_EMAIL: &str = "seed@example.com";
