@@ -51,6 +51,7 @@ mod tests {
             tenant: "acme".to_owned(),
             user_name: "CONTOSO\\ana".to_owned(),
             password: "Correct horse 1".to_owned(),
+            code: None,
         }
     }
 

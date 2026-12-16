@@ -12,6 +12,7 @@
 //!     tenant: "acme".to_owned(),
 //!     email: "ada@example.com".to_owned(),
 //!     password: "correct horse".to_owned(),
+//!     code: None,
 //! };
 //! client.sign_in(request).await?;
 //! let page = client.list("companies", &ListQuery::default()).await?;

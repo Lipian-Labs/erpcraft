@@ -17,6 +17,7 @@ pub(super) async fn sign_in(client: &Client, credentials: &Credentials) -> Outco
         tenant: credentials.tenant.clone(),
         email: credentials.email.clone(),
         password: credentials.password.clone(),
+        code: None,
     };
     match client.sign_in(body).await {
         Ok(_session) => Ok(Answer::SignedIn),
@@ -32,6 +33,7 @@ pub(super) async fn directory_sign_in(client: &Client, credentials: &Credentials
         tenant: credentials.tenant.clone(),
         user_name: credentials.email.clone(),
         password: credentials.password.clone(),
+        code: None,
     };
     match client.directory_sign_in(body).await {
         Ok(_session) => Ok(Answer::SignedIn),
