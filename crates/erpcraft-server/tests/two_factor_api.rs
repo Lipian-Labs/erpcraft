@@ -468,8 +468,11 @@ async fn a_server_with_no_folder_of_secrets_runs_as_before() {
 async fn a_changed_key_refuses_codes_from_the_app_until_it_is_put_back() {
     let stage = Stage::new().await;
     let user = stage.fixture.user("ana@example.com", &[]).await;
-    let factor = stage.turn_on(&stage.session(&user).await).await;
+    let this = stage.session(&user).await;
+    let factor = stage.turn_on(&this).await;
     write_key(stage.secrets.path(), OTHER_KEY);
+    // Its codes can't be checked here, so the client is told to ask for a recovery code.
+    assert_eq!(stage.status(&this).await["is_available"], false);
 
     let changed = stage.sign_in(&user, PASSWORD, Some(&stage.code(&factor))).await;
     assert_eq!(status_and_code(&changed), UNAVAILABLE, "{changed:?}");

@@ -67,11 +67,6 @@ impl FactorRefusal {
         Self { record: None, error: AuthError::SecondFactorUnavailable }
     }
 
-    /// The error a client is answered with, recording nothing.
-    pub(crate) fn into_error(self) -> AuthError {
-        self.error
-    }
-
     /// Records `attempt` with the refusal's outcome, if it has one, commits `tx`, and gives the
     /// error to answer with.
     ///
@@ -129,28 +124,38 @@ async fn check_app_code(
     (code, key): (&str, Option<&TwoFactorKey>),
     now: Timestamp,
 ) -> Result<FactorVerdict, AuthError> {
-    if let Some(error) = wrong_code_lock(tx, principal, now).await? {
-        let record = Some(Outcome::Refused);
-        return Ok(FactorVerdict::Refused(FactorRefusal { record, error }));
-    }
-    let step = match app_code_step((principal, stored), (code, key), now) {
+    let step = match limited_code_step(tx, (principal, stored), (code, key), now).await? {
         Ok(step) => step,
         Err(refusal) => return Ok(FactorVerdict::Refused(refusal)),
     };
-    let is_spent = match step {
-        Some(step) => spend_step(tx, principal, step).await?,
-        None => false,
-    };
-    Ok(if is_spent {
+    Ok(if spend_step(tx, principal, step).await? {
         FactorVerdict::Passed(SessionFactor::Totp)
     } else {
         FactorVerdict::Refused(FactorRefusal::wrong_code(principal))
     })
 }
 
+/// The step a code from the app is right for, not spent yet, unless the user's wrong codes of the
+/// day hold codes back; or the refusal, not recorded yet. Also what confirms a set-up.
+///
+/// # Errors
+/// [`AuthError::Database`].
+pub(crate) async fn limited_code_step(
+    conn: &mut sqlx::PgConnection,
+    (principal, stored): (Principal, &StoredFactor),
+    typed: (&str, Option<&TwoFactorKey>),
+    now: Timestamp,
+) -> Result<Result<u64, FactorRefusal>, AuthError> {
+    if let Some(error) = wrong_code_lock(conn, principal, now).await? {
+        return Ok(Err(FactorRefusal { record: Some(Outcome::Refused), error }));
+    }
+    let step = app_code_step((principal, stored), typed, now);
+    Ok(step.and_then(|step| step.ok_or_else(|| FactorRefusal::wrong_code(principal))))
+}
+
 /// The step whose code `code` is, for `principal`'s `stored` factor at `now`: `Ok(None)` for a
 /// wrong code, a refusal when `key` is missing or not the one the factor was set up under.
-pub(crate) fn app_code_step(
+fn app_code_step(
     (principal, stored): (Principal, &StoredFactor),
     (code, key): (&str, Option<&TwoFactorKey>),
     now: Timestamp,

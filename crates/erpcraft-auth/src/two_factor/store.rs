@@ -16,7 +16,8 @@ use crate::error::AuthError;
 use crate::ids::Principal;
 
 /// User `$2` of tenant `$1`'s factor: salt, key id, whether it is confirmed.
-const READ_FACTOR: &str = "SELECT salt, key_id, confirmed_at IS NOT NULL \
+const READ_FACTOR: &str = "SELECT salt, key_id, confirmed_at IS NOT NULL, \
+            (extract(epoch FROM created_at) * 1000000)::bigint \
        FROM two_factor_secrets WHERE tenant_id = $1 AND user_id = $2";
 
 /// Takes step `$3` for user `$2` of tenant `$1` if it is newer than the last one taken.
@@ -72,6 +73,8 @@ pub(crate) struct StoredFactor {
     pub(crate) salt: Vec<u8>,
     pub(crate) key_id: Vec<u8>,
     pub(crate) is_confirmed: bool,
+    /// When its set-up was begun.
+    pub(crate) created_at: Timestamp,
 }
 
 /// What this crate writes to `security_events` about a user's factor; each is the user's own act.
@@ -102,12 +105,15 @@ pub(crate) async fn read_factor(
     conn: &mut PgConnection,
     principal: Principal,
 ) -> Result<Option<StoredFactor>, AuthError> {
-    let row: Option<(Vec<u8>, Vec<u8>, bool)> = sqlx::query_as(READ_FACTOR)
+    let row: Option<(Vec<u8>, Vec<u8>, bool, i64)> = sqlx::query_as(READ_FACTOR)
         .bind(principal.tenant_id.0)
         .bind(principal.user_id.0)
         .fetch_optional(conn)
         .await?;
-    Ok(row.map(|(salt, key_id, is_confirmed)| StoredFactor { salt, key_id, is_confirmed }))
+    Ok(row.map(|(salt, key_id, is_confirmed, created_at)| {
+        let created_at = Timestamp::from_unix_micros(created_at);
+        StoredFactor { salt, key_id, is_confirmed, created_at }
+    }))
 }
 
 /// Takes `step` for `principal`'s confirmed factor; `false` when it, or a later one, was taken.

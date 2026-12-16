@@ -25,7 +25,6 @@
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::types::{DirectoryAttempt, DirectoryOutcome};
-use crate::clock::Timestamp;
 use crate::error::{AuthError, CredentialRefusal};
 use crate::ids::Principal;
 use crate::provider::ProviderIdentity;
@@ -88,7 +87,7 @@ impl AuthService {
         }
         // Only now, under the provider's lock: a change of the provider locks it before these rows.
         let is_under_way = delete_under_way(&mut tx, attempt).await?;
-        let (user_id, now) = match resolved {
+        let (user_id, _) = match resolved {
             Ok(found) => found,
             Err(error) if counts_as_failure(&error) && !is_under_way => {
                 return not_counted(tx, AuthError::NoSignInProvider).await;
@@ -110,18 +109,19 @@ impl AuthService {
             return not_counted(tx, AuthError::NoSignInProvider).await;
         }
         let principal = Principal { tenant_id: tenant, user_id };
-        self.start_verified(tx, attempt, (principal, now, second_factor)).await
+        self.start_verified(tx, attempt, (principal, second_factor)).await
     }
 
-    /// The last step of a verified sign-in, under the user's and the provider's locks, at `now`:
-    /// the second factor, then the record and the session.
+    /// The last step of a verified sign-in, under the user's and the provider's locks, at the
+    /// time read once they are held: the second factor, then the record and the session.
     async fn start_verified(
         &self,
         mut tx: Transaction<'static, Postgres>,
         attempt: &DirectoryAttempt,
-        (principal, now, second_factor): (Principal, Timestamp, SecondFactor<'_>),
+        (principal, second_factor): (Principal, SecondFactor<'_>),
     ) -> Result<SessionTokens, AuthError> {
-        let recorded = Attempt { now, ..recorded(attempt, self) };
+        let recorded = recorded(attempt, self);
+        let now = recorded.now;
         let verdict = check_second_factor(&mut tx, principal, second_factor, now).await?;
         let second_factor = match verdict {
             FactorVerdict::NotOn => None,

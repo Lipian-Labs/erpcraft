@@ -16,6 +16,8 @@ mod directory_fixture;
 mod provider_fixture;
 mod two_factor_fixture;
 
+use std::time::Duration;
+
 use erpcraft_auth::{
     AuthError, CredentialRefusal, DirectoryOutcome, SecondFactor, TokenRefusal, TwoFactorStatus,
 };
@@ -50,14 +52,14 @@ async fn a_set_up_needs_the_current_password_and_records_a_wrong_one() {
 }
 
 #[tokio::test]
-async fn a_wrong_code_does_not_confirm_a_set_up_and_is_held_against_nobody() {
+async fn a_wrong_code_confirms_nothing_and_counts_as_a_failure() {
     let f = Fixture::new().await;
     let key = key();
     let session = f.sign_in_with_password(EMAIL).await.unwrap();
     let not_begun = f.app.confirm_two_factor(f.use_two_factor(&session, "123456", Some(&key)));
     let not_begun = not_begun.await;
     let setup = f.begin_two_factor(&session, (Some(PASSWORD), &key)).await.unwrap();
-    let wrong = f.code_at(setup.secret_base32(), 5);
+    let wrong = f.wrong_code(setup.secret_base32());
     let refused = f.app.confirm_two_factor(f.use_two_factor(&session, &wrong, Some(&key))).await;
     let outcomes = f.outcomes().await;
     let status = f.two_factor_status().await;
@@ -66,9 +68,48 @@ async fn a_wrong_code_does_not_confirm_a_set_up_and_is_held_against_nobody() {
 
     assert!(matches!(not_begun, Err(AuthError::TwoFactorNotStarted)), "{not_begun:?}");
     assert!(matches!(refused, Err(AuthError::SecondFactorRefused)), "{refused:?}");
-    assert_eq!(outcomes, ["succeeded"]);
+    assert_eq!(outcomes, ["succeeded", "wrong_code"]);
     assert!(!status.is_on);
     assert!(still_signs_in.is_ok(), "{still_signs_in:?}");
+}
+
+#[tokio::test]
+async fn guesses_at_a_set_up_left_open_are_limited_from_any_session() {
+    let f = Fixture::new().await;
+    let key = key();
+    let own = f.sign_in_with_password(EMAIL).await.unwrap();
+    let stolen = f.sign_in_with_password(EMAIL).await.unwrap();
+    let setup = f.begin_two_factor(&own, (Some(PASSWORD), &key)).await.unwrap();
+    // Failures count after the last success, and the clock stands still by itself.
+    f.clock.advance(Duration::from_secs(1));
+    for _ in 0..5 {
+        let wrong = f.wrong_code(setup.secret_base32());
+        let guess = f.app.confirm_two_factor(f.use_two_factor(&stolen, &wrong, Some(&key))).await;
+        assert!(matches!(guess, Err(AuthError::SecondFactorRefused)), "{guess:?}");
+    }
+    let right = f.code_at(setup.secret_base32(), 0);
+    let held = f.app.confirm_two_factor(f.use_two_factor(&stolen, &right, Some(&key))).await;
+    let status = f.two_factor_status().await;
+    f.finish().await;
+
+    assert!(matches!(held, Err(AuthError::AccountLocked { .. })), "{held:?}");
+    assert!(!status.is_on);
+}
+
+#[tokio::test]
+async fn a_set_up_left_open_for_a_quarter_of_an_hour_must_be_begun_again() {
+    let f = Fixture::new().await;
+    let key = key();
+    let session = f.sign_in_with_password(EMAIL).await.unwrap();
+    let setup = f.begin_two_factor(&session, (Some(PASSWORD), &key)).await.unwrap();
+    f.clock.advance(Duration::from_mins(15));
+    // The access token lasts as long, so a new session confirms.
+    let session = f.sign_in_with_password(EMAIL).await.unwrap();
+    let code = f.code_at(setup.secret_base32(), 0);
+    let late = f.app.confirm_two_factor(f.use_two_factor(&session, &code, Some(&key))).await;
+    f.finish().await;
+
+    assert!(matches!(late, Err(AuthError::TwoFactorNotStarted)), "{late:?}");
 }
 
 #[tokio::test]
@@ -129,7 +170,7 @@ async fn turning_it_off_needs_a_valid_code_and_then_the_password_alone_signs_in(
     let f = Fixture::new().await;
     let key = key();
     let on = f.turn_on_two_factor(&key).await;
-    let wrong = f.code_at(&on.secret, 5);
+    let wrong = f.wrong_code(&on.secret);
     let refused = f.app.disable_two_factor(f.use_two_factor(&on.session, &wrong, Some(&key))).await;
     let recovery = &on.recovery_codes[0];
     let turned_off = f.app.disable_two_factor(f.use_two_factor(&on.session, recovery, None)).await;
@@ -143,7 +184,10 @@ async fn turning_it_off_needs_a_valid_code_and_then_the_password_alone_signs_in(
     assert!(matches!(refused, Err(AuthError::SecondFactorRefused)), "{refused:?}");
     assert!(turned_off.is_ok(), "{turned_off:?}");
     assert!(alone.is_ok(), "{alone:?}");
-    assert_eq!(status, TwoFactorStatus { is_on: false, recovery_codes_left: 0 });
+    assert_eq!(
+        status,
+        TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true }
+    );
     assert!(matches!(not_on, Err(AuthError::TwoFactorNotOn)), "{not_on:?}");
     // The wrong code counts as a failure, as at the sign-in form; the right one records nothing.
     assert_eq!(outcomes, ["succeeded", "wrong_code", "succeeded"]);
@@ -154,6 +198,11 @@ async fn turning_it_off_needs_a_valid_code_and_then_the_password_alone_signs_in(
 async fn an_operator_reset_removes_the_factor_and_ends_every_session() {
     let f = Fixture::new().await;
     let on = f.turn_on_two_factor(&key()).await;
+    // A server whose clock is ahead of the operator's started the sessions.
+    sqlx::query("UPDATE user_sessions SET created_at = created_at + interval '1 minute'")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
     let mut tx = f.owner_tx().await;
     let was_on = f.owner.reset_two_factor_on(&mut tx, f.principal()).await;
     tx.commit().await.unwrap();

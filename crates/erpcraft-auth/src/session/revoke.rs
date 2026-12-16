@@ -115,7 +115,8 @@ pub(crate) async fn revoke_session(
     Ok(())
 }
 
-/// Revokes every session of `user` in `tenant` that is still open, at `now`.
+/// Revokes every session of `user` in `tenant` that is still open, at `now`; never before a session
+/// started: the set-up program's clock may be behind the server's.
 ///
 /// # Errors
 /// [`AuthError::Database`].
@@ -126,7 +127,8 @@ pub(crate) async fn revoke_user_sessions(
 ) -> Result<(), AuthError> {
     sqlx::query(
         "UPDATE user_sessions \
-            SET revoked_at = 'epoch'::timestamptz + $3::bigint * interval '1 microsecond' \
+            SET revoked_at = greatest(created_at, \
+                    'epoch'::timestamptz + $3::bigint * interval '1 microsecond') \
           WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL",
     )
     .bind(tenant.0)

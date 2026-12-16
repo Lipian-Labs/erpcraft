@@ -85,13 +85,12 @@ impl AuthService {
         tenant: TenantId,
         request: SignIn<'_>,
     ) -> Result<SessionTokens, AuthError> {
-        let now = self.now();
         let email = Email::parse(request.email).ok();
-        let attempt = Attempt {
+        let mut attempt = Attempt {
             tenant,
             email: email.as_ref().map(Email::as_str),
             client_address: request.client_address,
-            now,
+            now: self.now(),
         };
         let mut tx = self.begin(tenant).await?;
         lock(&mut tx, &attempt).await?;
@@ -110,6 +109,9 @@ impl AuthService {
             }
         };
         let principal = Principal { tenant_id: tenant, user_id };
+        // Read again: the locks and the hash may have waited past the end of a code's time.
+        let now = self.now();
+        attempt.now = now;
         let verdict = check_second_factor(&mut tx, principal, request.second_factor, now).await?;
         let second_factor = match verdict {
             FactorVerdict::NotOn => None,

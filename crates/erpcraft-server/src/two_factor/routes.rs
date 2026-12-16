@@ -111,20 +111,17 @@ fn respond<T: Serialize>(outcome: Result<T, ServerError>, request_id: &RequestId
 
 /// The caller's state, and whether this server could check a code from an app now.
 async fn status_of(state: &AppState, caller: &Caller) -> Result<TwoFactorStatus, ServerError> {
-    let status = state.auth().two_factor_status(caller.principal).await;
+    let key = load_key(&state.config().sign_in).await;
+    if let Err(failure) = &key {
+        let request_id = caller.request_id.as_str();
+        tracing::debug!(request_id, cause = %chain(failure), "no usable two-factor key");
+    }
+    let status = state.auth().two_factor_status(caller.principal, key.as_ref().ok()).await;
     let status = status.map_err(|error| ServerError::from_auth(error, state.now()))?;
-    let is_available = match load_key(&state.config().sign_in).await {
-        Ok(_key) => true,
-        Err(failure) => {
-            let request_id = caller.request_id.as_str();
-            tracing::debug!(request_id, cause = %chain(&failure), "no usable two-factor key");
-            false
-        }
-    };
     Ok(TwoFactorStatus {
         is_on: status.is_on,
         recovery_codes_left: status.recovery_codes_left,
-        is_available,
+        is_available: status.is_available,
     })
 }
 

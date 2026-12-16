@@ -137,8 +137,7 @@ async fn ten_wrong_codes_in_a_day_hold_back_codes_from_the_app_but_not_recovery_
     let on = f.turn_on_two_factor(&key).await;
     let first_wrong = f.clock.now();
     for _ in 0..10 {
-        // Five steps ahead: never one of the three taken.
-        let wrong = f.code_at(&on.secret, 5);
+        let wrong = f.wrong_code(&on.secret);
         let refused = f.sign_in_with_factor(SecondFactor { code: Some(&wrong), key: Some(&key) });
         assert!(matches!(refused.await, Err(AuthError::SecondFactorRefused)));
         f.clock.advance(BETWEEN_WRONG_CODES);

@@ -110,7 +110,8 @@ mod tests {
             let groups: Vec<&str> = code.split('-').collect();
             assert_eq!(groups.len(), 4, "{code}");
             assert!(groups.iter().all(|group| group.len() == GROUP_CHARS), "{code}");
-            assert_eq!(hash_of_typed(code).as_ref(), Some(hash));
+            let digest = Sha256::digest(code.replace('-', "").as_bytes());
+            assert_eq!(hash.as_slice(), digest.as_slice());
         }
         let mut distinct = hashes.clone();
         distinct.sort_unstable();
@@ -120,10 +121,19 @@ mod tests {
 
     #[test]
     fn a_code_reads_the_same_without_hyphens_in_any_case() {
-        let shown = "ABCD-EFGH-2345-67QR";
-        let expected = hash_of_typed(shown).unwrap();
-        for typed in ["abcdefgh234567qr", "AbCd EfGh 2345 67qr", " abcd-efgh-2345-67qr\n"] {
-            assert_eq!(hash_of_typed(typed), Some(expected), "{typed:?}");
+        // The SHA-256 of `ABCDEFGH234567QR`, from Python's hashlib.
+        let expected = "b0c587a4b8f716eeb4fb254c4f5ea8f0a3b1f23a2a09f93fb3761eeaab295cdb";
+        for typed in [
+            "ABCD-EFGH-2345-67QR",
+            "abcdefgh234567qr",
+            "AbCd EfGh 2345 67qr",
+            " abcd-efgh-2345-67qr\n",
+        ] {
+            assert_eq!(
+                hash_of_typed(typed).map(hex::encode).as_deref(),
+                Some(expected),
+                "{typed:?}"
+            );
         }
     }
 

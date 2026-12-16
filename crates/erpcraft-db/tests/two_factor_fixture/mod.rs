@@ -5,6 +5,7 @@
 // Each test binary compiles this module and uses only part of it.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use erpcraft_auth::clock::{Clock as _, Timestamp};
@@ -54,6 +55,7 @@ impl Fixture {
         let session = self.sign_in_with_password(EMAIL).await.expect("sign in before the set-up");
         let setup = self.begin_two_factor(&session, (Some(PASSWORD), key)).await.expect("begin");
         let secret = setup.secret_base32().to_owned();
+        self.settle(&secret);
         let code = self.code_at(&secret, 0);
         let confirm = self.use_two_factor(&session, &code, Some(key));
         let codes = self.app.confirm_two_factor(confirm).await.expect("confirm the set-up");
@@ -99,6 +101,25 @@ impl Fixture {
         two_factor_code(secret, self.steps_from_now(steps)).unwrap()
     }
 
+    /// Moves the clock to a time with no two equal codes near it, so a code stands for one step.
+    pub fn settle(&self, secret: &str) {
+        loop {
+            let codes: Vec<String> = (-3..=5).map(|steps| self.code_at(secret, steps)).collect();
+            let distinct: HashSet<&String> = codes.iter().collect();
+            if distinct.len() == codes.len() {
+                return;
+            }
+            self.clock.advance(STEP);
+        }
+    }
+
+    /// Six digits that are none of the three codes of `secret` taken now.
+    pub fn wrong_code(&self, secret: &str) -> String {
+        let taken = [-1, 0, 1].map(|steps| self.code_at(secret, steps));
+        let mut tries = (0..4).map(|digits| format!("{digits:06}"));
+        tries.find(|code| !taken.contains(code)).unwrap()
+    }
+
     /// The time `steps` steps from now.
     pub fn steps_from_now(&self, steps: i64) -> Timestamp {
         let now = self.clock.now();
@@ -127,7 +148,7 @@ impl Fixture {
 
     /// The user's two-factor status.
     pub async fn two_factor_status(&self) -> TwoFactorStatus {
-        self.app.two_factor_status(self.principal()).await.unwrap()
+        self.app.two_factor_status(self.principal(), Some(&key())).await.unwrap()
     }
 
     /// The outcomes of the tenant's sign-in attempts, oldest first.

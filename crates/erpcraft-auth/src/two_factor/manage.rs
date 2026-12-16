@@ -12,16 +12,19 @@
 //! owner, inside its transaction: there is no route for it, since whoever may write users may set
 //! passwords already, and both together would undo the second factor.
 
+use std::net::IpAddr;
+
 use sqlx::{Postgres, Transaction};
 
 use super::caller::{lock_caller, user_email};
-use super::check::{FactorVerdict, check_second_factor};
+use super::check::{FactorRefusal, FactorVerdict, check_second_factor};
+use super::key::TwoFactorKey;
 use super::recovery::{RecoveryCodes, generate};
-use super::store::{FactorEvent, delete_factor, replace_codes, status, write_event};
+use super::store::{FactorEvent, delete_factor, read_factor, replace_codes, status, write_event};
 use super::types::{SecondFactor, TwoFactorStatus, UseTwoFactor};
 use crate::clock::Timestamp;
 use crate::error::AuthError;
-use crate::ids::Principal;
+use crate::ids::{Principal, TenantId};
 use crate::service::AuthService;
 use crate::session::revoke_user_sessions;
 use crate::sign_in::{Attempt, Outcome, limit_refusal, lock, lock_user, record};
@@ -32,19 +35,44 @@ struct PassedCode {
     now: Timestamp,
 }
 
+/// A step before its code is checked: its transaction, holding a sign-in's lock and the user's.
+pub(super) struct OpenStep {
+    pub(super) tx: Transaction<'static, Postgres>,
+    /// The session of the access token the step came with.
+    pub(super) session: i64,
+    /// The time, read once the locks were held.
+    pub(super) now: Timestamp,
+    from: (TenantId, IpAddr),
+    email: String,
+}
+
+impl OpenStep {
+    /// Records `refusal` as a sign-in's is, commits, and gives the error to answer with.
+    pub(super) async fn refuse(self, refusal: FactorRefusal) -> AuthError {
+        let (tenant, client_address) = self.from;
+        let attempt = Attempt { tenant, email: Some(&self.email), client_address, now: self.now };
+        refusal.commit(self.tx, &attempt).await
+    }
+}
+
 impl AuthService {
-    /// Whether `principal`'s two-factor sign-in is on, and how many recovery codes they have left.
+    /// Whether `principal`'s two-factor sign-in is on, and how many recovery codes they have
+    /// left, and whether a server with `key` (`None` when it has none) can check their codes.
     ///
     /// # Errors
     /// [`AuthError::Database`].
     pub async fn two_factor_status(
         &self,
         principal: Principal,
+        key: Option<&TwoFactorKey>,
     ) -> Result<TwoFactorStatus, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
         let (is_on, recovery_codes_left) = status(&mut tx, principal).await?;
+        let stored = read_factor(&mut tx, principal).await?.filter(|stored| stored.is_confirmed);
         tx.commit().await?;
-        Ok(TwoFactorStatus { is_on, recovery_codes_left })
+        let is_available =
+            key.is_some_and(|key| stored.is_none_or(|stored| key.is_the_one(&stored.key_id)));
+        Ok(TwoFactorStatus { is_on, recovery_codes_left, is_available })
     }
 
     /// Replaces the user's recovery codes with ten new ones, given once; the old ones stop working.
@@ -105,7 +133,23 @@ impl AuthService {
     /// The transaction of a step that needs a valid code, once the code passed (see the module
     /// documentation); a refusal is recorded and committed before it is returned.
     async fn pass_code(&self, request: UseTwoFactor<'_>) -> Result<PassedCode, AuthError> {
-        let UseTwoFactor { principal, access_token, code, client_address, key } = request;
+        let mut step = self.open_step(&request).await?;
+        let factor = SecondFactor { code: Some(request.code), key: request.key };
+        let verdict = check_second_factor(&mut step.tx, request.principal, factor, step.now);
+        match verdict.await? {
+            FactorVerdict::Passed(_) => Ok(PassedCode { tx: step.tx, now: step.now }),
+            FactorVerdict::NotOn => Err(AuthError::TwoFactorNotOn),
+            FactorVerdict::Refused(refusal) => Err(step.refuse(refusal).await),
+        }
+    }
+
+    /// Opens a step that checks a code: the limits a sign-in obeys, then the caller's session, all
+    /// under a sign-in's locks, and the time read once they are held.
+    pub(super) async fn open_step(
+        &self,
+        request: &UseTwoFactor<'_>,
+    ) -> Result<OpenStep, AuthError> {
+        let UseTwoFactor { principal, access_token, client_address, .. } = *request;
         let tenant = principal.tenant_id;
         let mut tx = self.begin(tenant).await?;
         let email = user_email(&mut tx, principal).await?;
@@ -118,13 +162,7 @@ impl AuthService {
             tx.commit().await?;
             return Err(refusal);
         }
-        lock_caller(&mut tx, (principal, access_token), attempt.now).await?;
-        let factor = SecondFactor { code: Some(code), key };
-        let verdict = check_second_factor(&mut tx, principal, factor, attempt.now).await?;
-        match verdict {
-            FactorVerdict::Passed(_) => Ok(PassedCode { tx, now: attempt.now }),
-            FactorVerdict::NotOn => Err(AuthError::TwoFactorNotOn),
-            FactorVerdict::Refused(refusal) => Err(refusal.commit(tx, &attempt).await),
-        }
+        let session = lock_caller(&mut tx, (principal, access_token), attempt.now).await?;
+        Ok(OpenStep { tx, session, now: self.now(), from: (tenant, client_address), email })
     }
 }

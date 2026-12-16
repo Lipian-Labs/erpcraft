@@ -49,8 +49,9 @@ pub struct TwoFactorStatus {
     pub is_on: bool,
     /// How many recovery codes are still unused; 0 while the factor is off.
     pub recovery_codes_left: u32,
-    /// Whether this server has its two-factor key, so a factor can be set up and codes from an
-    /// app checked. Recovery codes work either way.
+    /// Whether this server can check the person's codes from an app, or set a factor up: it has its
+    /// two-factor key and, for a factor that is on, the one it was set up with. Recovery codes work
+    /// either way.
     pub is_available: bool,
 }
 

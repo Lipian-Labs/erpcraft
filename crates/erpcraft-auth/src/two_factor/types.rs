@@ -40,6 +40,9 @@ pub struct TwoFactorStatus {
     pub is_on: bool,
     /// Recovery codes not used yet; 0 when it is off.
     pub recovery_codes_left: u32,
+    /// Whether the server's key can check the user's codes: it has one, and for a factor that is
+    /// on, the one it was set up under.
+    pub is_available: bool,
 }
 
 /// A set-up just begun: what the user gives their authenticator app, shown once. `Debug` shows
