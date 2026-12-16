@@ -118,7 +118,7 @@ pub(crate) async fn released_for_tenant(
     slice: OneTenant<'_>,
 ) -> Result<Vec<RawRow>, sqlx::Error> {
     let mut tx = begin_for_tenant(pool, slice.tenant).await?;
-    let rows = sqlx::query_as(RELEASED_FOR_TENANT)
+    let rows: Vec<RawRow> = sqlx::query_as(RELEASED_FOR_TENANT)
         .bind(slice.after.txid)
         .bind(slice.after.id)
         .bind(slice.tenant.0)
