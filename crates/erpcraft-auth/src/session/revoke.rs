@@ -71,15 +71,17 @@ impl AuthService {
         let Some(hash) = TokenHash::of_presented(kind, presented) else {
             return Err(unknown);
         };
+        let mut tx = self.begin(tenant).await?;
         let result = sqlx::query(statement)
             .bind(tenant.0)
             .bind(hash.to_bytes())
             .bind(self.now().unix_micros())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
             return Err(unknown);
         }
+        tx.commit().await?;
         Ok(())
     }
 }

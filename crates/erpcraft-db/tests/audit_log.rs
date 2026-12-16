@@ -455,14 +455,16 @@ async fn another_tenants_rows_are_never_returned() {
     // The other tenant's row names the same record type and record id.
     let seeding = company_entry(Actor::System("seeding"), event);
     let elsewhere = Entry { tenant: TenantId(OTHER_TENANT), ..seeding };
-    record_committed(&mut conn, &schema, &elsewhere).await;
+    // Written as the server writes it: on a connection acting for that tenant.
+    let mut there = db.connect_as_app_for(OTHER_TENANT).await;
+    record_committed(&mut there, &schema, &elsewhere).await;
 
     let mine = company_history(&mut conn, reader, Page::default()).await.expect("the reader's");
     let actors: Vec<StoredActor> = mine.into_iter().map(|entry| entry.actor).collect();
     assert_eq!(actors, [StoredActor::User(reader.user_id)]);
     // Asked as the other tenant, the user is unknown there and the record is not there.
     let outside = Principal { tenant_id: TenantId(OTHER_TENANT), ..reader };
-    let refused = company_history(&mut conn, outside, Page::default()).await;
+    let refused = company_history(&mut there, outside, Page::default()).await;
     assert!(
         matches!(
             refused,
@@ -470,6 +472,7 @@ async fn another_tenants_rows_are_never_returned() {
         ),
         "{refused:?}"
     );
+    drop(there);
     drop(conn);
     db.drop_db().await;
 }

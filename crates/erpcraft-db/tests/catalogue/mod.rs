@@ -9,7 +9,9 @@
 //!   (`information_schema.columns`);
 //! - every primary key, unique key, check and foreign key by name and definition
 //!   (`pg_get_constraintdef`);
-//! - every index by name and definition (`pg_indexes`).
+//! - every index by name and definition (`pg_indexes`);
+//! - whether each table has row-level security enabled and forced (`pg_class`), and every policy
+//!   with its commands, roles and both expressions (`pg_policies`).
 //!
 //! Column order is left out on purpose: Postgres appends a new column at the end and cannot move
 //! one, so a field added between two others ends in another position after `ALTER TABLE` than in
@@ -23,9 +25,12 @@ use std::collections::BTreeSet;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// The least `create_tables` needs before it runs: the table every standalone table's
-/// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`). It is left out of every comparison.
-pub const MINIMAL_TENANTS: &str =
-    "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);";
+/// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`), left out of every comparison, and the
+/// function every table's policy calls (`erpcraft_meta::CURRENT_TENANT_FUNCTION`), as
+/// `20261227090000_tenant_isolation.sql` creates it.
+pub const MINIMAL_TENANTS: &str = "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);\n\
+     CREATE FUNCTION current_tenant_id() RETURNS bigint LANGUAGE sql STABLE PARALLEL SAFE \
+     AS $$ SELECT nullif(pg_catalog.current_setting('erpcraft.tenant_id', true), '')::bigint $$;";
 
 /// Every table of the current schema but `tenants`, sorted.
 const RECORD_TABLES: &str = "SELECT table_name::text FROM information_schema.tables \
@@ -48,6 +53,17 @@ const CONSTRAINTS: &str = "SELECT format('constraint %s.%s %s', rel.relname, con
 const INDEXES: &str = "SELECT format('index %s.%s %s', tablename, indexname, indexdef) \
      FROM pg_indexes WHERE schemaname = current_schema() AND tablename::text = ANY($1)";
 
+const ROW_SECURITY: &str = "SELECT format('row security %s enabled=%s forced=%s', \
+       relname, relrowsecurity, relforcerowsecurity) \
+     FROM pg_class \
+     WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) \
+       AND relname::text = ANY($1)";
+
+const POLICIES: &str = "SELECT format('policy %s.%s %s %s roles=%s using=%s check=%s', \
+       tablename, policyname, cmd, permissive, roles::text, coalesce(qual, '-'), \
+       coalesce(with_check, '-')) \
+     FROM pg_policies WHERE schemaname = current_schema() AND tablename::text = ANY($1)";
+
 /// Every table of the current schema but `tenants`, sorted.
 pub async fn record_tables(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(RECORD_TABLES).fetch_all(pool).await.expect("list the tables")
@@ -66,10 +82,11 @@ pub async fn run(pool: &PgPool, sql: String) {
 pub struct Catalogue(BTreeSet<String>);
 
 impl Catalogue {
-    /// What the catalogue of the database behind `pool` says about `tables`.
+    /// What the catalogue of the database behind `pool` says about `tables`: columns,
+    /// constraints, indexes, row-level security and policies.
     pub async fn read(pool: &PgPool, tables: &[String]) -> Self {
         let mut lines = BTreeSet::new();
-        for query in [COLUMNS, CONSTRAINTS, INDEXES] {
+        for query in [COLUMNS, CONSTRAINTS, INDEXES, ROW_SECURITY, POLICIES] {
             let rows: Vec<String> = sqlx::query_scalar(query)
                 .bind(tables)
                 .fetch_all(pool)

@@ -40,11 +40,17 @@ const MAX_POLLS: u32 = 100_000;
 /// Acts as the application role until the transaction ends.
 const AS_APP: &str = "SET LOCAL ROLE erpcraft_app";
 
-/// The next number of `key`, in `conn`'s transaction if one is open.
+/// The next number of `key`, in `conn`'s transaction if one is open. The function refuses a
+/// caller not acting for the key's tenant (`20261227090000_tenant_isolation.sql`), so `conn` acts
+/// for it first, for the session: a test connection, never the server's way.
 async fn next(
     conn: &mut PgConnection,
     (tenant, series, prefix): Key<'_>,
 ) -> Result<i64, sqlx::Error> {
+    sqlx::query("SELECT set_config('erpcraft.tenant_id', $1::bigint::text, false)")
+        .bind(tenant)
+        .execute(&mut *conn)
+        .await?;
     let number: i64 = sqlx::query_scalar("SELECT numbering_series_next($1, $2, $3)")
         .bind(tenant)
         .bind(series)

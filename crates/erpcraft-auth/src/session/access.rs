@@ -35,11 +35,13 @@ impl AuthService {
             return Err(unknown);
         };
         let now = self.now();
+        let mut tx = self.begin(tenant).await?;
         let row: Option<(i64, i64, bool, bool)> = sqlx::query_as(FIND_ACCESS_TOKEN)
             .bind(tenant.0)
             .bind(hash.to_bytes())
-            .fetch_optional(self.pool())
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let Some((user_id, expires_at, revoked, user_enabled)) = row else {
             return Err(unknown);
         };

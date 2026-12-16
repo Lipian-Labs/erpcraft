@@ -55,7 +55,7 @@ impl AuthService {
         let client_address = begin.client_address;
         let email = key.as_deref();
         let mut attempt = Attempt { tenant, email, client_address, now: self.now() };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         lock(&mut tx, &attempt).await?;
         lock_address(&mut tx, &attempt).await?;
         // Held until this commits: a change of the provider after this read finds the row to take.

@@ -52,6 +52,12 @@ CREATE TABLE "sample_settings" (
     CHECK ("week_start" IN ('Sunday', 'Monday'))
 );
 
+ALTER TABLE "sample_settings" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "sample_settings"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
+
 ALTER TABLE "sample_settings" ADD FOREIGN KEY ("tenant_id", "default_currency")
     REFERENCES "currency" ("tenant_id", "id");
 "#;

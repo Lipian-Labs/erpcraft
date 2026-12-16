@@ -13,6 +13,13 @@
 //! and no `name`: `tenant_id` alone is its primary key, so a tenant has at most one row. All tables
 //! are created first and the link foreign keys added after, so the order of record types and links
 //! that point both ways (or at their own table) never matter.
+//!
+//! Every table, standalone, single and child alike, is followed by its row-level security:
+//! enabled, with the policy [`ISOLATION_POLICY`] for every command, so a transaction sees and
+//! writes only the rows of the tenant it acts for ([`CURRENT_TENANT_FUNCTION`], which
+//! `erpcraft-db` creates), and none when it acts for none. It is not forced, so the tables' owner
+//! (migrations, the set-up program) is exempt. A record type added later gets it without anyone
+//! remembering.
 
 use crate::definition::{DEFAULT_DATA_LENGTH, Field, FieldKind, RecordType};
 use crate::error::MetaError;
@@ -28,6 +35,15 @@ const ID_TYPE: &str = "BIGINT";
 /// The table of tenants, keyed by `id`, that every standalone table's `tenant_id` references. It is
 /// not a record type (a tenant is not inside a tenant): `erpcraft-db` creates it.
 pub const TENANTS_TABLE: &str = "tenants";
+
+/// The SQL function every generated table's row-level security policy compares `tenant_id` with:
+/// the tenant the current transaction acts for (the `erpcraft.tenant_id` setting), or NULL when it
+/// acts for none, so no row is visible or writable. `erpcraft-db` creates it
+/// (`20261227090000_tenant_isolation.sql`) before any table generated after it.
+pub const CURRENT_TENANT_FUNCTION: &str = "current_tenant_id";
+
+/// The name of the one row-level security policy on every per-tenant table.
+pub const ISOLATION_POLICY: &str = "tenant_isolation";
 
 /// `CREATE TABLE` statements for every record type, then the link foreign keys.
 ///
@@ -168,15 +184,30 @@ impl TableBuilder {
         Ok(())
     }
 
+    /// The `CREATE TABLE` statement, then the table's row-level security: enabled, with the one
+    /// policy that lets a transaction see and write only its own tenant's rows
+    /// ([`tenant_isolation`]).
     pub(crate) fn finish(self) -> String {
+        let table = self.table.quoted();
         let lines: Vec<String> = self
             .columns
             .into_iter()
             .chain(self.constraints)
             .map(|line| format!("{INDENT}{line}"))
             .collect();
-        format!("CREATE TABLE {} (\n{}\n);", self.table.quoted(), lines.join(",\n"))
+        let create = format!("CREATE TABLE {table} (\n{}\n);", lines.join(",\n"));
+        format!("{create}\n\n{}", tenant_isolation(&table))
     }
+}
+
+/// Row-level security for a per-tenant table, `table` already quoted: enabled (not forced, so
+/// the tables' owner keeps working across tenants), and [`ISOLATION_POLICY`] for every command,
+/// comparing `tenant_id` with [`CURRENT_TENANT_FUNCTION`].
+fn tenant_isolation(table: &str) -> String {
+    let check = format!("(\"tenant_id\" = {CURRENT_TENANT_FUNCTION}())");
+    let enable = format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;");
+    let policy = format!("CREATE POLICY \"{ISOLATION_POLICY}\" ON {table}");
+    format!("{enable}\n\n{policy}\n{INDENT}USING {check}\n{INDENT}WITH CHECK {check};")
 }
 
 /// The Postgres type of a field's column; `None` for a table field, which has no column.
@@ -231,6 +262,12 @@ mod tests {
     UNIQUE ("tenant_id", "uom_name"),
     CHECK ("kind" IN ('Each', 'Rock ''n'' Roll'))
 );
+
+ALTER TABLE "uom" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "uom"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
 "#;
         assert_eq!(ddl, expected);
     }
@@ -280,7 +317,41 @@ mod tests {
     PRIMARY KEY ("tenant_id", "parent", "idx"),
     FOREIGN KEY ("tenant_id", "parent") REFERENCES "order" ("tenant_id", "id") ON DELETE CASCADE
 );
+
+ALTER TABLE "order__rows" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "order__rows"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
 "#;
         assert!(ddl.ends_with(expected), "{ddl}");
+    }
+
+    #[test]
+    fn every_table_gets_its_tenant_policy_right_after_it() {
+        let row = RecordType::child("row", "Row").section(None, vec![Field::int("qty", "Qty")]);
+        let rows = Field::table("rows", "Rows", "row");
+        let next = Field::link("next", "Next", "order");
+        let order = RecordType::standalone("order", "Order", NamingRule::Custom)
+            .section(None, vec![rows, next]);
+        let settings = RecordType::single("settings", "Settings")
+            .section(None, vec![Field::text("note", "Note")]);
+        let ddl = create_tables(&Schema::new(vec![row, order, settings]).unwrap()).unwrap();
+        let statements: Vec<&str> = ddl.split("\n\n").collect();
+        let creates: Vec<usize> = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, statement)| statement.starts_with("CREATE TABLE"))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(creates.len(), 3, "{ddl}");
+        for at in creates {
+            let table = statements[at].split(' ').nth(2).unwrap();
+            let enable = format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;");
+            let policy = format!("CREATE POLICY \"{ISOLATION_POLICY}\" ON {table}\n");
+            assert_eq!(statements[at + 1], enable);
+            assert!(statements[at + 2].starts_with(&policy), "{ddl}");
+        }
+        assert!(statements.last().unwrap().starts_with("ALTER TABLE \"order\" ADD FOREIGN KEY"));
     }
 }

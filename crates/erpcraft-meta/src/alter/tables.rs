@@ -51,9 +51,9 @@ pub(crate) fn tables(schema: &Schema) -> Result<Vec<TableSpec<'_>>, MetaError> {
     Ok(tables)
 }
 
-/// The `CREATE TABLE` statement of a table that does not exist yet, built by the same code as
-/// [`crate::create_tables`]; its link foreign keys go to `foreign_keys`, to be added once every
-/// table exists.
+/// The `CREATE TABLE` statement of a table that does not exist yet, followed by its row-level
+/// security, built by the same code as [`crate::create_tables`]; its link foreign keys go to
+/// `foreign_keys`, to be added once every table exists.
 ///
 /// # Errors
 /// [`MetaError::UnsupportedChange`] for a record kind this module does not create tables for.

@@ -5,7 +5,8 @@
 //! The `state` sent to the provider is `<tenant id>.<token>`. The provider's answer names no
 //! tenant, so the state does, and the row is looked up in that tenant by the token's hash. The
 //! statement that reads the row deletes it, on its own, so a state works once whatever becomes of
-//! the rest of the sign-in.
+//! the rest of the sign-in: it commits in a transaction of its own before anything else is
+//! looked at.
 
 use zeroize::Zeroizing;
 
@@ -60,10 +61,12 @@ impl AuthService {
         let expires_at = later(now, PROVIDER_STATE_LIFETIME)?;
         let (token, hash) = IssuedToken::generate(TokenKind::ProviderState)?;
         let (nonce, code_verifier) = (random_text()?, random_text()?);
+        // One transaction: should the insert fail, the expired rows stay for the next sign-in.
+        let mut tx = self.begin(tenant).await?;
         sqlx::query(DELETE_EXPIRED)
             .bind(tenant.0)
             .bind(now.unix_micros())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
         sqlx::query(INSERT)
             .bind(tenant.0)
@@ -76,8 +79,9 @@ impl AuthService {
             .bind(i32::from(begin.return_port))
             .bind(now.unix_micros())
             .bind(expires_at.unix_micros())
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         let state = format!("{}{SEPARATOR}{}", tenant.0, token.expose());
         Ok(StartedProviderSignIn { state, nonce, code_verifier, expires_at })
     }
@@ -94,11 +98,14 @@ impl AuthService {
     ) -> Result<PendingProviderSignIn, AuthError> {
         let unknown = || AuthError::TokenRefused(TokenRefusal::Unknown);
         let (tenant, hash) = read_state(state).ok_or_else(unknown)?;
+        let mut tx = self.begin(tenant).await?;
         let row: Option<TakenRow> = sqlx::query_as(TAKE)
             .bind(tenant.0)
             .bind(hash.to_bytes())
-            .fetch_optional(self.pool())
+            .fetch_optional(&mut *tx)
             .await?;
+        // Committed now, whatever follows: a state works once.
+        tx.commit().await?;
         let (issuer, nonce, code_verifier, client_challenge, client_state, port, expires_at) =
             row.ok_or_else(unknown)?;
         if self.now() >= Timestamp::from_unix_micros(expires_at) {

@@ -335,7 +335,7 @@ async fn a_link_removed_before_the_exchange_starts_no_session_and_ends_those_the
     let by_password = f.sign_in_with_password(EMAIL).await.unwrap();
     let pending = f.come_back().await;
     let code = f.app.accept_provider_identity(&pending, &identity(SUBJECT, None)).await.unwrap();
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let removed = f.owner.remove_provider_link_on(&mut tx, (HERE, f.user)).await.unwrap();
     tx.commit().await.unwrap();
     assert!(removed.had_link && removed.had_window);
@@ -384,7 +384,7 @@ async fn a_removed_provider_takes_its_links_and_sessions_with_it() {
     let f = Fixture::with_open_link().await;
     let session = f.sign_in_as(&identity(SUBJECT, Some(EMAIL))).await.unwrap();
     f.app.begin_provider_sign_in(HERE, begin(PORT)).await.unwrap();
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let removed = f.owner.remove_sign_in_provider_on(&mut tx, HERE).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!((removed.issuer.as_str(), removed.unlinked), (ISSUER, vec![f.user]));
@@ -406,7 +406,7 @@ async fn another_client_id_secret_name_or_label_keeps_the_links() {
         secret_name: "acme-2",
         label: None,
     };
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let set = f.owner.set_sign_in_provider_on(&mut tx, (HERE, &new)).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!((set.change, set.unlinked.len()), (ProviderChange::Changed, 0));

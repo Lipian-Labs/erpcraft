@@ -18,6 +18,31 @@ install -D -m 755 target/release/erpcraft-desktop ~/.local/bin/erpcraft-desktop
 
 ERPCraft's two database roles, `erpcraft_owner` and `erpcraft_app`, are cluster-wide: every database of a Postgres cluster shares them. Give each environment (development, test, staging, production) a cluster of its own. Two environments on one cluster would share one owner and one application role, and the application of one could read and write the other's books (`crates/erpcraft-db/migrations/20261210100000_ledger_roles.sql`).
 
+## Tenants together, or customers apart
+
+One server and one database can hold many tenants. Choose by who the tenants are to each other:
+
+| | Tenants in one database | A cluster and a server for each customer |
+|---|---|---|
+| Fits | Businesses under one owner, or customers who accept sharing | Customers who do not know each other, or whose contract or law asks for separation |
+| What keeps them apart | The server's checks, and row-level security behind them | Different Postgres clusters, logins and servers |
+| If one server or its database login is taken over | Every tenant in the database is exposed | That customer only, if nothing in the list below is shared |
+| Restoring a backup | Takes every tenant back together | Takes one customer back |
+| Work | One system to upgrade, back up and watch | One for each customer |
+
+A database for each customer on one shared cluster is not a middle way: the roles above belong to the whole cluster, so one customer's login could reach another's database.
+
+To keep a customer apart, go through this page once for each, and share none of these between customers:
+
+- the Postgres cluster (its own data folder and port, or its own machine)
+- the passwords of the two login roles, `erpcraft_runner` and `erpcraft_server`
+- the server process, its system user and its environment
+- the attachments' folder (`ERPCRAFT_FILES_DIR`), or the S3 bucket and its keys
+- the secrets folder (`ERPCRAFT_SECRETS_DIR`)
+- the backups, and the key that encrypts them
+
+Several customers' clusters and servers can run on one machine, each server under its own system user and port. Whoever takes over the machine as its administrator then reaches all of them, so give a customer a virtual machine of their own when that matters.
+
 ## 1. Create the database
 
 As a superuser of the cluster, for example in `psql`:
@@ -80,7 +105,7 @@ GRANT erpcraft_app TO erpcraft_server;
 \password erpcraft_server
 ```
 
-Keep it plain: no `SUPERUSER`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no membership of `erpcraft_owner`, owning nothing in the database. A login role that can create roles could hand itself more than `erpcraft_app` has, and the migrations cannot see or police the members of `erpcraft_app` (`20261210100000_ledger_roles.sql`). If you grant it `WITH INHERIT FALSE`, set `ERPCRAFT_DATABASE_ROLE=erpcraft_app` for the server (step 7) so each connection switches to it.
+Keep it plain: no `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`, no membership of `erpcraft_owner`, owning nothing in the database. A superuser, a role with `BYPASSRLS` and the tables' owner are exempt from the row-level security that keeps tenants apart, so a server connected as one answers `/readyz` with 503 and says why in its log. A login role that can create roles could hand itself more than `erpcraft_app` has, and the migrations cannot see or police the members of `erpcraft_app` (`20261210100000_ledger_roles.sql`). If you grant it `WITH INHERIT FALSE`, set `ERPCRAFT_DATABASE_ROLE=erpcraft_app` for the server (step 7) so each connection switches to it.
 
 ## 5. Create a tenant
 
@@ -384,3 +409,26 @@ Signing out of ERPCraft does not sign the person out at the provider. To stop us
 erpcraft-admin password-sign-in on --tenant "Acme Ltd"
 erpcraft-admin sign-in-provider remove --tenant "Acme Ltd"
 ```
+
+## 12. Protect the server's database login
+
+Postgres keeps tenants apart by the tenant the server names ([the plan](plan.md), "Tenant isolation in Postgres"). That stops a query that forgets its tenant. It does not stop someone who holds the server's own database login and runs SQL of their choosing: they can name any tenant themselves. They could then read that tenant's data, password hashes included, change its ordinary records, and add journals, users and sessions. They could not change or delete posted journals or the audit log, turn the isolation off, or become the tables' owner.
+
+So guard that login as you would the data:
+
+- **Keep its password in one place,** readable only by the server's system user: not in a repository, a ticket, a shared script or a backup others can read. Give no person and no reporting tool this login.
+- **Keep Postgres off the public network.** Let `listen_addresses` and `pg_hba.conf` admit only the machines that run ERPCraft and its administration, with `scram-sha-256`, and with TLS (`hostssl`) when they are other machines.
+- **Keep the server's machine up to date, and few people on it.** Whoever controls the server controls the login.
+- **Give customers who must be strictly separate a Postgres cluster and a server each.** Tenants in one database share one login. "Tenants together, or customers apart", at the top of this page, says when and how.
+
+If the login may have leaked, stop the servers, change its password (`\password erpcraft_server`) and end its open connections, as a superuser:
+
+```sql
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'erpcraft_server';
+```
+
+Then treat every tenant in that database as read: look for users, roles, sessions, keys and journals nobody recognises, revoke what should not be there, and have users choose new passwords before you start the servers again.
+
+## Upgrading
+
+Stop every old server, run `erpcraft-admin migrate` with the new version, then start the new servers. An old server left running through a migration can stop working while `/readyz` still answers `200`. With the migration that brought tenant isolation (`20261227090000_tenant_isolation.sql`), for example, it refuses every sign-in. No data is lost, and the new server carries on with the same sessions.

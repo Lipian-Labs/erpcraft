@@ -2,7 +2,8 @@
 //! What every response shares, against a real Postgres: the envelope and the request id on
 //! success and on each error class (unknown route, wrong method, unreadable or oversized body,
 //! refused credentials), the security headers, the rate limits reached with small configured
-//! limits, and health and readiness. Built only with `--features postgres-tests`.
+//! limits, and health and readiness, refused to a server whose role row-level security does not
+//! bind. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -67,6 +68,35 @@ async fn readiness_is_503_while_the_database_is_out_of_reach() {
     // Liveness never asks the database, so a failover does not get the server restarted.
     let health = router.oneshot(get("/healthz")).await.unwrap();
     assert_eq!(health.status(), StatusCode::OK);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_server_connected_as_a_role_exempt_from_row_level_security_is_never_ready() {
+    let fixture = Fixture::new().await;
+    // The same database is ready for the fixture's app, which acts as the application role.
+    let ready = fixture.send(get("/readyz")).await;
+    assert_eq!(ready.status, StatusCode::OK, "{ready:?}");
+    // The owner may not read sqlx's table of migrations, which readiness asks first: without this
+    // it would be refused for that, not for being exempt.
+    let grant = "GRANT SELECT ON _sqlx_migrations TO erpcraft_owner";
+    sqlx::query(grant).execute(&fixture.db.pool).await.expect("let the owner read the migrations");
+    // The test's login role is a superuser, and the tables' owner is exempt as their owner (#21).
+    for role in [None, Some(common::db::OWNER_ROLE.to_owned())] {
+        let settings = PoolSettings { role: role.clone(), ..PoolSettings::default() };
+        let pool = connect_lazy(fixture.db.admin.clone().database(&fixture.db.name), &settings);
+        let migrations: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .expect("the role gets past the migration check");
+        assert!(migrations > 0);
+        let state = AppState::new(pool.clone(), Config::default()).unwrap();
+        let router = app(state).layer(MockConnectInfo(CLIENT));
+        let refused = send_to(&router, get("/readyz")).await;
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{role:?}: {refused:?}");
+        assert_envelope_error(&refused, StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE");
+        pool.close().await;
+    }
     fixture.finish().await;
 }
 

@@ -159,8 +159,8 @@ pub(crate) async fn claim(
 }
 
 /// Whether `request`'s key has a live row with a stored response to the same request (the same
-/// request hash), read through `on` (the pool, or a connection the caller holds, such as a
-/// pending refusal's) outside any write: a read-only look that changes
+/// request hash), read through `on` (a transaction that set the request's tenant, as row-level
+/// security requires, such as a pending refusal's) outside any write: a read-only look that changes
 /// nothing and decides nothing for the write, whose [`claim`] stays the authority. A route uses
 /// it to skip work a replay needs not do (the current password's check, `crate::users`), knowing
 /// the claim will replay. A key that answered a different request is not answered for this one:

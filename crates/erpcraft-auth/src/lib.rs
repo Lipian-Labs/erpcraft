@@ -22,7 +22,10 @@
 //!   directory whether the account is still there.
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
-//! tenant's token is refused as unknown. The tables, and the grants that keep the application
+//! tenant's token is refused as unknown. Behind that, Postgres's row-level security (#21) shows a
+//! transaction only the rows of the tenant it set: every query here runs in a transaction that
+//! set it first ([`set_tenant`], [`begin_for_tenant`]), and the methods that take the caller's
+//! connection or transaction (`*_on`) rely on the caller having set it. The tables, and the grants that keep the application
 //! role away from password hashes, are in `erpcraft-db`'s
 //! `migrations/20261213100000_users_and_sign_in.sql`, and the agent keys' in
 //! `migrations/20261224090000_agent_keys.sql`, the providers' in
@@ -46,6 +49,7 @@ mod provider;
 mod service;
 mod session;
 mod sign_in;
+mod tenant_scope;
 
 pub use agent_key::{AgentKey, AgentKeyOptions, NewAgentKey, RevokedAgentKey, StoredAgentKey};
 pub use api_key::NewApiKey;
@@ -64,3 +68,4 @@ pub use provider::{
 pub use service::AuthService;
 pub use session::SessionTokens;
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};
+pub use tenant_scope::{begin_for_tenant, set_tenant};

@@ -28,7 +28,7 @@ use super::error::FeedError;
 use super::protocol::{Ending, subscription_error};
 use super::row::{FeedRow, RawRow, parse_row, position_of};
 use super::session::{Freshness, Session, Step};
-use super::source::{Slice, frontier, released};
+use super::source::{OneTenant, frontier, released_for_tenant};
 use super::targets::Watch;
 use crate::respond::{ServerError, api_error};
 
@@ -168,10 +168,10 @@ impl Session {
         let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
         let Some(held) = self.subscriptions.get(&id) else { return Ok(()) };
         let (watch, after) = (held.watch.clone(), held.cursor);
-        let slice = Slice {
+        let slice = OneTenant {
+            tenant: principal.tenant_id,
             after,
-            tenant: Some(principal.tenant_id.0),
-            record_type: Some(&watch.record_type),
+            record_type: &watch.record_type,
             record_id: watch.record_id,
             limit: self.state.config().change_feed.catch_up_limit.saturating_add(1),
         };
@@ -192,13 +192,15 @@ impl Session {
 
     /// The rows `slice` names, or a reset when there are too many or `after` is beyond the
     /// feed.
-    async fn read_missed(&self, slice: Slice<'_>) -> Result<Missed, FeedError> {
+    async fn read_missed(&self, slice: OneTenant<'_>) -> Result<Missed, FeedError> {
         let pool = self.state.pool();
+        // Every tenant's frontier, on the pool with no tenant set; the rows in a transaction
+        // for the subscription's tenant.
         let newest = frontier(pool).await.map_err(FeedError::Database)?;
         if slice.after > newest {
             return Ok(Missed::Reset(newest));
         }
-        let rows = released(pool, slice).await.map_err(FeedError::Database)?;
+        let rows = released_for_tenant(pool, slice).await.map_err(FeedError::Database)?;
         let limit = self.state.config().change_feed.catch_up_limit;
         if rows.len() > usize::try_from(limit).unwrap_or(usize::MAX) {
             let last = rows.last().map_or(newest, position_of);

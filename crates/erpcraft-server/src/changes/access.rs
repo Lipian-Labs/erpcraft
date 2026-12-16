@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The feed's permission checks, each through erpcraft-permissions (or erpcraft-records, for a
-//! single record type's record) on a pooled connection, so the feed decides exactly as the
-//! record routes do.
+//! single record type's record) in a read-only transaction for the principal's tenant, as the
+//! record routes read, so the feed decides exactly as they do. Under row-level security (#21) a
+//! check with no tenant set would see nothing.
 //!
 //! - Subscribing to a record type needs read on the type, as a list does (`allow_type` in
 //!   erpcraft-records: `RecordNeeded` counts as allowed, since every event is checked again).
@@ -15,11 +16,13 @@ use erpcraft_core::permissions::Refusal;
 use erpcraft_meta::PermissionType;
 use erpcraft_permissions::{PermissionError, RecordKey, Request, Subject, authorize, list_filter};
 use erpcraft_records::{Key, RecordError, Scope};
+use sqlx::{Postgres, Transaction};
 
 use super::error::FeedError;
 use super::row::FeedRow;
 use super::targets::Watch;
 use crate::app::AppState;
+use crate::db::begin_read_only;
 
 /// The answer to a subscription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +55,9 @@ pub(crate) async fn may_subscribe(
         operation: PermissionType::Read,
         subject,
     };
-    let mut conn = state.pool().acquire().await.map_err(FeedError::Database)?;
-    let answer = authorize(&mut conn, state.records().schema(), &request).await;
+    let mut tx = begin_for(state, principal).await?;
+    let answer = authorize(&mut tx, state.records().schema(), &request).await;
+    tx.commit().await.map_err(FeedError::Database)?;
     match (answer, watch.record_id) {
         (Ok(()) | Err(PermissionError::Refused(Refusal::RecordNeeded)), None) => {
             Ok(SubscribeAnswer::Allowed)
@@ -78,18 +82,37 @@ pub(crate) async fn may_see(
     principal: Principal,
     (row, single): (&FeedRow, bool),
 ) -> Result<bool, FeedError> {
-    let mut conn = state.pool().acquire().await.map_err(FeedError::Database)?;
+    let mut tx = begin_for(state, principal).await?;
+    let visible = check_visible(state, &mut tx, (principal, row, single)).await;
+    tx.commit().await.map_err(FeedError::Database)?;
+    visible
+}
+
+/// A read-only transaction for `principal`'s tenant.
+async fn begin_for(
+    state: &AppState,
+    principal: Principal,
+) -> Result<Transaction<'static, Postgres>, FeedError> {
+    begin_read_only(state.pool(), principal.tenant_id).await.map_err(FeedError::Database)
+}
+
+/// [`may_see`]'s check, in `tx`.
+async fn check_visible(
+    state: &AppState,
+    tx: &mut Transaction<'static, Postgres>,
+    (principal, row, single): (Principal, &FeedRow, bool),
+) -> Result<bool, FeedError> {
     let schema = state.records().schema();
     if single {
         let scope = Scope { principal, agent: None, record_type: &row.record_type };
-        return match state.records().read(&mut conn, scope, Key::Single).await {
+        return match state.records().read(tx, scope, Key::Single).await {
             Ok(_) => Ok(true),
             Err(RecordError::Refused(_) | RecordError::NotFound) => Ok(false),
             Err(error) => Err(FeedError::Records(error)),
         };
     }
     if row.operation == erpcraft_api::Operation::Delete {
-        let listed = list_filter(&mut conn, schema, (principal, &row.record_type, 1)).await;
+        let listed = list_filter(tx, schema, (principal, &row.record_type, 1)).await;
         return match listed {
             Ok(filter) => Ok(filter.is_whole_tenant()),
             Err(PermissionError::Refused(_)) => Ok(false),
@@ -102,7 +125,7 @@ pub(crate) async fn may_see(
         operation: PermissionType::Read,
         subject: Subject::Stored(RecordKey::Id(row.record_id)),
     };
-    match authorize(&mut conn, schema, &request).await {
+    match authorize(tx, schema, &request).await {
         Ok(()) => Ok(true),
         Err(PermissionError::Refused(_) | PermissionError::NotFound) => Ok(false),
         Err(error) => Err(FeedError::Permission(error)),

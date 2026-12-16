@@ -26,7 +26,7 @@ use erpcraft_auth::{
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
 
-use common::{APP_ROLE, TENANT, TestDb};
+use common::{APP_ROLE, TENANT, TestDb, begin_for};
 
 const SEEDED_TENANT: TenantId = TenantId(TENANT);
 const EMAIL: &str = "ana@example.com";
@@ -194,13 +194,13 @@ async fn a_proof_of_the_current_password_no_longer_holds_once_it_was_reset() {
     let f = Fixture::new().await;
     let target = (SEEDED_TENANT, f.ana.user_id);
     let proof = f.verified(PASSWORD).await;
-    let mut tx = f.app_pool.begin().await.unwrap();
+    let mut tx = begin_for(&f.app_pool, TENANT).await;
     f.auth.ensure_password_unchanged_on(&mut tx, target, &proof).await.unwrap();
     tx.rollback().await.unwrap();
     let reset = Password::new("a reset by an administrator, long".to_owned());
     f.auth.set_password(SEEDED_TENANT, f.ana.user_id, reset).await.unwrap();
 
-    let mut tx = f.app_pool.begin().await.unwrap();
+    let mut tx = begin_for(&f.app_pool, TENANT).await;
     let held = f.auth.ensure_password_unchanged_on(&mut tx, target, &proof).await;
     tx.rollback().await.unwrap();
 

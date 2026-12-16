@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Opening transactions the way the API uses them: writes at `SERIALIZABLE`, reads in a
-//! read-only snapshot; and the wait before a write that lost a serialization race runs again.
+//! read-only snapshot, each acting for one tenant; and the wait before a write that lost a
+//! serialization race runs again.
+//!
+//! The isolation level comes first, since it must precede any query, then the tenant
+//! (`erpcraft_auth::set_tenant`): under row-level security (#21) the transaction sees and writes
+//! only that tenant's rows. The setting is local to the transaction, so the pooled connection
+//! carries nothing of it into the next request.
 
 use std::time::Duration;
 
+use erpcraft_auth::{TenantId, set_tenant};
 use sqlx::postgres::PgPool;
 use sqlx::{Postgres, Transaction};
 
@@ -16,27 +23,37 @@ const SERIALIZABLE: &str = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
 /// and no way to write.
 const READ_ONLY: &str = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
 
-/// A transaction at `SERIALIZABLE`.
+/// A transaction at `SERIALIZABLE`, acting for `tenant`.
 ///
 /// # Errors
 /// The database's error.
 pub(crate) async fn begin_serializable(
     pool: &PgPool,
+    tenant: TenantId,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query(SERIALIZABLE).execute(&mut *tx).await?;
-    Ok(tx)
+    begin_at(pool, SERIALIZABLE, tenant).await
 }
 
-/// A read-only transaction with one snapshot.
+/// A read-only transaction with one snapshot, acting for `tenant`.
 ///
 /// # Errors
 /// The database's error.
 pub(crate) async fn begin_read_only(
     pool: &PgPool,
+    tenant: TenantId,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    begin_at(pool, READ_ONLY, tenant).await
+}
+
+/// A transaction whose first statement is `isolation`, then the tenant.
+async fn begin_at(
+    pool: &PgPool,
+    isolation: &'static str,
+    tenant: TenantId,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query(READ_ONLY).execute(&mut *tx).await?;
+    sqlx::query(isolation).execute(&mut *tx).await?;
+    set_tenant(&mut tx, tenant).await?;
     Ok(tx)
 }
 

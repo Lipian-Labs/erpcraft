@@ -110,10 +110,9 @@ impl AuthService {
     ) -> Result<PasswordCheck, AuthError> {
         let CurrentPassword { principal, password, client_address } = check;
         let (tenant, user) = (principal.tenant_id, principal.user_id);
-        let mut tx = self.pool().begin().await?;
         // Explicit, whatever the pool's default: the caller's look on a pending refusal's
         // connection must see what committed after the hash was read.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+        let mut tx = self.begin_read_committed(tenant).await?;
         let email: Option<String> = sqlx::query_scalar(USER_EMAIL)
             .bind(tenant.0)
             .bind(user.0)
@@ -142,7 +141,8 @@ impl AuthService {
     /// locks the user's row and refuses unless `proof` is of that user and the stored hash is
     /// still the one `proof`'s password was verified against (and the user still enabled). The
     /// lock holds until the caller's transaction ends, so no reset can come between this and the
-    /// write. Records no attempt: a hash replaced since the check is not a guess.
+    /// write. Records no attempt: a hash replaced since the check is not a guess. The caller's
+    /// transaction must have set the tenant (`crate::set_tenant`, #21).
     ///
     /// # Errors
     /// [`AuthError::InvalidCredentials`] (`WrongPassword` when another hash, or none, is stored

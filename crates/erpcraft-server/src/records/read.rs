@@ -67,7 +67,9 @@ async fn list_page(
     })?;
     let page = PageRequest { cursor: query.cursor.as_deref(), limit: page_limit(query.limit)? };
     let status = success_status(context, Operation::List)?;
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let page =
         state.records().list(&mut tx, scope(context), page).await.map_err(ServerError::Records)?;
     tx.commit().await.map_err(ServerError::Database)?;
@@ -81,7 +83,9 @@ async fn read_one(state: &AppState, context: &RecordContext) -> Result<Response,
         .as_key()
         .ok_or(ServerError::Internal("a read was mounted on a collection path"))?;
     let status = success_status(context, Operation::Read)?;
-    let mut tx = begin_read_only(state.pool()).await.map_err(ServerError::Database)?;
+    let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
+        .await
+        .map_err(ServerError::Database)?;
     let stored = state.records().read(&mut tx, scope(context), key).await.map_err(hide_refusal)?;
     tx.commit().await.map_err(ServerError::Database)?;
     let mut response = ok_response(status, stored.record, &context.request_id);

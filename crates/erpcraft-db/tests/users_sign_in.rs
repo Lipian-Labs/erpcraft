@@ -35,7 +35,7 @@ use erpcraft_auth::{
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
 
-use common::{APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, sqlstate};
+use common::{APP_ROLE, INSUFFICIENT_PRIVILEGE, SYNC_IDS, TENANT, TestDb, begin_for, sqlstate};
 
 /// 2026-12-10T00:00:00Z, where every test's clock starts.
 const START: i64 = 1_796_860_800_000_000;
@@ -478,7 +478,7 @@ async fn the_application_role_cannot_read_or_write_password_hashes() {
 async fn verified_password(f: &Fixture) -> (Principal, PreparedPassword) {
     let user = f.add_user(SEEDED_TENANT, EMAIL).await;
     let prepared = f.auth.prepare_password(Password::new(PASSWORD.to_owned())).await.unwrap();
-    let mut tx = f.app_pool.begin().await.unwrap();
+    let mut tx = begin_for(&f.app_pool, SEEDED_TENANT.0).await;
     f.auth.set_password_on(&mut tx, (SEEDED_TENANT, user), &prepared).await.unwrap();
     tx.commit().await.unwrap();
     (Principal { tenant_id: SEEDED_TENANT, user_id: user }, prepared)
@@ -490,7 +490,7 @@ async fn start_session(
     f: &Fixture,
     (principal, verified): (Principal, &PreparedPassword),
 ) -> SignInResult {
-    let mut tx = f.app_pool.begin().await.unwrap();
+    let mut tx = begin_for(&f.app_pool, principal.tenant_id.0).await;
     let from = (principal, ADDRESS);
     let started = f.auth.start_session_if_password_unchanged(&mut tx, from, verified).await;
     tx.commit().await.unwrap();

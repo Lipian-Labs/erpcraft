@@ -14,7 +14,15 @@
 //! hash. Content is never removed inside the transaction that deleted the rows, because that
 //! transaction may still roll back.
 //!
-//! Each pair is swept in a transaction of its own at `READ COMMITTED`, in this order:
+//! The queue holds every tenant's pairs, and row-level security (#21) shows the application role
+//! no tenant's rows unless its transaction set one. So the queue is read through
+//! `attachment_sweep_next`, a function of the tables' owner that lists the oldest pairs of every
+//! tenant and refuses inside a transaction that set a tenant; each pair is then swept in a
+//! transaction that sets the pair's tenant, which sees that tenant's queue entry and rows, as the
+//! steps below need, and nothing of any other tenant's.
+//!
+//! Each pair is swept in a transaction of its own at `READ COMMITTED` (set first, then the pair's
+//! tenant), in this order:
 //!
 //! 1. **The content's advisory lock**, the one an upload of the same content takes, tried
 //!    without waiting: an upload in progress leaves the pair queued (`busy`), so no upload can
@@ -52,7 +60,7 @@
 //! caller to log, and the sweep goes on to the next pair. The sweep asks its stop predicate
 //! before each pair, never inside one, so a pair whose removal has begun is finished.
 
-use erpcraft_auth::TenantId;
+use erpcraft_auth::{TenantId, set_tenant};
 use sqlx::postgres::PgPool;
 
 use crate::digest::{ContentKey, Sha256Digest};
@@ -155,12 +163,12 @@ impl<S: ContentStore> AttachmentService<S> {
         limit: i64,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<SweepReport, FileError> {
-        let queued: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT tenant_id, sha256 FROM attachment_sweep_queue ORDER BY queued_at LIMIT $1",
-        )
-        .bind(limit)
-        .fetch_all(pool)
-        .await?;
+        // Oldest first, every tenant's; on the pool, with no tenant set, as the function requires.
+        let queued: Vec<(i64, String)> =
+            sqlx::query_as("SELECT tenant_id, sha256 FROM attachment_sweep_next($1::bigint)")
+                .bind(limit)
+                .fetch_all(pool)
+                .await?;
         let mut report = SweepReport::default();
         for (tenant, digest) in queued {
             if stop() {
@@ -184,6 +192,9 @@ impl<S: ContentStore> AttachmentService<S> {
     async fn sweep_one(&self, pool: &PgPool, key: &ContentKey) -> Result<Swept, FileError> {
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+        // After the isolation level, which must come first: the queue entry and the rows counted
+        // are this tenant's, and row-level security shows no others.
+        set_tenant(&mut tx, key.tenant).await?;
         // The transaction sits idle while the store removes the content, and the content's lock
         // lives only as long as the transaction. A pool that ends sessions idle in a transaction
         // (`idle_in_transaction_session_timeout`, set by erpcraft-server's pool) would end it

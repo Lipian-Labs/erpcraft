@@ -10,3 +10,9 @@ CREATE TABLE "item__rows" (
     PRIMARY KEY ("tenant_id", "parent", "idx"),
     FOREIGN KEY ("tenant_id", "parent") REFERENCES "item" ("tenant_id", "id") ON DELETE CASCADE
 );
+
+ALTER TABLE "item__rows" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "item__rows"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());

@@ -101,7 +101,7 @@ impl Feed {
     /// Signs in as `user` and expects `ready`.
     async fn sign_in(&mut self, user: &User) {
         let auth =
-            ClientMessage::Auth { tenant: TENANT_NAME.to_owned(), token: user.api_key.clone() };
+            ClientMessage::Auth { tenant: user.tenant_name.clone(), token: user.api_key.clone() };
         self.send(&auth).await;
         assert_eq!(self.next().await, ServerMessage::Ready);
     }
@@ -379,6 +379,49 @@ async fn another_tenants_changes_are_never_delivered() {
     let (_, _, change) = feed.event().await;
     assert_eq!(what(&change), ("companies", COMPANY, Operation::Change, vec!["tax_id"]));
     feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn each_tenants_changes_reach_its_own_subscribers_live_and_caught_up() {
+    let fixture = Fixture::new().await;
+    common::db::add_other_tenant(&fixture.db).await;
+    let ours = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let other = (common::db::OTHER_TENANT, "Other");
+    let theirs = fixture.user_in(other, ("manager@example.com", &[SYSTEM_MANAGER])).await;
+    let address = serve(&fixture).await;
+    let mut our_feed = Feed::connect(address).await;
+    let mut their_feed = Feed::connect(address).await;
+    our_feed.sign_in(&ours).await;
+    their_feed.sign_in(&theirs).await;
+    let our_start = our_feed.subscribe(1, companies(), None).await;
+    let their_start = their_feed.subscribe(1, companies(), None).await;
+
+    // The reader reads every tenant's rows; each goes only to its own tenant's subscribers.
+    let their_company = company("Their Co", "TH");
+    let made =
+        fixture.write(&theirs, (Method::POST, COMPANIES), (Some(&their_company), "t-1")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{made:?}");
+    patch_company(&fixture, &ours, (COMPANY, json!({ "tax_id": "OURS" })), "o-1").await;
+    let (_, _, created) = their_feed.event().await;
+    let theirs_id = created.record_id;
+    assert_eq!(what(&created), ("companies", theirs_id, Operation::Create, vec![]));
+    let (_, _, change) = our_feed.event().await;
+    assert_eq!(what(&change), ("companies", COMPANY, Operation::Change, vec!["tax_id"]));
+    patch_company(&fixture, &theirs, (theirs_id, json!({ "tax_id": "THEIRS" })), "t-2").await;
+    let (_, _, change) = their_feed.event().await;
+    assert_eq!(what(&change), ("companies", theirs_id, Operation::Change, vec!["tax_id"]));
+    // A catch-up reads its own tenant's rows, in a transaction for that tenant.
+    our_feed.subscribe(2, companies(), Some(our_start)).await;
+    let (subscription, _, change) = our_feed.event().await;
+    assert_eq!((subscription, what(&change).1), (2, COMPANY));
+    their_feed.subscribe(2, companies(), Some(their_start)).await;
+    let replayed = [their_feed.event().await, their_feed.event().await];
+    let operations: Vec<_> =
+        replayed.iter().map(|(id, _, change)| (*id, change.operation)).collect();
+    assert_eq!(operations, [(2, Operation::Create), (2, Operation::Change)]);
+    our_feed.close().await;
+    their_feed.close().await;
     fixture.finish().await;
 }
 

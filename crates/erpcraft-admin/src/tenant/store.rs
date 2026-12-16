@@ -5,9 +5,14 @@
 //! default permission rules. Companies are made later, by its users. The same transaction writes
 //! the audit row of the new tenant (erpcraft-audit's `record_tenant_created`), naming the program
 //! and the operating-system account that ran it.
+//!
+//! The owner is exempt from row-level security (#21), but the functions that guard one tenant's
+//! rows (password hashes, the provider's lock and the rest) check the transaction's tenant for
+//! every caller. So [`find_tenant`], which every command naming a tenant goes through, sets the
+//! tenant it found on the transaction, and creating a tenant sets the new one once its row exists.
 
 use erpcraft_audit::record_tenant_created;
-use erpcraft_auth::TenantId;
+use erpcraft_auth::{TenantId, set_tenant};
 use sqlx::postgres::PgPool;
 use sqlx::{FromRow, PgConnection};
 
@@ -56,6 +61,7 @@ pub async fn create_tenant(admin: &Admin, name: &str) -> Result<Tenant, AdminErr
         tx.rollback().await.map_err(AdminError::database("rolling back"))?;
         return Err(AdminError::TenantExists(name.to_owned()));
     };
+    set_tenant(&mut tx, TenantId(id)).await.map_err(AdminError::database("setting the tenant"))?;
     record_tenant_created(&mut tx, (TenantId(id), name), &admin.operator)
         .await
         .map_err(AdminError::Audit)?;
@@ -78,15 +84,18 @@ pub async fn list_tenants(pool: &PgPool) -> Result<Vec<Tenant>, AdminError> {
     Ok(tenants)
 }
 
-/// The id of the tenant named `name`, read on `conn` (acting as the owner).
+/// The id of the tenant named `name`, read on `conn` (acting as the owner, in a transaction),
+/// which is then set as the transaction's tenant (`erpcraft_auth::set_tenant`) for the rest of it.
 ///
 /// # Errors
 /// [`AdminError::UnknownTenant`] or [`AdminError::Database`].
 pub(crate) async fn find_tenant(conn: &mut PgConnection, name: &str) -> Result<i64, AdminError> {
     let found: Option<i64> = sqlx::query_scalar(FIND_TENANT)
         .bind(name)
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(AdminError::database("finding the tenant"))?;
-    found.ok_or_else(|| AdminError::UnknownTenant(name.to_owned()))
+    let id = found.ok_or_else(|| AdminError::UnknownTenant(name.to_owned()))?;
+    set_tenant(conn, TenantId(id)).await.map_err(AdminError::database("setting the tenant"))?;
+    Ok(id)
 }

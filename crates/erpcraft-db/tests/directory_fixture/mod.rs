@@ -78,7 +78,7 @@ impl Fixture {
         &self,
         new: &NewSignInDirectory<'_>,
     ) -> Result<ProviderSet, AuthError> {
-        let mut tx = self.db.pool.begin().await.unwrap();
+        let mut tx = self.owner_tx().await;
         let set = self.owner.set_sign_in_directory_on(&mut tx, (HERE, new)).await?;
         tx.commit().await.unwrap();
         Ok(set)

@@ -350,7 +350,9 @@ async fn another_tenants_attachment_is_never_returned() {
     add_other_tenant(&f.db).await;
     let user = manager(&f).await;
     let stored = f.upload(user, (COMPANY, "a.pdf", PDF)).await.expect("upload");
-    let mut conn = f.db.connect_as_app().await;
+    // The other tenant's users act on a connection acting for their own tenant, as the server
+    // runs their requests.
+    let mut conn = f.db.connect_as_app_for(OTHER_TENANT).await;
     let outsider =
         add_user(&mut conn, OTHER_TENANT, ("admin@example.com", &["System Manager"])).await;
     let download = f.files.download(&mut conn, (outsider, stored.id)).await;
@@ -366,10 +368,11 @@ async fn another_tenants_attachment_is_never_returned() {
     f.finish().await;
 }
 
-/// The digests queued for the sweep, sorted.
-async fn queued(pool: &PgPool) -> Vec<String> {
+/// The digests queued for the sweep, sorted, as the superuser of `db` reads them (the queue is
+/// per tenant; the sweep reads it across tenants through `attachment_sweep_next`).
+async fn queued(db: &TestDb) -> Vec<String> {
     sqlx::query_scalar("SELECT sha256::text FROM attachment_sweep_queue ORDER BY 1")
-        .fetch_all(pool)
+        .fetch_all(&db.pool)
         .await
         .expect("read the queue")
 }
@@ -393,13 +396,13 @@ async fn deleting_a_record_deletes_its_attachments_and_the_sweep_keeps_shared_co
     assert_eq!(f.attachment_rows().await, 1);
     let mut digests = vec![kept.digest.to_string(), only.digest.to_string()];
     digests.sort();
-    assert_eq!(queued(&f.app_pool).await, digests);
+    assert_eq!(queued(&f.db).await, digests);
 
     let report = f.files.sweep(&f.app_pool, 100).await.expect("sweep");
     assert_eq!((report.removed, report.kept, report.busy), (1, 1, 0));
     assert!(f.store.exists(&kept.content_key()).await.expect("ask the store"));
     assert!(!f.store.exists(&only.content_key()).await.expect("ask the store"));
-    assert!(queued(&f.app_pool).await.is_empty());
+    assert!(queued(&f.db).await.is_empty());
     let download = f.files.download(&mut conn, (user, kept.id)).await.expect("still there");
     assert_eq!(download.content.as_ref(), PDF);
     drop(conn);

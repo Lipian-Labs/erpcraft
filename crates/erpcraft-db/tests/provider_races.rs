@@ -90,7 +90,7 @@ async fn a_directory_set_after_waiting_for_another_change_is_compared_with_what_
     let servers = servers();
     let wanted = directory(&servers, BASE_DN);
     // Only a setting in the directory's own row changes: the provider's row stays as it was.
-    let mut changing = f.db.pool.begin().await.unwrap();
+    let mut changing = f.owner_tx().await;
     let other = NewSignInDirectory { bind_dn: "CN=other,DC=Contoso,DC=com", ..wanted };
     f.owner.set_sign_in_directory_on(&mut changing, (HERE, &other)).await.unwrap();
     let release = async {
@@ -144,11 +144,11 @@ async fn a_directory_changed_and_changed_back_while_a_sign_in_begins_refuses_it(
 #[tokio::test]
 async fn removing_the_provider_waits_for_linking_being_opened_and_closes_it() {
     let f = Fixture::with_provider().await;
-    let mut opening = f.db.pool.begin().await.unwrap();
+    let mut opening = f.owner_tx().await;
     let opened = f.owner.open_provider_link_for_all_on(&mut opening, HERE, A_WEEK).await;
     assert_eq!(opened.unwrap().0, [f.user]);
     let removal = async {
-        let mut tx = f.db.pool.begin().await.unwrap();
+        let mut tx = f.owner_tx().await;
         f.owner.remove_sign_in_provider_on(&mut tx, HERE).await.unwrap();
         tx.commit().await.unwrap();
     };
@@ -164,10 +164,10 @@ async fn removing_the_provider_waits_for_linking_being_opened_and_closes_it() {
 #[tokio::test]
 async fn linking_is_not_opened_for_a_provider_being_removed() {
     let f = Fixture::with_provider().await;
-    let mut removing = f.db.pool.begin().await.unwrap();
+    let mut removing = f.owner_tx().await;
     f.owner.remove_sign_in_provider_on(&mut removing, HERE).await.unwrap();
     let opening = async {
-        let mut tx = f.db.pool.begin().await.unwrap();
+        let mut tx = f.owner_tx().await;
         f.owner.open_provider_link_on(&mut tx, (HERE, f.user), A_WEEK).await
     };
     let release = async {
@@ -183,7 +183,7 @@ async fn linking_is_not_opened_for_a_provider_being_removed() {
 async fn a_code_is_refused_once_its_link_is_gone_even_if_the_user_is_linked_again() {
     let f = Fixture::with_open_link().await;
     let code = f.code_for(&identity(SUBJECT, Some(EMAIL))).await.unwrap();
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     f.owner.remove_provider_link_on(&mut tx, (HERE, f.user)).await.unwrap();
     f.owner.open_provider_link_on(&mut tx, (HERE, f.user), A_WEEK).await.unwrap();
     // The user's next link, to another account, as their next sign-in would make it.

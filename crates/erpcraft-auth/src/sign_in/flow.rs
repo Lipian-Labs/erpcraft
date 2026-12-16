@@ -82,7 +82,7 @@ impl AuthService {
             client_address: request.client_address,
             now,
         };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         lock(&mut tx, &attempt).await?;
         if let Some(refusal) = limit_refusal(&mut tx, &attempt).await? {
             record(&mut tx, &attempt, Outcome::Refused).await?;

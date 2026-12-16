@@ -458,7 +458,7 @@ async fn open_for_her_account(f: &Fixture) {
 
 /// The same, her account looked up with `provider`.
 async fn open_at(f: &Fixture, provider: &SignInProviderSettings) -> Result<(), AuthError> {
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     let target = (HERE, f.user, AccountAt { provider, subject: DIRECTORY_ID });
     f.owner.open_provider_link_for_account_on(&mut tx, target, A_WEEK).await?;
     tx.commit().await.unwrap();
@@ -499,7 +499,7 @@ async fn a_window_for_one_account_links_no_other_with_the_same_mail() {
 async fn opening_for_everybody_keeps_the_account_a_window_is_for() {
     let f = Fixture::with_directory().await;
     open_for_her_account(&f).await;
-    let mut tx = f.db.pool.begin().await.unwrap();
+    let mut tx = f.owner_tx().await;
     f.owner.open_provider_link_for_all_on(&mut tx, HERE, A_WEEK).await.unwrap();
     tx.commit().await.unwrap();
     let taken = f.directory_sign_in_as(&account(OTHER_DIRECTORY_ID, Some(EMAIL))).await;

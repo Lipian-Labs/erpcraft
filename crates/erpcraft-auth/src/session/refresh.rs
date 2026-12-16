@@ -114,9 +114,11 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::Database`].
     pub async fn end_directory_session(&self, session: DirectorySession) -> Result<(), AuthError> {
-        let mut conn = self.pool().acquire().await?;
+        let mut tx = self.begin(session.principal.tenant_id).await?;
         let ended = Session { principal: session.principal, id: session.session_id, ends_at: None };
-        revoke_session(&mut conn, ended, self.now()).await
+        revoke_session(&mut tx, ended, self.now()).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn refresh_step(
@@ -129,7 +131,7 @@ impl AuthService {
             return Err(AuthError::TokenRefused(TokenRefusal::Unknown));
         };
         let now = self.now();
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin(tenant).await?;
         let Some(found) = find_refresh_token(&mut tx, tenant, hash).await? else {
             return Err(AuthError::TokenRefused(TokenRefusal::Unknown));
         };
