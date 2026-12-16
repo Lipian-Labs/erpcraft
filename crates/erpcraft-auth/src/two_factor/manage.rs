@@ -109,7 +109,8 @@ impl AuthService {
         let tenant = principal.tenant_id;
         let mut tx = self.begin(tenant).await?;
         let email = user_email(&mut tx, principal).await?;
-        let mut attempt = Attempt { tenant, email: Some(&email), client_address, now: self.now() };
+        let mut attempt =
+            Attempt { tenant, email: Some(email.as_str()), client_address, now: self.now() };
         lock(&mut tx, &attempt).await?;
         attempt.now = self.now();
         if let Some(refusal) = limit_refusal(&mut tx, &attempt).await? {
@@ -119,7 +120,8 @@ impl AuthService {
         }
         lock_caller(&mut tx, (principal, access_token), attempt.now).await?;
         let factor = SecondFactor { code: Some(code), key };
-        match check_second_factor(&mut tx, principal, factor, attempt.now).await? {
+        let verdict = check_second_factor(&mut tx, principal, factor, attempt.now).await?;
+        match verdict {
             FactorVerdict::Passed(_) => Ok(PassedCode { tx, now: attempt.now }),
             FactorVerdict::NotOn => Err(AuthError::TwoFactorNotOn),
             FactorVerdict::Refused(refusal) => Err(refusal.commit(tx, &attempt).await),
