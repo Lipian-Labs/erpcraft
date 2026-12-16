@@ -42,9 +42,6 @@ pub struct ServerCheck {
 pub enum UserCheck {
     /// No server worked, so nobody was looked up.
     NoServer,
-    /// Not looked up: a server refused the service account, and another bind would count towards
-    /// its lock-out.
-    NotTried,
     /// The search failed.
     Failed(Problem),
     /// What the search found.
@@ -119,7 +116,7 @@ impl CheckReport {
         let user = match &self.user {
             None => true,
             Some(UserCheck::Found(lookup)) => lookup.can_sign_in(),
-            Some(UserCheck::NoServer | UserCheck::NotTried | UserCheck::Failed(_)) => false,
+            Some(UserCheck::NoServer | UserCheck::Failed(_)) => false,
         };
         any_server && user
     }
@@ -135,10 +132,12 @@ impl CheckReport {
     }
 }
 
-/// Every server in turn, then the person at the first that works.
+/// Every server in turn, and the person at the first that works, before the servers after it: one
+/// of those refusing the service account ends the round, and a sign-in would not have got there.
 pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) -> CheckReport {
     let mut servers = Vec::new();
     let mut is_refused = false;
+    let mut user = user_name.map(|_| UserCheck::NoServer);
     for server in &context.directory.servers {
         if is_refused {
             let problem = Some(Problem::NotTried);
@@ -153,16 +152,14 @@ pub(crate) async fn run_check(context: &Context<'_>, user_name: Option<&str>) ->
         let problem =
             timeout(context.total, checked).await.unwrap_or(Some(Problem::TimedOut(Step::Total)));
         is_refused = matches!(problem, Some(Problem::ServiceRefused(_)));
+        if problem.is_none()
+            && user == Some(UserCheck::NoServer)
+            && let Some(name) = user_name
+        {
+            user = Some(check_user_in_time(context, server, name).await);
+        }
         servers.push(ServerCheck { server: server.clone(), problem });
     }
-    let working = servers.iter().find(|server| server.problem.is_none());
-    let user = match (user_name, working) {
-        (None, _) => None,
-        (Some(_), None) => Some(UserCheck::NoServer),
-        // The look-up binds once more, at a server that took the account before.
-        (Some(_), Some(_)) if is_refused => Some(UserCheck::NotTried),
-        (Some(name), Some(server)) => Some(check_user_in_time(context, &server.server, name).await),
-    };
     CheckReport { servers, user }
 }
 

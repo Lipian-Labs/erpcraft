@@ -280,9 +280,9 @@ A tenant has one way to sign in besides passwords: an OpenID Connect provider as
 
 **What to know first.**
 
-- A wrong password typed into ERPCraft counts in the directory's own lock-out too. ERPCraft limits wrong passwords per account and per address as it does for its own passwords; keep the directory's lock-out threshold (in Active Directory, the "Account lockout threshold" of the domain's password policy) higher than that, so ERPCraft turns a guesser away before the directory locks the real person out.
+- A wrong password typed into ERPCraft counts in the directory's own lock-out too. ERPCraft limits wrong passwords per account and per address as it does for its own passwords; keep the directory's lock-out threshold (in Active Directory, the "Account lockout threshold" of the domain's password policy) higher than that, so ERPCraft turns a guesser away before the directory locks the real person out. ERPCraft refuses a name after 5 wrong passwords, but in Active Directory one account has two names that count apart here, `ana` (the same as `EXAMPLE\ana`) and `ana@example.com`: set the threshold above 10.
 - A directory sign-in brings no second factor: it is the password alone. Where two-factor sign-in matters, use an OpenID Connect provider instead.
-- ERPCraft links a directory account to a user by its email (`mail`) the first time, as for a provider. Where people may change their own `mail` in the directory, open linking for one person at a time and for a short while (`--days 1`), never `--all`: otherwise someone could set their `mail` to a colleague's address and be linked to that colleague's user.
+- ERPCraft links a directory account to a user by its email (`mail`) the first time, as for a provider. Where people may change their own `mail` in the directory, open linking for one person at a time and for a short while (`--days 1`), never `--all`: otherwise someone could set their `mail` to a colleague's address and be linked to that colleague's user. They still could while that one window is open, so once the person has signed in, run `check` (step 5) with `--user` and their directory name: it must say they are linked to their own user. If it does not, remove the link. Where you can, stop people from changing their own `mail` first.
 
 **1. A read-only service account.** In Active Directory, create an ordinary user (for example `erpcraft-reader` in a service OU), with a long random password that does not expire, member of no group but Domain Users. It needs only to read people's entries, which Domain Users may by default. In OpenLDAP, FreeIPA or 389 DS, create an entry with a password that may search and read the people below the base (FreeIPA: a system account under `cn=sysaccounts,cn=etc`). It must not be able to change anything.
 
@@ -292,7 +292,7 @@ Besides names, mail and the stable id, it must be able to read the attributes th
 aci: (targetattr = "objectClass || uid || mail || nsUniqueId || nsAccountLock || accountUnlockTime")(version 3.0; acl "ERPCraft reads people"; allow (read, search, compare) userdn="ldap:///cn=erpcraft-reader,dc=example,dc=com";)
 ```
 
-`check` (step 5) says so when 389 DS or FreeIPA hides one of them. OpenLDAP cannot be asked, so look one locked person up there to be sure.
+`check` (step 5) says so when 389 DS or FreeIPA hides one of them, but only for the first server that works, where it looks the person up. Give the account the same permissions on every server. OpenLDAP cannot be asked, so read a locked person's entry as the service account on each server to be sure.
 
 **2. Its password as a file**, in the folder of secrets, as for a client secret:
 

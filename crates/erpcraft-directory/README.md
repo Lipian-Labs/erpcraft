@@ -95,7 +95,7 @@ The crate is `ldap3` without its default features, with `tls-native`: the platfo
 ## Decisions
 
 - **`ldap3` 0.12.1 (MIT or Apache-2.0)** with `tls-native`, the platform's TLS as everywhere else in the workspace. The only maintained async LDAP client for Rust.
-- **The service account's refusal is final**, at a sign-in, a refresh and a `check` (which reports the servers after it as `NotTried`, and looks nobody up then, not even at a server that worked). Trying it at every server would count towards its lock-out once for each.
+- **The service account's refusal is final**, at a sign-in, a refresh and a `check` (which reports the servers after it as `NotTried`, and looks the person up at the first server that works, before any later one can refuse). Trying it at every server would count towards its lock-out once for each.
 - **389 DS's `accountUnlockTime` of `19700101000000Z` counts as locked:** 389 DS writes it for an account locked until an administrator unlocks it, and it is not "in the future".
 - **No IPv6 literal as a server:** a certificate is checked against the name the URL gives, and directories are named by DNS.
 

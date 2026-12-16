@@ -81,20 +81,22 @@ async fn a_refused_service_account_is_not_tried_at_the_next_server() {
 }
 
 #[tokio::test]
-async fn once_a_later_server_refuses_the_service_account_nobody_is_looked_up() {
+async fn a_person_is_looked_up_before_a_later_server_refuses_the_service_account() {
     let first = FakeDirectory::start(FakeKind::ActiveDirectory).await;
     let second = FakeDirectory::start(FakeKind::ActiveDirectory).await;
     first.put(FakeEntry::active(ANA_ID, "ana", ANA_PASSWORD));
     second.refuse_service();
-    let servers = vec![first.server(), second.server()];
+    let third = FakeDirectory::start(FakeKind::ActiveDirectory).await;
+    let servers = vec![first.server(), second.server(), third.server()];
     let directory = directory(FakeKind::ActiveDirectory, Security::Ldaps, servers);
     let access = access([first.ca_pem(), second.ca_pem()].concat());
     let report = client().check(&directory, &access, Some("ana")).await;
     assert_eq!(report.servers[0].problem, None);
     assert_eq!(report.servers[1].problem, Some(Problem::ServiceRefused(49)));
-    assert_eq!(report.user, Some(UserCheck::NotTried));
-    assert_eq!(first.binds(), [FakeDirectory::BIND_DN], "bound once, for the server's own check");
-    assert!(!report.can_sign_in());
+    assert!(third.requests().is_empty(), "nobody binds after a refusal");
+    assert_eq!(found(report.user.clone()).stable_id.as_deref(), Some(ANA_ID));
+    // A sign-in gets its answer at the first server and never asks the second.
+    assert!(report.can_sign_in());
 }
 
 #[tokio::test]
