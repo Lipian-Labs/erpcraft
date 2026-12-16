@@ -15,3 +15,9 @@ CREATE TABLE "other" (
     UNIQUE ("tenant_id", "name"),
     FOREIGN KEY ("tenant_id") REFERENCES "tenants" ("id")
 );
+
+ALTER TABLE "other" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "other"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());

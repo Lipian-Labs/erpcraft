@@ -19,6 +19,12 @@ CREATE TABLE "currency" (
     UNIQUE ("tenant_id", "code")
 );
 
+ALTER TABLE "currency" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "currency"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
+
 CREATE TABLE "company" (
     "tenant_id" BIGINT NOT NULL,
     "id" BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -42,6 +48,12 @@ CREATE TABLE "company" (
     UNIQUE ("tenant_id", "company_name"),
     UNIQUE ("tenant_id", "abbr")
 );
+
+ALTER TABLE "company" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "company"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
 
 CREATE TABLE "account" (
     "tenant_id" BIGINT NOT NULL,
@@ -69,6 +81,12 @@ CREATE TABLE "account" (
     CHECK ("balance_must_be" IN ('Debit', 'Credit'))
 );
 
+ALTER TABLE "account" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "account"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
+
 CREATE TABLE "mode_of_payment" (
     "tenant_id" BIGINT NOT NULL,
     "id" BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -85,6 +103,12 @@ CREATE TABLE "mode_of_payment" (
     CHECK ("type" IN ('Cash', 'Bank', 'General', 'Phone'))
 );
 
+ALTER TABLE "mode_of_payment" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "mode_of_payment"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
+
 CREATE TABLE "mode_of_payment__accounts" (
     "tenant_id" BIGINT NOT NULL,
     "parent" BIGINT NOT NULL,
@@ -94,6 +118,12 @@ CREATE TABLE "mode_of_payment__accounts" (
     PRIMARY KEY ("tenant_id", "parent", "idx"),
     FOREIGN KEY ("tenant_id", "parent") REFERENCES "mode_of_payment" ("tenant_id", "id") ON DELETE CASCADE
 );
+
+ALTER TABLE "mode_of_payment__accounts" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "mode_of_payment__accounts"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
 
 ALTER TABLE "company" ADD FOREIGN KEY ("tenant_id", "default_currency")
     REFERENCES "currency" ("tenant_id", "id");

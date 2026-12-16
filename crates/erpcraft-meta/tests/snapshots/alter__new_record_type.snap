@@ -15,5 +15,11 @@ CREATE TABLE "warehouse" (
     UNIQUE ("tenant_id", "default_item")
 );
 
+ALTER TABLE "warehouse" ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "tenant_isolation" ON "warehouse"
+    USING ("tenant_id" = current_tenant_id())
+    WITH CHECK ("tenant_id" = current_tenant_id());
+
 ALTER TABLE "warehouse" ADD FOREIGN KEY ("tenant_id", "default_item")
     REFERENCES "item" ("tenant_id", "id");

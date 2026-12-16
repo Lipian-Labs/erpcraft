@@ -2,7 +2,7 @@
 
 The record-type engine (prototype). A record type (company, account, mode of payment) is described once as data; this crate checks a set of them against each other and generates, as pure functions:
 
-- **Postgres DDL** (`create_tables`): one table per standalone record type, one per table field, with primary keys, `NOT NULL`, `UNIQUE`, `CHECK` and foreign keys;
+- **Postgres DDL** (`create_tables`): one table per standalone record type, one per table field, with primary keys, `NOT NULL`, `UNIQUE`, `CHECK`, foreign keys and the row-level security that keeps each tenant to its own rows;
 - **the migration between two versions of a schema** (`alter_tables`): the `CREATE`, `ALTER` and `DROP TABLE` statements that turn the tables of the old definitions into those of the new ones, on a database that already holds rows;
 - **a REST route description** (`routes`): `/api/v1/<plural>`, one record by name at `/api/v1/<plural>/{name}` and by id at `/api/v1/<plural>/by-id/{id}`, with method, operation and success status, plus the link fields to resolve between name and id, for `erpcraft-server` (Axum) to mount later; the server resolves `{name}` to the record's id within the tenant. A single record type has only `GET` and `PUT` on `/api/v1/<name>`;
 - **list and form view descriptions** (`list_view`, `form_view`): columns, sections and fields, serialisable to JSON for the generic GPUI screens.
@@ -20,7 +20,7 @@ Change the definition, never the generated output (`.claude/skills/erpcraft-sche
 | `src/schema.rs` | `Schema::new`: every check on a set of definitions; the generators accept only a `Schema` |
 | `src/ident.rs` | `SqlIdent`, the only way a name reaches SQL, and string-literal quoting |
 | `src/error.rs` | `MetaError`, one variant per refusal |
-| `src/ddl.rs` | `create_tables`: Postgres DDL |
+| `src/ddl.rs` | `create_tables`: Postgres DDL, each table followed by its row-level security; `TENANTS_TABLE`, `CURRENT_TENANT_FUNCTION` and `ISOLATION_POLICY`, the names it takes from `erpcraft-db` |
 | `src/routes.rs` | `routes`: the REST route description |
 | `src/views.rs` | `list_view`, `form_view`: the UI descriptions |
 | `src/alter/mod.rs` | The migration between two schemas: declares the files below and re-exports `alter_tables` and its options |
@@ -59,6 +59,7 @@ The snapshots are output generated from the ported definitions, so they are GPL-
 ## How the generated schema is shaped
 
 - **Every table is per tenant** (`docs/plan.md`, rule 4): `tenant_id BIGINT NOT NULL` leads every key, `UNIQUE` is unique per tenant, and links are composite foreign keys on `(tenant_id, column)`, so a record cannot link into another tenant. Every standalone table's `tenant_id` references `tenants (id)` (`TENANTS_TABLE`), which `erpcraft-db` creates before any record type, so no record belongs to a tenant that does not exist.
+- **Every table keeps to its tenant in Postgres too** (`docs/plan.md`, "Tenant isolation"): each generated table, standalone, single or child, and each new one in a migration from `alter_tables`, is followed by `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` and the policy `tenant_isolation` (`ISOLATION_POLICY`) for every command, `USING` and `WITH CHECK` `("tenant_id" = current_tenant_id())`. `current_tenant_id()` (`CURRENT_TENANT_FUNCTION`) is the tenant the transaction acts for, which `erpcraft-db` creates (`20261227090000_tenant_isolation.sql`); with none, no row is visible or writable. Row-level security is enabled, not forced, so the tables' owner (migrations, the set-up program) is exempt. A record type added later gets the policy without anyone remembering it; the tables of migrations older than that one were given it by that migration.
 - **Records are keyed by a numeric id** (`docs/plan.md`, "Records are keyed by numeric id"): `id BIGINT GENERATED ALWAYS AS IDENTITY`, `PRIMARY KEY (tenant_id, id)`. The ledger is insert-only, so anything it points at needs a key that never changes.
 - **`name` stays** (`VARCHAR(140) NOT NULL`, `UNIQUE (tenant_id, name)`), set by the naming rule (a required data field, a numbering series, or the module's own code) and renamable. The API, the UI and the differential tests keep using names; the server turns them into ids at the edge. `id` is reserved like `name`, so no field may use it.
 - **Single record types** (`RecordKind::Single`, Frappe's `issingle`) hold exactly one record per tenant, such as a tenant's settings. Their table has no `id` and no `name`: `tenant_id` alone is the primary key (and references `tenants (id)`), and their fields become columns as for a standalone type, links included. Nothing can link to a single and it has no table fields (child rows are keyed by their parent's id), no unique fields and no plural; it has a form view but no list view, and only `GET` and `PUT` routes. Making the one row for each tenant, with defaults for the required fields, is the migration's job, as the engine has no column defaults yet.
