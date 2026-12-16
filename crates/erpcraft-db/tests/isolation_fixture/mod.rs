@@ -12,7 +12,7 @@
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// The per-tenant tables [`seed`] gives rows, sorted, with the column that holds their tenant.
-pub const SEEDED: [(&str, &str); 33] = [
+pub const SEEDED: [(&str, &str); 35] = [
     ("access_tokens", "tenant_id"),
     ("agent_keys", "tenant_id"),
     ("api_idempotency_keys", "tenant_id"),
@@ -41,6 +41,8 @@ pub const SEEDED: [(&str, &str); 33] = [
     ("sign_in_providers", "tenant_id"),
     ("tenant_settings", "tenant_id"),
     ("tenants", "id"),
+    ("two_factor_recovery_codes", "tenant_id"),
+    ("two_factor_secrets", "tenant_id"),
     ("user", "tenant_id"),
     ("user__roles", "tenant_id"),
     ("user_passwords", "tenant_id"),
@@ -172,8 +174,9 @@ const ISSUER: &str = "ldap:dc=example,dc=com";
 /// password, a session and its tokens, keys and attempts, a role and a user permission, a
 /// counter, a balanced journal, an audit row and a security event, an attachment and a sweep
 /// entry, an idempotency key, a directory provider with its directory, a local administrator,
-/// a link and its window, a sign-in and a code under way, and two directory sign-ins under way,
-/// one of them begun five minutes ago.
+/// a link and its window, a sign-in and a code under way, two directory sign-ins under way, one
+/// of them begun five minutes ago, and a confirmed second factor with one recovery code (after the
+/// session, which the second factor would otherwise refuse).
 pub async fn seed(pool: &PgPool, tenant: i64) {
     sqlx::raw_sql(AssertSqlSafe(seed_sql(tenant)))
         .execute(pool)
@@ -273,8 +276,8 @@ fn books_sql(refs: &Refs) -> String {
 }
 
 /// A directory provider with its directory, a local administrator, a link and its window, a
-/// sign-in and a code under way, and two directory sign-ins under way, one begun five minutes
-/// ago.
+/// sign-in and a code under way, two directory sign-ins under way, one begun five minutes ago, and
+/// a confirmed second factor with one recovery code.
 fn sign_in_sql(refs: &Refs) -> String {
     let Refs { tenant: t, user, .. } = refs;
     format!(
@@ -299,6 +302,12 @@ fn sign_in_sql(refs: &Refs) -> String {
                    now() + interval '30 seconds'); \
          INSERT INTO directory_sign_ins (tenant_id, user_name, client_address, started_at) \
            VALUES ({t}, 'seed', '127.0.0.1', now()), \
-                  ({t}, 'stale', '127.0.0.1', now() - interval '5 minutes');"
+                  ({t}, 'stale', '127.0.0.1', now() - interval '5 minutes'); \
+         INSERT INTO two_factor_secrets \
+             (tenant_id, user_id, salt, key_id, created_at, confirmed_at, last_used_step) \
+           VALUES ({t}, {user}, sha256('salt'::bytea), substr(sha256('key'::bytea), 1, 8), \
+                   now(), now(), 1); \
+         INSERT INTO two_factor_recovery_codes (tenant_id, user_id, code_hash, created_at) \
+           VALUES ({t}, {user}, sha256('recovery code'::bytea), now());"
     )
 }
