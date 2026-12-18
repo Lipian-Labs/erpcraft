@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{ChangeKind, NoticeLevel};
+use crate::{ChangeKind, NoticeLevel, Request};
 
 use super::super::screen::{Change, Next};
 use super::super::status::{Ask, Purpose};
@@ -92,6 +92,18 @@ impl FormScreen {
 
     /// The form is open again after Back: it reads its record if it went out of date.
     pub(in super::super) fn arrive(&mut self) -> Option<Ask> {
+        self.refresh_if_stale()
+    }
+
+    /// Loads again what a refusal kept from loading: the description if it has not come, else
+    /// the stored record, by the stale rules (not over drafts, which stay for Save; a write
+    /// whose outcome is not known stays so: nothing is given up for the person).
+    pub(in super::super) fn load_again(&mut self) -> Option<Ask> {
+        if self.description.is_none() {
+            let describe = Request::Describe { record_type: self.record_type.clone() };
+            return Some(Ask::new(Purpose::Describe, describe));
+        }
+        self.mark_stale();
         self.refresh_if_stale()
     }
 

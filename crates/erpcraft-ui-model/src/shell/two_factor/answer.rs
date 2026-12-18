@@ -22,8 +22,8 @@ type Outcome = Result<Answer, Failure>;
 struct CodeTexts {
     /// A wrong, used or old code (`SECOND_FACTOR_INVALID`).
     wrong: &'static str,
-    /// The state moved on meanwhile (`CONFLICT`).
-    conflict: &'static str,
+    /// What the status read after a conflict (`CONFLICT`: the state moved on meanwhile) is for.
+    conflict: Follow,
     /// The server cannot check a code from the app now (`UNAVAILABLE`).
     unavailable: &'static str,
     /// What the status read after a lost answer is for.
@@ -33,21 +33,21 @@ struct CodeTexts {
 /// The confirm's texts.
 const CONFIRM: CodeTexts = CodeTexts {
     wrong: text::CONFIRM_CODE_REFUSED,
-    conflict: text::SET_UP_CONFLICT,
+    conflict: Follow::Say(text::SET_UP_CONFLICT),
     unavailable: text::UNAVAILABLE_CONFIRM,
     unknown: Follow::ConfirmUnknown,
 };
 /// The texts of new recovery codes.
 const NEW_CODES: CodeTexts = CodeTexts {
     wrong: text::CODE_REFUSED,
-    conflict: text::ALREADY_OFF,
+    conflict: Follow::Say(text::ALREADY_OFF),
     unavailable: text::UNAVAILABLE_CODE,
     unknown: Follow::NewCodesUnknown,
 };
 /// The texts of turning the factor off.
 const TURN_OFF: CodeTexts = CodeTexts {
     wrong: text::CODE_REFUSED,
-    conflict: text::ALREADY_OFF,
+    conflict: Follow::TurnOffConflict,
     unavailable: text::UNAVAILABLE_CODE,
     unknown: Follow::Say(text::TURN_OFF_UNKNOWN),
 };
@@ -72,7 +72,9 @@ impl TwoFactorScreen {
                 Purpose::ConfirmTwoFactor | Purpose::NewRecoveryCodes,
                 Ok(Answer::RecoveryCodes(codes)),
             ) => {
+                // The factor is on: the person may leave.
                 self.state = State::Codes(codes);
+                self.may_leave = true;
                 self.code = Secret::default();
                 Next::Stay(None)
             }
@@ -104,6 +106,8 @@ impl TwoFactorScreen {
             _ => State::Off(status),
         };
         self.code = Secret::default();
+        // Back would lead only to requests the server refuses.
+        self.may_leave = status.is_on || !status.is_required;
         let is_on = matches!(self.state, State::On(_));
         let said = match follow {
             Some(Follow::Say(said)) => said,
@@ -114,6 +118,9 @@ impl TwoFactorScreen {
             Some(Follow::NewCodesUnknown) => text::NEW_CODES_UNKNOWN_OFF,
             Some(Follow::TurnedOff) if is_on => text::TURNED_ON_AGAIN,
             Some(Follow::TurnedOff) => return self.status.info(text::TURNED_OFF),
+            Some(Follow::TurnOffConflict) if is_on && status.is_required => text::TURN_OFF_REQUIRED,
+            Some(Follow::TurnOffConflict) if is_on => text::TURN_OFF_CONFLICT_ON,
+            Some(Follow::TurnOffConflict) => text::ALREADY_OFF,
             None => return,
         };
         self.status.error(said);
@@ -168,7 +175,7 @@ impl TwoFactorScreen {
                     self.code = Secret::default();
                     self.say(texts.wrong)
                 }
-                ErrorCode::Conflict => self.read_again(Follow::Say(texts.conflict)),
+                ErrorCode::Conflict => self.read_again(texts.conflict),
                 ErrorCode::Unavailable => self.read_again(Follow::Say(texts.unavailable)),
                 _ => self.say_message(&error),
             },

@@ -190,6 +190,19 @@ impl Screen {
         }
     }
 
+    /// The screen is open again after the two-factor screen the shell opened in place of its
+    /// request, refused for a factor the organisation requires: it loads again what that kept
+    /// from loading (home its record types, a list its description or first page, a form its
+    /// description or record), rather than show the refusal.
+    pub(super) fn load_again(&mut self) -> Option<Ask> {
+        match self {
+            Self::Home(home) => Some(home.load_again()),
+            Self::List(list) => list.load_again(),
+            Self::Form(form) => form.load_again(),
+            Self::SignIn(_) | Self::TwoFactor(_) => None,
+        }
+    }
+
     /// The change feed lost track while the screen was in the history: a list or form counts
     /// itself out of date, and acts on it when Back returns to it.
     pub(super) fn mark_out_of_date(&mut self) {

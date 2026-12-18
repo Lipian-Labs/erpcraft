@@ -70,8 +70,14 @@ impl HomeScreen {
             return Err(CommandError::NotAvailable(action));
         }
         self.status.notice = None;
+        Ok(Next::Stay(Some(self.load_again())))
+    }
+
+    /// Asks for the record types again: on Reload, and on coming back from the two-factor
+    /// screen the shell opened in place of a read refused for a factor not set up.
+    pub(super) fn load_again(&mut self) -> Ask {
         self.load = RowsLoad::Pending;
-        Ok(Next::Stay(Some(Ask::new(Purpose::RecordTypes, Request::RecordTypes))))
+        Ask::new(Purpose::RecordTypes, Request::RecordTypes)
     }
 
     /// Opens a record type: its list, or its one record's form for a single record type. Its

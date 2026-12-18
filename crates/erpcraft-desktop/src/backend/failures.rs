@@ -302,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn a_factor_the_organisation_requires_is_the_servers_refusal_and_keeps_the_session() {
+        // The screens open the two-factor set-up on this refusal; the session must go on.
+        let cause = api_error(403, ErrorCode::SecondFactorSetupRequired);
+        let expected = refused(ErrorCode::SecondFactorSetupRequired);
+        assert!(!needs_refresh(&cause));
+        for kind in [Kind::Read, Kind::Write, Kind::Change] {
+            assert_eq!(call_failure(&cause, kind), expected, "{kind:?}");
+        }
+        let list = Request::List { path: "companies".to_owned(), cursor: None };
+        assert_eq!(resent_failure(&cause, &list), expected);
+        assert_eq!(refresh_failure(&cause), expected);
+    }
+
+    #[test]
     fn a_refresh_that_needs_a_new_sign_in_signs_out() {
         for cause in [
             ClientError::RefreshSpent,

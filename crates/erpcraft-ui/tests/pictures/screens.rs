@@ -15,7 +15,7 @@ use crate::snapshots::{
 };
 
 /// Every screen, under the name its pictures' files start with.
-pub fn all() -> [(&'static str, Snapshot); 7] {
+pub fn all() -> [(&'static str, Snapshot); 8] {
     [
         ("sign-in", sign_in()),
         ("sign-in-provider", sign_in_with_provider()),
@@ -24,6 +24,7 @@ pub fn all() -> [(&'static str, Snapshot); 7] {
         ("list", list()),
         ("form", form()),
         ("two-factor", two_factor()),
+        ("two-factor-required", two_factor_required()),
     ]
 }
 
@@ -195,6 +196,32 @@ fn two_factor() -> Snapshot {
         actions: vec![
             action(Action::ConfirmTwoFactor, "Turn on", false),
             action(Action::Cancel, "Cancel", true),
+        ],
+    }
+}
+
+/// The two-factor screen as the shell opens it by itself when the person's organisation requires
+/// the factor and theirs is off: why they are here, the password a set-up needs still to type
+/// (so Set up waits), and Sign out; no Back until the factor is on.
+fn two_factor_required() -> Snapshot {
+    let password = FieldState {
+        required: true,
+        secret: true,
+        ..field("password", "Password", FieldKind::Data { max_length: 128 })
+    };
+    Snapshot {
+        route: Route::TwoFactor,
+        title: "Two-factor sign-in".to_owned(),
+        busy: false,
+        notice: Some(Notice {
+            level: NoticeLevel::Info,
+            text: "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in will then also ask for a code from an authenticator app on your phone. Enter your password and choose Set up.".to_owned(),
+        }),
+        sections: vec![SectionState { label: None, fields: vec![password] }],
+        table: None,
+        actions: vec![
+            action(Action::SetUpTwoFactor, "Set up", false),
+            action(Action::SignOut, "Sign out", true),
         ],
     }
 }

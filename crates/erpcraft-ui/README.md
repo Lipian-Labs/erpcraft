@@ -24,7 +24,7 @@ ERPCraft's screens drawn with GPUI, through GPUI Kit (`gpui-kit = "=0.13.0"`; `d
 
 ## Pictures of the screens
 
-`tests/pictures/` draws the sign-in form (with a password only, with a provider put first, and waiting for the browser), the home, list and form screens and the two-factor screen with its secret, its address and the address's QR code shown, in the light and the dark theme, without a display, and saves each as a PNG to look at: `<screen>-<theme>.png` (`sign-in`, `sign-in-provider`, `sign-in-browser`, `home`, `list`, `form`, `two-factor`; `light`, `dark`), fourteen files. Each is the real `Screens` view on a fixed snapshot, in a window of 1024 by 768 logical pixels drawn at twice that size, so a file is 2048 by 1536 pixels.
+`tests/pictures/` draws the sign-in form (with a password only, with a provider put first, and waiting for the browser), the home, list and form screens the two-factor screen with its secret, its address and the address's QR code shown, and the two-factor screen as it opens when the organisation requires the factor, in the light and the dark theme, without a display, and saves each as a PNG to look at: `<screen>-<theme>.png` (`sign-in`, `sign-in-provider`, `sign-in-browser`, `home`, `list`, `form`, `two-factor`, `two-factor-required`; `light`, `dark`), sixteen files. Each is the real `Screens` view on a fixed snapshot, in a window of 1024 by 768 logical pixels drawn at twice that size, so a file is 2048 by 1536 pixels.
 
 ```sh
 cargo test -p erpcraft-ui --test pictures
@@ -65,7 +65,7 @@ sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-d
 | `tests/screens/lists.rs` | Lists: rows and opening one, a table with no rows while loading, once empty, and after a failed load, and a table with more rows |
 | `tests/snapshots/mod.rs` | The hand-written snapshots (a company's form, the list of companies, the sign-in form, with a provider and waiting for the browser) and their helpers, included by `tests/screens` and `tests/pictures` |
 | `tests/pictures/main.rs` | The pictures' program: the folder, drawing each screen in each theme, the blank check, saving |
-| `tests/pictures/screens.rs` | The seven screens pictured, as the screen model would give them |
+| `tests/pictures/screens.rs` | The eight screens pictured, as the screen model would give them |
 | `tests/pictures/fixed.rs` | The model that shows one snapshot and the backend that is never asked |
 | `tests/pictures/error.rs` | `PictureError`: why the pictures could not be made, worded to be read |
 

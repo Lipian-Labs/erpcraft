@@ -189,6 +189,16 @@ impl ListScreen {
         self.stale = true;
     }
 
+    /// Loads again what a refusal kept from loading: the description if it has not come, else
+    /// the first page.
+    pub(super) fn load_again(&mut self) -> Option<Ask> {
+        if self.description.is_none() {
+            return Some(self.describe());
+        }
+        self.stale = true;
+        self.refresh_if_stale()
+    }
+
     /// Drops a deleted record's row.
     pub(super) fn remove_row(&mut self, name: &str) {
         self.rows.retain(|row| row.key != name);

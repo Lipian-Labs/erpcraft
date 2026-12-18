@@ -45,11 +45,15 @@ impl TwoFactorScreen {
         }
     }
 
-    /// Back (not while a change is out, so its answer is not lost), the state's own actions,
-    /// and Sign out.
+    /// Back (not while a change is out, so its answer is not lost; not listed while the person
+    /// may not leave, the factor being required and off), the state's own actions (no Turn off
+    /// while the factor is required), and Sign out.
     pub(in super::super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
-        let mut actions = vec![offer(Action::Back, !self.change_out(), busy)];
+        let mut actions = Vec::new();
+        if self.may_leave {
+            actions.push(offer(Action::Back, !self.change_out(), busy));
+        }
         let has_code = self.typed().is_some();
         match &self.state {
             State::Loading => {}
@@ -70,7 +74,9 @@ impl TwoFactorScreen {
             }
             State::On(_) => {
                 actions.push(offer(Action::NewRecoveryCodes, has_code, busy));
-                actions.push(offer(Action::TurnOffTwoFactor, has_code, busy));
+                if self.may_turn_off() {
+                    actions.push(offer(Action::TurnOffTwoFactor, has_code, busy));
+                }
             }
         }
         actions.push(offer(Action::SignOut, true, busy));
@@ -145,28 +151,49 @@ impl TwoFactorScreen {
     fn state_notice(&self) -> Option<Notice> {
         let said = match &self.state {
             State::Loading | State::Failed => return None,
-            State::Off(status) if !status.is_available => text::OFF_UNAVAILABLE,
-            State::Off(_) => match self.way {
-                SignInWay::Password => text::OFF_WITH_PASSWORD,
-                SignInWay::Directory { .. } => text::OFF_WITH_DIRECTORY,
-                SignInWay::Browser if self.asks_password => text::OFF_WITH_PASSWORD,
-                SignInWay::Browser => text::OFF_WITH_BROWSER,
-            },
+            State::Off(status) => self.off_text(*status),
             State::SettingUp { .. } => text::SET_UP_BEGUN,
             State::Codes(_) => text::CODES_SHOWN,
             State::On(status) => return Some(on_notice(*status)),
         };
         Some(Notice { level: NoticeLevel::Info, text: said.to_owned() })
     }
+
+    /// What the off state says: whether the organisation requires the factor, whether the server
+    /// can set it up, and what to type for the way the person signed in.
+    fn off_text(&self, status: TwoFactorStatus) -> &'static str {
+        let password = match self.way {
+            SignInWay::Password => true,
+            SignInWay::Directory { .. } => return directory_off_text(status),
+            SignInWay::Browser => self.asks_password,
+        };
+        match (status.is_available, status.is_required, password) {
+            (false, false, _) => text::OFF_UNAVAILABLE,
+            (false, true, _) => text::REQUIRED_OFF_UNAVAILABLE,
+            (true, false, true) => text::OFF_WITH_PASSWORD,
+            (true, false, false) => text::OFF_WITH_BROWSER,
+            (true, true, true) => text::REQUIRED_OFF_WITH_PASSWORD,
+            (true, true, false) => text::REQUIRED_OFF_WITH_BROWSER,
+        }
+    }
+}
+
+/// What the off state says to a person who signed in through a directory.
+fn directory_off_text(status: TwoFactorStatus) -> &'static str {
+    match (status.is_available, status.is_required) {
+        (false, false) => text::OFF_UNAVAILABLE,
+        (false, true) => text::REQUIRED_OFF_UNAVAILABLE,
+        (true, false) => text::OFF_WITH_DIRECTORY,
+        (true, true) => text::REQUIRED_OFF_WITH_DIRECTORY,
+    }
 }
 
 /// What the screen says while the factor is on: an error when the recovery codes are running
 /// out, so it is not missed.
 fn on_notice(status: TwoFactorStatus) -> Notice {
-    let left = status.recovery_codes_left;
-    let few = left <= FEW_RECOVERY_CODES;
+    let few = status.recovery_codes_left <= FEW_RECOVERY_CODES;
     let level = if few { NoticeLevel::Error } else { NoticeLevel::Info };
-    Notice { level, text: text::on_notice(left, few, status.is_available) }
+    Notice { level, text: text::on_notice(status, few) }
 }
 
 /// A read-only text field showing `value`: the secret, its address or the recovery codes. Not
