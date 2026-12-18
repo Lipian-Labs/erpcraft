@@ -1,0 +1,9 @@
+---
+source: crates/erpcraft-meta/tests/alter_renames.rs
+expression: "alter_with(old, new, &options)"
+---
+ALTER TABLE "item" ADD COLUMN "sku" VARCHAR(20);
+
+UPDATE "item" SET "sku" = "code";
+
+ALTER TABLE "item" ALTER COLUMN "sku" SET NOT NULL;

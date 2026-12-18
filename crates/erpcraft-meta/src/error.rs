@@ -314,7 +314,7 @@ pub enum MetaError {
     /// A field becomes `NOT NULL` on a table that may hold rows, and no value was given for them.
     #[error(
         "field `{record_type}.{field}` becomes NOT NULL on a table that may already hold rows: \
-         give a default or a backfill value for it in the alter options"
+         give a default, a backfill value or a column to copy for it in the alter options"
     )]
     MissingFill {
         /// The record type that holds the field.
@@ -352,6 +352,17 @@ pub enum MetaError {
     /// A lossy change was allowed that the migration does not make.
     #[error("{0} was allowed, but this migration does not make that change")]
     UnusedAllow(crate::alter::DataLoss),
+
+    /// A rename in the alter options does not fit the two schemas: its old name is not in the old
+    /// schema, its new name not in the new one, a name it uses is still held by something else, or
+    /// another rename uses the same name.
+    #[error("the rename of {rename} {reason}")]
+    InvalidRename {
+        /// The rename as given.
+        rename: crate::alter::Rename,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
 
     /// A change between two schemas that no migration can be generated for.
     #[error("record type `{record_type}`: {change}, which cannot be generated as a migration")]

@@ -30,7 +30,7 @@ mod schema;
 mod single;
 mod views;
 
-pub use alter::{AlterOptions, DataLoss, Fill, FillValue, Literal, alter_tables};
+pub use alter::{AlterOptions, DataLoss, Fill, FillValue, Literal, Rename, alter_tables};
 pub use ddl::{CURRENT_TENANT_FUNCTION, ISOLATION_POLICY, TENANTS_TABLE, create_tables};
 pub use definition::{
     DEFAULT_DATA_LENGTH, Field, FieldKind, NamingRule, RecordKind, RecordType, Section,
