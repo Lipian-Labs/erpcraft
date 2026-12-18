@@ -23,7 +23,9 @@
 //! - Two-factor sign-in (part of #23, `two_factor`): a user may turn on a code from an
 //!   authenticator app, with ten recovery codes; a password or a directory's password then starts
 //!   no session without one. The secret is derived from a key the servers keep
-//!   ([`TwoFactorKey`]) and never stored.
+//!   ([`TwoFactorKey`]) and never stored. A tenant may require it of its administrators or of
+//!   everyone ([`TwoFactorRule`]): a person it covers whose factor is off may then use a session
+//!   for nothing but turning it on ([`AuthenticatedSession`]), and may not turn it off.
 //!
 //! Every call names the tenant, and tokens are looked up by `(tenant_id, hash)`, so another
 //! tenant's token is refused as unknown. Behind that, Postgres's row-level security (#21) shows a
@@ -72,10 +74,10 @@ pub use provider::{
     StartedProviderSignIn, SubjectClaim,
 };
 pub use service::AuthService;
-pub use session::SessionTokens;
+pub use session::{AuthenticatedSession, SessionTokens};
 pub use sign_in::{CurrentPassword, PasswordCheck, PendingRefusal, SignIn, VerifiedPassword};
 pub use tenant_scope::{begin_for_tenant, set_tenant};
 pub use two_factor::{
     BeginTwoFactor, RecoveryCodes, SecondFactor, SetupProof, TwoFactorKey, TwoFactorKeyError,
-    TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
+    TwoFactorRule, TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
 };

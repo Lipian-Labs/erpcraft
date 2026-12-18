@@ -8,6 +8,7 @@ mod refresh;
 mod revoke;
 pub(crate) mod status;
 
+pub use access::AuthenticatedSession;
 pub use issue::SessionTokens;
 pub(crate) use issue::{SessionStart, StartedWith, start_session};
 pub(crate) use revoke::{
