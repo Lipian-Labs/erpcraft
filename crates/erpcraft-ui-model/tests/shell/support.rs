@@ -478,9 +478,15 @@ pub fn at_two_factor(way: Way, status: TwoFactorStatus) -> Shell {
     shell
 }
 
-/// Off, and the server can set it up.
+/// Off, and the server can set it up; as a server too old to name the set-up's proof says it.
 pub fn off() -> TwoFactorStatus {
-    TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true, is_required: false }
+    TwoFactorStatus {
+        is_on: false,
+        recovery_codes_left: 0,
+        is_available: true,
+        is_required: false,
+        setup_proof: None,
+    }
 }
 
 /// On, with `left` recovery codes, and the server can check codes from the app.
@@ -490,14 +496,16 @@ pub fn on(left: u32) -> TwoFactorStatus {
         recovery_codes_left: left,
         is_available: true,
         is_required: false,
+        setup_proof: None,
     }
 }
 
-/// The secret a set-up answers with.
+/// The secret a set-up answers with, from a server too old to give the set-up an id.
 pub fn app_secret() -> TwoFactorSecret {
     TwoFactorSecret {
         secret: "JBSWY3DPEHPK3PXP".to_owned(),
         otpauth_uri: "otpauth://totp/ERPCraft:ana?secret=JBSWY3DPEHPK3PXP".to_owned(),
+        setup_id: None,
     }
 }
 

@@ -2,14 +2,18 @@
 //! [`two_factor_routes`]: the five routes of a person's own two-factor sign-in, each a thin call
 //! into erpcraft-auth, mounted behind the record gate (`crate::app`), with [`Caller`] on top:
 //!
-//! - `GET /api/v1/two-factor`: whether the factor is on, the recovery codes left, and whether this
-//!   server has its key (`is_available`).
+//! - `GET /api/v1/two-factor`: whether the factor is on, the recovery codes left, whether this
+//!   server has its key (`is_available`), whether the organisation requires it, and which
+//!   password a set-up needs (`setup_proof`: `password`, `directory` or `none`).
 //! - `POST /api/v1/two-factor/setup`: `{ user_name?, current_password? }` gives the secret, in
 //!   base32 and as an `otpauth://` address. The password is the one the person signs in with:
 //!   ERPCraft's own, or their directory's, with the name they have there (`user_name`), which the
 //!   directory checks. Needs the key: without it `UNAVAILABLE`, before a password is looked at.
-//! - `POST /api/v1/two-factor/confirm`: `{ code }`, the app's first code, turns the factor on,
-//!   ends the person's other sessions and gives the ten recovery codes.
+//!   The answer carries the set-up's id (`setup_id`).
+//! - `POST /api/v1/two-factor/confirm`: `{ code, setup_id? }`, the app's first code, turns the
+//!   factor on, ends the person's other sessions and gives the ten recovery codes. A `setup_id`
+//!   that is not the pending set-up's is refused as `409 CONFLICT`, with a detail on `setup_id`,
+//!   before the code is looked at; without one the pending set-up is confirmed, as before.
 //! - `POST /api/v1/two-factor/recovery-codes`: `{ code }`, from the app or a recovery code, gives
 //!   ten new recovery codes; the old ones stop working.
 //! - `POST /api/v1/two-factor/disable`: `{ code }`, either kind, turns the factor off; `204`.
@@ -27,8 +31,9 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use erpcraft_api::{
     RecoveryCodes, TWO_FACTOR_CONFIRM_PATH, TWO_FACTOR_DISABLE_PATH, TWO_FACTOR_PATH,
-    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest, TwoFactorSetup,
-    TwoFactorSetupRequest, TwoFactorStatus,
+    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest,
+    TwoFactorConfirmRequest, TwoFactorSetup, TwoFactorSetupProof, TwoFactorSetupRequest,
+    TwoFactorStatus,
 };
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{
@@ -48,7 +53,7 @@ use crate::respond::{ServerError, chain, empty_response, error_response, ok_resp
 
 /// The text of a body that is not the JSON object the route takes.
 const NOT_THIS_ROUTES_JSON: &str = "The body is not the JSON object this route takes: \
-     { \"code\": \"...\" }, or for setting up { \"current_password\": \"...\" }, with \"user_name\" for a directory, or {}.";
+     { \"code\": \"...\" } (with \"setup_id\" to confirm), or for setting up { \"current_password\": \"...\" }, with \"user_name\" for a directory, or {}.";
 
 /// The five routes.
 pub(crate) fn two_factor_routes() -> Router<AppState> {
@@ -123,7 +128,17 @@ async fn status_of(state: &AppState, caller: &Caller) -> Result<TwoFactorStatus,
         recovery_codes_left: status.recovery_codes_left,
         is_available: status.is_available,
         is_required: status.is_required,
+        setup_proof: Some(wire_proof(status.setup_proof)),
     })
+}
+
+/// erpcraft-auth's set-up proof as the wire names it.
+const fn wire_proof(proof: SetupProof) -> TwoFactorSetupProof {
+    match proof {
+        SetupProof::Password => TwoFactorSetupProof::Password,
+        SetupProof::Directory => TwoFactorSetupProof::Directory,
+        SetupProof::Nothing => TwoFactorSetupProof::Nothing,
+    }
 }
 
 /// Begins setting the factor up: the key first, then erpcraft-auth (the current password, the
@@ -157,6 +172,7 @@ async fn set_up(
     Ok(TwoFactorSetup {
         secret: setup.secret_base32().to_owned(),
         otpauth_uri: setup.otpauth_uri().to_owned(),
+        setup_id: Some(setup.setup_id().to_owned()),
     })
 }
 
@@ -192,7 +208,7 @@ async fn use_code(
     caller: &Caller,
     (body, what): (Result<Bytes, BytesRejection>, Use),
 ) -> Result<Option<RecoveryCodes>, ServerError> {
-    let TwoFactorCodeRequest { code } = read_json(body)?;
+    let (code, setup_id) = read_code(body, what)?;
     let key = CodeKey::read(&state.config().sign_in, Some(&code)).await;
     let request = UseTwoFactor {
         principal: caller.principal,
@@ -203,7 +219,7 @@ async fn use_code(
     };
     let auth = state.auth();
     let outcome = match what {
-        Use::Confirm => auth.confirm_two_factor(request).await.map(Some),
+        Use::Confirm => auth.confirm_two_factor(request, setup_id.as_deref()).await.map(Some),
         Use::ReplaceCodes => auth.replace_recovery_codes(request).await.map(Some),
         Use::Disable => auth.disable_two_factor(request).await.map(|()| None),
     };
@@ -223,6 +239,19 @@ fn confirming(error: ServerError, what: Use) -> ServerError {
         }
         (error, _) => error,
     }
+}
+
+/// The code of a body that holds one, and for a confirm the set-up it names, if any.
+fn read_code(
+    body: Result<Bytes, BytesRejection>,
+    what: Use,
+) -> Result<(String, Option<String>), ServerError> {
+    if what == Use::Confirm {
+        let TwoFactorConfirmRequest { code, setup_id } = read_json(body)?;
+        return Ok((code, setup_id));
+    }
+    let TwoFactorCodeRequest { code } = read_json(body)?;
+    Ok((code, None))
 }
 
 /// The set-up's body: an empty body is taken as `{}`, for a person with no password.

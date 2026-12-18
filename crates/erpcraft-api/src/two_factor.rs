@@ -13,14 +13,21 @@
 //! |---|---|---|
 //! | `GET` [`TWO_FACTOR_PATH`] | | 200 [`TwoFactorStatus`] |
 //! | `POST` [`TWO_FACTOR_SETUP_PATH`] | [`TwoFactorSetupRequest`] | 200 [`TwoFactorSetup`] |
-//! | `POST` [`TWO_FACTOR_CONFIRM_PATH`] | [`TwoFactorCodeRequest`] | 200 [`RecoveryCodes`] |
+//! | `POST` [`TWO_FACTOR_CONFIRM_PATH`] | [`TwoFactorConfirmRequest`] | 200 [`RecoveryCodes`] |
 //! | `POST` [`TWO_FACTOR_RECOVERY_CODES_PATH`] | [`TwoFactorCodeRequest`] | 200 [`RecoveryCodes`] |
 //! | `POST` [`TWO_FACTOR_DISABLE_PATH`] | [`TwoFactorCodeRequest`] | 204 |
 //!
-//! Setting up gives the secret to put in the app; confirming with the app's first code turns the
-//! factor on, ends the person's other sessions and gives the recovery codes. New recovery codes
-//! and turning the factor off each need a code from the app or a recovery code. The bodies that
-//! hold a secret, a code or a password show nothing of it in `Debug`.
+//! The status says which password a set-up needs ([`TwoFactorStatus::setup_proof`]), so a client
+//! asks for the right one from the start. Setting up gives the secret to put in the app and the
+//! set-up's id; confirming with the app's first code, naming that id, turns the factor on, ends
+//! the person's other sessions and gives the recovery codes. A confirm whose set-up was replaced
+//! by a newer one, begun in another session of the person, is refused as `CONFLICT` with a detail
+//! on [`SETUP_ID_FIELD`], and spends nothing. New recovery codes and turning the factor off each
+//! need a code from the app or a recovery code. The bodies that hold a secret, a code, a password
+//! or a set-up's id show nothing of it in `Debug`.
+//!
+//! An older server leaves `setup_proof` and `setup_id` out, and a client reads them as not said;
+//! a client that has no id sends none, and the server then confirms whatever set-up is pending.
 
 use serde::{Deserialize, Serialize};
 
@@ -31,9 +38,14 @@ pub const TWO_FACTOR_PATH: &str = "/api/v1/two-factor";
 /// [`TwoFactorSetup`]. A set-up never confirmed is replaced by the next one.
 pub const TWO_FACTOR_SETUP_PATH: &str = "/api/v1/two-factor/setup";
 
-/// Turns the factor on with the app's first code: `POST` with [`TwoFactorCodeRequest`], answered
-/// with [`RecoveryCodes`].
+/// Turns the factor on with the app's first code: `POST` with [`TwoFactorConfirmRequest`],
+/// answered with [`RecoveryCodes`].
 pub const TWO_FACTOR_CONFIRM_PATH: &str = "/api/v1/two-factor/confirm";
+
+/// The field a confirm refused for a replaced set-up names in its error's details: the request's
+/// [`TwoFactorConfirmRequest::setup_id`]. A client tells that refusal from the other `CONFLICT`s
+/// of a confirm (a set-up too old, a factor already on) by it.
+pub const SETUP_ID_FIELD: &str = "setup_id";
 
 /// Replaces the recovery codes: `POST` with [`TwoFactorCodeRequest`], answered with
 /// [`RecoveryCodes`]; the old ones stop working.
@@ -58,6 +70,27 @@ pub struct TwoFactorStatus {
     /// that does not send it.
     #[serde(default)]
     pub is_required: bool,
+    /// Which password a set-up begun now would need, by the rule the set-up itself goes by.
+    /// `None` from a server that does not send it: the client then guesses from the way the
+    /// person signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_proof: Option<TwoFactorSetupProof>,
+}
+
+/// Which password setting the factor up needs: the person's own ERPCraft password when they have
+/// one their organisation still takes, else the password of the directory account they are linked
+/// to, else none (they sign in only through an OpenID Connect provider).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TwoFactorSetupProof {
+    /// The person's ERPCraft password, in [`TwoFactorSetupRequest::current_password`].
+    Password,
+    /// Their directory's password, with their name there
+    /// ([`TwoFactorSetupRequest::user_name`]).
+    Directory,
+    /// No password: the set-up request is `{}`.
+    #[serde(rename = "none")]
+    Nothing,
 }
 
 /// What a person sends to start setting the factor up.
@@ -75,13 +108,18 @@ pub struct TwoFactorSetupRequest {
     pub current_password: Option<String>,
 }
 
-/// The secret to put in the authenticator app, shown once.
+/// The secret to put in the authenticator app, shown once, and the set-up's id.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TwoFactorSetup {
     /// The shared secret in base32 (RFC 4648, no padding), for typing into the app by hand.
     pub secret: String,
     /// The same secret as an `otpauth://totp/` address, for a QR code.
     pub otpauth_uri: String,
+    /// The set-up's id, a UUID the server made, to send back with the confirm
+    /// ([`TwoFactorConfirmRequest::setup_id`]). Not a secret, and it proves nothing by itself.
+    /// `None` from a server that does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_id: Option<String>,
 }
 
 /// A code from the authenticator app (six digits) or a recovery code
@@ -91,6 +129,20 @@ pub struct TwoFactorSetup {
 pub struct TwoFactorCodeRequest {
     /// The code as typed.
     pub code: String,
+}
+
+/// The app's first code, confirming a set-up, and which set-up it confirms.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TwoFactorConfirmRequest {
+    /// The code as typed: six digits from the app.
+    pub code: String,
+    /// The id of the set-up the client showed ([`TwoFactorSetup::setup_id`]): when it is not the
+    /// pending set-up's, the confirm is refused as `CONFLICT` and nothing is spent. Left out by a
+    /// client that has none (an older one, or one given none by an older server): the pending
+    /// set-up is confirmed, whichever session began it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_id: Option<String>,
 }
 
 /// The person's recovery codes, shown once: each works once, in place of a code from the app.
@@ -105,12 +157,16 @@ crate::session::redacted_debug!(
     TwoFactorSetupRequest,
     TwoFactorSetup,
     TwoFactorCodeRequest,
+    TwoFactorConfirmRequest,
     RecoveryCodes
 );
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A set-up's id, as a server writes one.
+    const SETUP_ID: &str = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6c8e0a1f";
 
     #[test]
     fn debug_shows_no_secret() {
@@ -127,10 +183,18 @@ mod tests {
                 TwoFactorSetup {
                     secret: "secret-2".to_owned(),
                     otpauth_uri: "otpauth://totp/secret-3".to_owned(),
+                    setup_id: Some("secret-6".to_owned()),
                 }
             ),
             format!("{:?}", TwoFactorCodeRequest { code: "secret-4".to_owned() }),
             format!("{:?}", RecoveryCodes { recovery_codes: vec!["secret-5".to_owned()] }),
+            format!(
+                "{:?}",
+                TwoFactorConfirmRequest {
+                    code: "secret-7".to_owned(),
+                    setup_id: Some("secret-8".to_owned()),
+                }
+            ),
         ];
         for text in shown {
             assert!(!text.contains("secret"), "{text}");
@@ -167,20 +231,80 @@ mod tests {
             recovery_codes_left: 9,
             is_available: false,
             is_required: true,
+            setup_proof: Some(TwoFactorSetupProof::Directory),
         };
         let json = serde_json::to_string(&status).unwrap();
         assert_eq!(
             json,
-            r#"{"is_on":true,"recovery_codes_left":9,"is_available":false,"is_required":true}"#
+            r#"{"is_on":true,"recovery_codes_left":9,"is_available":false,"is_required":true,"setup_proof":"directory"}"#
         );
         assert_eq!(serde_json::from_str::<TwoFactorStatus>(&json).unwrap(), status);
     }
 
     #[test]
-    fn a_status_from_an_older_server_is_not_required() {
+    fn a_status_from_an_older_server_is_not_required_and_names_no_proof() {
         let older = r#"{"is_on":false,"recovery_codes_left":0,"is_available":true}"#;
         let status: TwoFactorStatus = serde_json::from_str(older).unwrap();
         assert!(!status.is_required);
+        assert_eq!(status.setup_proof, None);
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(
+            json,
+            r#"{"is_on":false,"recovery_codes_left":0,"is_available":true,"is_required":false}"#
+        );
+    }
+
+    #[test]
+    fn the_proofs_are_three_lower_case_words() {
+        let proofs = [
+            (TwoFactorSetupProof::Password, r#""password""#),
+            (TwoFactorSetupProof::Directory, r#""directory""#),
+            (TwoFactorSetupProof::Nothing, r#""none""#),
+        ];
+        for (proof, json) in proofs {
+            assert_eq!(serde_json::to_string(&proof).unwrap(), json);
+            assert_eq!(serde_json::from_str::<TwoFactorSetupProof>(json).unwrap(), proof);
+        }
+        assert!(serde_json::from_str::<TwoFactorSetupProof>(r#""nothing""#).is_err());
+    }
+
+    #[test]
+    fn a_set_up_carries_its_id_and_reads_an_older_servers_without_one() {
+        let setup = TwoFactorSetup {
+            secret: "JBSWY3DPEHPK3PXP".to_owned(),
+            otpauth_uri: "otpauth://totp/x".to_owned(),
+            setup_id: Some(SETUP_ID.to_owned()),
+        };
+        let json = serde_json::to_string(&setup).unwrap();
+        let expected = format!(
+            r#"{{"secret":"JBSWY3DPEHPK3PXP","otpauth_uri":"otpauth://totp/x","setup_id":"{SETUP_ID}"}}"#
+        );
+        assert_eq!(json, expected);
+        let older = r#"{"secret":"JBSWY3DPEHPK3PXP","otpauth_uri":"otpauth://totp/x"}"#;
+        let read: TwoFactorSetup = serde_json::from_str(older).unwrap();
+        assert_eq!(read.setup_id, None);
+    }
+
+    #[test]
+    fn a_confirm_names_its_set_up_or_is_an_older_clients_code_alone() {
+        let named = TwoFactorConfirmRequest {
+            code: "123456".to_owned(),
+            setup_id: Some(SETUP_ID.to_owned()),
+        };
+        let json = serde_json::to_string(&named).unwrap();
+        assert_eq!(json, format!(r#"{{"code":"123456","setup_id":"{SETUP_ID}"}}"#));
+        let read: TwoFactorConfirmRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.setup_id.as_deref(), Some(SETUP_ID));
+        let unnamed = TwoFactorConfirmRequest { code: "123456".to_owned(), setup_id: None };
+        let older = r#"{"code":"123456"}"#;
+        assert_eq!(serde_json::to_string(&unnamed).unwrap(), older);
+        let read: TwoFactorConfirmRequest = serde_json::from_str(older).unwrap();
+        assert_eq!((read.code.as_str(), read.setup_id), ("123456", None));
+        let body = r#"{"code":"123456","remember":true}"#;
+        assert!(serde_json::from_str::<TwoFactorConfirmRequest>(body).is_err());
+        // The other routes that take a code take no set-up.
+        let body = format!(r#"{{"code":"123456","setup_id":"{SETUP_ID}"}}"#);
+        assert!(serde_json::from_str::<TwoFactorCodeRequest>(&body).is_err());
     }
 
     #[test]

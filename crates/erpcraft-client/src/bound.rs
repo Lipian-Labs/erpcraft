@@ -12,7 +12,8 @@
 
 use erpcraft_api::{
     ListQuery, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion, RecoveryCodes,
-    SessionResponse, TwoFactorCodeRequest, TwoFactorSetup, TwoFactorSetupRequest, TwoFactorStatus,
+    SessionResponse, TwoFactorCodeRequest, TwoFactorConfirmRequest, TwoFactorSetup,
+    TwoFactorSetupRequest, TwoFactorStatus,
 };
 
 use crate::client::Client;
@@ -236,7 +237,7 @@ impl BoundClient {
     /// As [`Client::confirm_two_factor`], and [`ClientError::SessionChanged`].
     pub async fn confirm_two_factor(
         &self,
-        request: TwoFactorCodeRequest,
+        request: TwoFactorConfirmRequest,
     ) -> Result<RecoveryCodes, ClientError> {
         self.client.confirm_two_factor(request).await
     }

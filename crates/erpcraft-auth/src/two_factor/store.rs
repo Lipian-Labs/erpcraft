@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The statements on `two_factor_secrets` and `two_factor_recovery_codes`
-//! (`migrations/20261228090000_two_factor.sql`), and the security events this crate writes for
-//! them. Each runs on the caller's connection, inside a transaction that set the tenant and, for
-//! every write, locked the user's row first.
+//! (`migrations/20261228090000_two_factor.sql`, the set-up's id in
+//! `migrations/20261230090000_two_factor_setup_id.sql`), and the security events this crate
+//! writes for them. Each runs on the caller's connection, inside a transaction that set the tenant
+//! and, for every write, locked the user's row first.
 //!
 //! A step and a recovery code are spent by a conditional `UPDATE` that must change one row: two
 //! sign-ins with one code wait for each other on the user's row anyway, and should one not, the
@@ -15,9 +16,10 @@ use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::Principal;
 
-/// User `$2` of tenant `$1`'s factor: salt, key id, whether it is confirmed.
+/// User `$2` of tenant `$1`'s factor: salt, key id, whether it is confirmed, when it was begun,
+/// and its set-up's id (none for a set-up begun before set-ups had one).
 const READ_FACTOR: &str = "SELECT salt, key_id, confirmed_at IS NOT NULL, \
-            (extract(epoch FROM created_at) * 1000000)::bigint \
+            (extract(epoch FROM created_at) * 1000000)::bigint, setup_id::text \
        FROM two_factor_secrets WHERE tenant_id = $1 AND user_id = $2";
 
 /// Takes step `$3` for user `$2` of tenant `$1` if it is newer than the last one taken.
@@ -34,9 +36,12 @@ const SPEND_RECOVERY_CODE: &str = "UPDATE two_factor_recovery_codes \
 const DELETE_UNCONFIRMED: &str = "DELETE FROM two_factor_secrets \
       WHERE tenant_id = $1 AND user_id = $2 AND confirmed_at IS NULL";
 
+/// A new set-up for user `$2` of tenant `$1`, begun at `$5`, with a new random id it gives back.
 const INSERT_SETUP: &str = "INSERT INTO two_factor_secrets \
-       (tenant_id, user_id, salt, key_id, created_at) \
-     VALUES ($1, $2, $3, $4, 'epoch'::timestamptz + $5::bigint * interval '1 microsecond')";
+       (tenant_id, user_id, salt, key_id, created_at, setup_id) \
+     VALUES ($1, $2, $3, $4, 'epoch'::timestamptz + $5::bigint * interval '1 microsecond', \
+             gen_random_uuid()) \
+     RETURNING setup_id::text";
 
 /// Confirms user `$2` of tenant `$1`'s set-up at `$4`, taking step `$3`.
 const CONFIRM: &str = "UPDATE two_factor_secrets \
@@ -77,7 +82,13 @@ pub(crate) struct StoredFactor {
     pub(crate) is_confirmed: bool,
     /// When its set-up was begun.
     pub(crate) created_at: Timestamp,
+    /// Its set-up's id, as Postgres writes a UUID; `None` for a set-up begun before set-ups had
+    /// one.
+    pub(crate) setup_id: Option<String>,
 }
+
+/// [`READ_FACTOR`]'s row.
+type FactorRow = (Vec<u8>, Vec<u8>, bool, i64, Option<String>);
 
 /// What this crate writes to `security_events` about a user's factor; each is the user's own act.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,14 +118,14 @@ pub(crate) async fn read_factor(
     conn: &mut PgConnection,
     principal: Principal,
 ) -> Result<Option<StoredFactor>, AuthError> {
-    let row: Option<(Vec<u8>, Vec<u8>, bool, i64)> = sqlx::query_as(READ_FACTOR)
+    let row: Option<FactorRow> = sqlx::query_as(READ_FACTOR)
         .bind(principal.tenant_id.0)
         .bind(principal.user_id.0)
         .fetch_optional(conn)
         .await?;
-    Ok(row.map(|(salt, key_id, is_confirmed, created_at)| {
+    Ok(row.map(|(salt, key_id, is_confirmed, created_at, setup_id)| {
         let created_at = Timestamp::from_unix_micros(created_at);
-        StoredFactor { salt, key_id, is_confirmed, created_at }
+        StoredFactor { salt, key_id, is_confirmed, created_at, setup_id }
     }))
 }
 
@@ -159,7 +170,7 @@ pub(crate) async fn spend_recovery_code(
     Ok(spent.rows_affected() == 1)
 }
 
-/// Stores a new set-up for `principal`, replacing one never confirmed.
+/// Stores a new set-up for `principal`, replacing one never confirmed: the new set-up's id.
 ///
 /// # Errors
 /// [`AuthError::Database`]; [`AuthError::TwoFactorAlreadyOn`] if a confirmed one is there (the
@@ -168,22 +179,22 @@ pub(crate) async fn insert_setup(
     conn: &mut PgConnection,
     (principal, salt, key_id): (Principal, &[u8], &[u8]),
     now: Timestamp,
-) -> Result<(), AuthError> {
+) -> Result<String, AuthError> {
     sqlx::query(DELETE_UNCONFIRMED)
         .bind(principal.tenant_id.0)
         .bind(principal.user_id.0)
         .execute(&mut *conn)
         .await?;
-    let inserted = sqlx::query(INSERT_SETUP)
+    let inserted = sqlx::query_scalar(INSERT_SETUP)
         .bind(principal.tenant_id.0)
         .bind(principal.user_id.0)
         .bind(salt)
         .bind(key_id)
         .bind(now.unix_micros())
-        .execute(conn)
+        .fetch_one(conn)
         .await;
     match inserted {
-        Ok(_) => Ok(()),
+        Ok(setup_id) => Ok(setup_id),
         Err(error) if crate::service::is_unique_violation(&error) => {
             Err(AuthError::TwoFactorAlreadyOn)
         }

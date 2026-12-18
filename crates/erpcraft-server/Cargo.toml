@@ -237,6 +237,10 @@ name = "two_factor_directory_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "two_factor_setup_id_api"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "database_tls"
 required-features = ["postgres-tests"]
 

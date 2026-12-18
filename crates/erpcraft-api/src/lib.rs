@@ -49,9 +49,10 @@ pub use provider_sign_in::{
 pub use session::{RefreshRequest, SessionResponse, SignInRequest};
 pub use tenant::{InvalidTenantHeader, TENANT_HEADER, decode_tenant_name, encode_tenant_name};
 pub use two_factor::{
-    RecoveryCodes, TWO_FACTOR_CONFIRM_PATH, TWO_FACTOR_DISABLE_PATH, TWO_FACTOR_PATH,
-    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest, TwoFactorSetup,
-    TwoFactorSetupRequest, TwoFactorStatus,
+    RecoveryCodes, SETUP_ID_FIELD, TWO_FACTOR_CONFIRM_PATH, TWO_FACTOR_DISABLE_PATH,
+    TWO_FACTOR_PATH, TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest,
+    TwoFactorConfirmRequest, TwoFactorSetup, TwoFactorSetupProof, TwoFactorSetupRequest,
+    TwoFactorStatus,
 };
 pub use users::{DISABLE_SEGMENT, NewUserRequest, PASSWORD_SEGMENT, PasswordRequest, UserType};
 pub use version::{

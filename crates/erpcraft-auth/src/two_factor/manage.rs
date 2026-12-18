@@ -27,7 +27,8 @@ use super::check::{FactorRefusal, FactorVerdict, check_second_factor};
 use super::key::TwoFactorKey;
 use super::recovery::{RecoveryCodes, generate};
 use super::required::coverage;
-use super::store::{FactorEvent, delete_factor, replace_codes, status, write_event};
+use super::setup::ensure_same_setup;
+use super::store::{FactorEvent, delete_factor, read_factor, replace_codes, status, write_event};
 use super::types::{SecondFactor, TwoFactorStatus, UseTwoFactor};
 use crate::clock::Timestamp;
 use crate::error::AuthError;
@@ -74,8 +75,10 @@ impl OpenStep {
 
 impl AuthService {
     /// Whether `principal`'s two-factor sign-in is on, and how many recovery codes they have
-    /// left, whether a server with `key` (`None` when it has none) can check their codes, and
-    /// whether the tenant's rule requires their factor.
+    /// left, whether a server with `key` (`None` when it has none) can check their codes,
+    /// whether the tenant's rule requires their factor, and which password a set-up would need
+    /// (`proof.rs`, read first, under the tenant's share lock, so the rule and the proof are read
+    /// as one).
     ///
     /// # Errors
     /// [`AuthError::Database`].
@@ -85,6 +88,7 @@ impl AuthService {
         key: Option<&TwoFactorKey>,
     ) -> Result<TwoFactorStatus, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
+        let setup_proof = self.setup_proof_on(&mut tx, principal).await?;
         let on = status(&mut tx, principal).await?;
         let is_required = coverage(&mut tx, principal).await?.is_required;
         tx.commit().await?;
@@ -94,12 +98,14 @@ impl AuthService {
                 recovery_codes_left,
                 is_available: key.is_some_and(|key| key.is_the_one(&key_id)),
                 is_required,
+                setup_proof,
             },
             None => TwoFactorStatus {
                 is_on: false,
                 recovery_codes_left: 0,
                 is_available: key.is_some(),
                 is_required,
+                setup_proof,
             },
         })
     }
@@ -170,7 +176,7 @@ impl AuthService {
         request: UseTwoFactor<'_>,
         what: CodeUse,
     ) -> Result<PassedCode, AuthError> {
-        let mut step = self.open_step(&request).await?;
+        let mut step = self.open_step(&request, None).await?;
         if what == CodeUse::TurnOff {
             lock_provider(&mut step.tx, request.principal.tenant_id).await?;
             if coverage(&mut step.tx, request.principal).await?.is_required {
@@ -188,9 +194,16 @@ impl AuthService {
 
     /// Opens a step that checks a code: the limits a sign-in obeys, then the caller's session, all
     /// under a sign-in's locks, and the time read once they are held.
+    ///
+    /// `named_setup` is the id of the set-up a confirm names, `None` for every other step. Over a
+    /// limit, a confirm whose set-up is not the one waiting is still told so
+    /// ([`AuthError::TwoFactorSetupReplaced`]) and records nothing, as within the limits: its
+    /// session and the waiting set-up are read first, under the user's lock. A step that names
+    /// the waiting set-up, or none, has its refusal recorded as before.
     pub(super) async fn open_step(
         &self,
         request: &UseTwoFactor<'_>,
+        named_setup: Option<&str>,
     ) -> Result<OpenStep, AuthError> {
         let UseTwoFactor { principal, access_token, client_address, .. } = *request;
         let tenant = principal.tenant_id;
@@ -201,6 +214,11 @@ impl AuthService {
         lock(&mut tx, &attempt).await?;
         attempt.now = self.now();
         if let Some(refusal) = limit_refusal(&mut tx, &attempt).await? {
+            if named_setup.is_some() {
+                lock_caller(&mut tx, (principal, access_token), attempt.now).await?;
+                let stored = read_factor(&mut tx, principal).await?;
+                ensure_same_setup(stored.as_ref(), named_setup)?;
+            }
             record(&mut tx, &attempt, Outcome::Refused).await?;
             tx.commit().await?;
             return Err(refusal);
