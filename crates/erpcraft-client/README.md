@@ -81,10 +81,27 @@ A typed client for ERPCraft's HTTP API (#13), for native programs and the browse
 | `src/changes/url.rs` | The feed's `ws`/`wss` URL from the base URL |
 | `src/changes/native_socket.rs` | The WebSocket natively: tokio-tungstenite over `native-tls` |
 | `src/changes/wasm_socket.rs` | The WebSocket in a browser: `web-sys`, callbacks bridged to a channel |
+| `tests/browser/main.rs` | The browser test's root (#48): built only for `wasm32`, run in a browser by `wasm-bindgen-test` |
+| `tests/browser/settings.rs` | The server, fixture, tenant and user the tests use, read when they are built, and the helpers they share |
+| `tests/browser/session.rs` | Sign-in, refresh and sign-out through `fetch`; a token refused after sign-out; a wrong password's code, status and request id |
+| `tests/browser/records.rs` | Create, read with its version, list and delete with `If-Match` against the server; a write sent again under its key replayed; the body limit on an announced length |
+| `tests/browser/transport.rs` | Against the fixture: a `503`'s `Retry-After` waited on the browser's timers and the key sent again, and the body limit on a body read whole |
+| `tests/browser/redirect.rs` | `Authorization` taken off by the browser on a redirect to another origin, and a redirect to the server never signed |
 
 ## Building for the browser
 
 The crate builds for `wasm32-unknown-unknown` with no feature to turn on: the target's dependencies choose reqwest's `fetch` transport, `getrandom`'s `wasm_js` backend (the Web Crypto API), `gloo-timers` for the wait between retries, and `web-sys`'s `WebSocket` with `wasm-bindgen` closures for the change feed. Depending on getrandom's version, the `wasm_js` backend may also need `--cfg getrandom_backend="wasm_js"` in `RUSTFLAGS` for that target.
+
+## Testing in a browser
+
+`tests/browser/` (#48) runs the client in headless Chrome and Firefox with `wasm-bindgen-test`, on a page `wasm-bindgen-test-runner` serves from `http://127.0.0.1:8000`, against a running `erpcraft-server` on another origin started with `ERPCRAFT_CORS_ORIGINS=http://127.0.0.1:8000`, and against `scripts/browser-test-fixture.py` on two more origins for what the server cannot be made to answer on demand (a `503` with `Retry-After` once, a body without its length, redirects to another origin). It covers sign-in, refresh and sign-out, a record created, read with its version, listed and deleted with `If-Match`, a write replayed under its key (`idempotency-replayed` read across origins), the wait before a retry on the browser's timers with the server's `Retry-After`, the body limit on an announced length (refused before reading) and on a body read whole, and what `fetch` does on a redirect to another origin: it takes `Authorization` off and keeps the other headers, and a redirect to the server is never signed. The tests learn where the server and fixture are and whom to sign in as when they are built (`option_env!`: `ERPCRAFT_BROWSER_SERVER`, `ERPCRAFT_BROWSER_FIXTURE`, `ERPCRAFT_BROWSER_TENANT`, `ERPCRAFT_BROWSER_EMAIL`, `ERPCRAFT_BROWSER_PASSWORD`); built for any other target the test is empty. CI's `browser` job makes the tenant and user with `erpcraft-admin` and a fresh password each run (`.github/workflows/ci.yml`, `docs/ci.md`); by hand, with the server, the fixture and those variables set and `wasm-bindgen-test-runner` of this crate's `wasm-bindgen` version on the `PATH`:
+
+```sh
+WASM_BINDGEN_TEST_ADDRESS=127.0.0.1:8000 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  CHROMEDRIVER=$(command -v chromedriver) cargo test -p erpcraft-client --target wasm32-unknown-unknown --test browser
+```
+
+Naming `GECKODRIVER` instead runs it in Firefox.
 
 ## Decisions
 
@@ -107,7 +124,7 @@ The crate builds for `wasm32-unknown-unknown` with no feature to turn on: the ta
 
 - Refreshing the session by itself when the access token expires: the caller calls `refresh` on `UNAUTHENTICATED` or before `access_expires_at`.
 - List filters and sorting, record history, files and reports, as the server gains them.
-- The client is built for the browser but not yet run there, the change feed's browser path included; the browser test is issue #48.
+- The browser test covers the HTTP calls only: the change feed's browser path (`src/changes/wasm_socket.rs`) is not yet run in a browser.
 - The change feed has no list filters and no feed of a user's own notifications yet; it watches a record type or one record.
 - The change feed sends no pings of its own, so a connection that vanished without a close (a half-open TCP connection) is noticed only when the server or the network ends it.
 - A subscription the connection dropped before the server answered `Subscribed` resubscribes from that moment, not from when it was asked for.

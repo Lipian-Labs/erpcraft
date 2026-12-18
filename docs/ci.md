@@ -13,7 +13,7 @@ flowchart TD
     fast[Fast checks: format, clippy,<br/>licences and SPDX headers, names,<br/>pictures of the screens when they can change] --> pending[ci is pending:<br/>waiting for ci-approved]
     pending --> review[Review: CodeRabbit and a maintainer]
     review --> label1[A maintainer adds ci-approved]
-    label1 --> heavy[Heavy checks: tests on Linux and Windows,<br/>Postgres, Lean, Verus, Kani, blueprint]
+    label1 --> heavy[Heavy checks: tests on Linux and Windows,<br/>Postgres, the client in a browser,<br/>Lean, Verus, Kani, blueprint]
     heavy --> green{Every job passed?}
     green -- no --> fix[Fix and push:<br/>fast and heavy checks run again]
     fix --> heavy
@@ -39,6 +39,7 @@ flowchart LR
     subgraph approved [Only with ci-approved, or on develop and main]
         rust[Rust tests<br/>Linux and Windows]
         postgres[Postgres<br/>ledger constraints]
+        browser[Client in a browser<br/>Chrome and Firefox]
         lean[Lean model]
         verus[Verus<br/>ledger kernel]
         kani[Kani<br/>7 runners side by side]
@@ -52,11 +53,14 @@ flowchart LR
     pictures --> gate
     rust --> gate
     postgres --> gate
+    browser --> gate
     lean --> gate
     blueprint --> gate
     gate[CI gate] --> status([Posts the commit status ci:<br/>the one required check])
     blueprint -. on develop, when<br/>the site changed .-> publish[Publish the docs site<br/>to GitHub Pages]
 ```
+
+The `Client in a browser` job runs erpcraft-client's browser test (`crates/erpcraft-client/tests/browser/`, #48) in headless Chrome and then headless Firefox. It needs, all on the one runner: a Postgres service container (as the Postgres job has); the `wasm32-unknown-unknown` target; `wasm-bindgen-test-runner` of exactly the `wasm-bindgen` version `Cargo.lock` holds, downloaded from the wasm-bindgen project's GitHub release and checked against its SHA-256 (so GitHub must be reachable, as for the Verus job); `psql`, `python3` and `openssl`, and Chrome, Firefox, `chromedriver` and `geckodriver`, all of which the runner image carries (the drivers through its `CHROMEWEBDRIVER` and `GECKOWEBDRIVER` variables). The job builds `erpcraft-server` and `erpcraft-admin`, creates a database, migrates it and creates a tenant and a user with `erpcraft-admin` as the container's superuser, and the server's own login role (a member of `erpcraft_app`, as `docs/setup.md` says); the user's and the server role's passwords are made in the step with `openssl rand`, masked in the log and never committed. It starts the server on `127.0.0.1:8080` with `ERPCRAFT_CORS_ORIGINS=http://127.0.0.1:8000`, the origin `WASM_BINDGEN_TEST_ADDRESS` gives the test page, waits for `/readyz`, and starts `scripts/browser-test-fixture.py` on ports 8091 and 8092 (two more origins, for a `503` once, a body without its length and redirects to another origin). The tests read the addresses, tenant, email and password when they are built (`ERPCRAFT_BROWSER_*`). On failure the server's and the fixture's logs are kept as the `browser-test-logs` artifact for 7 days.
 
 The blueprint job ends with `cargo xtask docs --assemble-only`, which builds the docs site's pages with Astro in the Lipian Labs website's shell (`docs/site/README.md`). It needs Node.js 22.23.4 or later (the locked Astro's `engines` field, which `docs/site/package.json` repeats) and uses the one the runner image carries; the job has no `actions/setup-node` step yet, so the version is the image's and npm's packages are not cached between runs. The website's shell comes from GitHub at the commit `docs/site/package.json` pins, so the job also needs GitHub reachable from the runner, which it always is.
 
