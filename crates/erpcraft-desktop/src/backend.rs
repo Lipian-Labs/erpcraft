@@ -43,6 +43,15 @@
 //! password sign-in, a sign-out and a provider's code exchange hold the sign-in turn while they
 //! change the client's session, so a sign-in given up while its exchange was on the wire ends
 //! its own session and never a newer one.
+//!
+//! The two-factor screen's requests ([`two_factor`]) are bound like any other and carry no
+//! idempotency key: a code works once, so none is ever a retry (one marked as a retry is answered
+//! [`Failure::CannotRetry`], sending nothing). Their four changes are not writes but
+//! [`Kind::Change`]: one that may have been applied without its result arriving (no answer, a
+//! server error, a success whose body could not be read) is [`Failure::OutcomeUnknown`], and one
+//! whose outcome is already not known is not sent again after a refresh. A set-up refused
+//! `UNAUTHENTICATED` again after a successful refresh was refused for its password, not its
+//! session ([`failures::resent_failure`]).
 
 mod browser;
 mod callback;
@@ -51,11 +60,16 @@ mod keys;
 mod provider;
 mod race;
 mod requests;
+mod two_factor;
 
+#[cfg(test)]
+mod loopback_server;
 #[cfg(test)]
 mod loopback_tests;
 #[cfg(test)]
 mod provider_tests;
+#[cfg(test)]
+mod two_factor_tests;
 
 use std::error::Error;
 use std::io::Write as _;
@@ -68,10 +82,11 @@ use erpcraft_ui_model::{Answer, Credentials, Effect, Failure, Request, RequestId
 use futures_channel::oneshot;
 use tokio::runtime::Handle;
 
-use self::failures::{Kind, call_failure, needs_refresh, refresh_failure};
+use self::failures::{Kind, call_failure, needs_refresh, refresh_failure, resent_failure};
 use self::keys::{PrepareError, WriteAttempt, WriteKey, WriteKeys};
 use self::provider::{ProviderFlows, ProviderJob, ProviderSettings};
 use self::requests::{call, directory_sign_in, sign_in, sign_in_methods, sign_out};
+use self::two_factor::is_two_factor;
 
 /// The backend's sign-in turn: held by whatever changes the client's session. It holds the number
 /// of the sign-in through the provider that made the session the client has, if one did.
@@ -151,8 +166,9 @@ impl ClientBackend {
     /// key.
     ///
     /// # Errors
-    /// The failure to give at once, with nothing sent: [`Failure::SignedOut`] when no session is
-    /// held; for a write, [`Failure::CannotRetry`] for a retry whose key is gone or too old and
+    /// The failure to give at once, with nothing sent: [`Failure::CannotRetry`] for a two-factor
+    /// request marked as a retry; [`Failure::SignedOut`] when no session is held; for a write,
+    /// [`Failure::CannotRetry`] for a retry whose key is gone or too old and
     /// [`Failure::Unreachable`] when no key could be made (the cause is written to standard
     /// error).
     fn start(&self, effect: Effect) -> Result<Attempt, Failure> {
@@ -161,6 +177,9 @@ impl ClientBackend {
             Ok(attempt) => return Ok(attempt),
             Err(request) => *request,
         };
+        if retry_of.is_some() && is_two_factor(&request) {
+            return Err(Failure::CannotRetry);
+        }
         let client = self.client.bound().map_err(|error| call_failure(&error, Kind::Read))?;
         let mut guard = Guard {
             sessions: Arc::clone(&self.sessions),
@@ -168,7 +187,7 @@ impl ClientBackend {
             keys: Arc::clone(&self.keys),
             write: None,
         };
-        if Kind::of(&request) == Kind::Read {
+        if Kind::of(&request) != Kind::Write {
             return Ok(Attempt::Bound { client, request, guard });
         }
         let WriteKey { attempt, key } = self.keys.key_for(id, retry_of).map_err(|error| {
@@ -183,10 +202,10 @@ impl ClientBackend {
 
 impl Backend for ClientBackend {
     fn run(&self, effect: Effect) -> PendingOutcome {
-        // A write's answer lost with its task (the runtime shut down under it) may have been
-        // applied; anything else certainly changed nothing.
+        // A write's or a change's answer lost with its task (the runtime shut down under it)
+        // may have been applied; anything else certainly changed nothing.
         let lost = match Kind::of(&effect.request) {
-            Kind::Write => Failure::OutcomeUnknown,
+            Kind::Write | Kind::Change => Failure::OutcomeUnknown,
             Kind::Read => Failure::Unreachable,
         };
         if let Request::CancelProviderSignIn { sign_in } = effect.request {
@@ -322,10 +341,10 @@ impl Guard {
 }
 
 /// Makes `request` through `client`, each send only if `guard` allows it; on an expired access
-/// token, refreshes the bound session and sends it once more (a write with the same key). A
-/// write whose error already says its outcome is not known is not refreshed.
+/// token, refreshes the bound session and sends it once more (a write with the same key, any
+/// request with its body built again from `request`). A request whose error already says its
+/// outcome is not known is not refreshed.
 async fn renewing(client: &BoundClient, request: &Request, guard: &Guard) -> Outcome {
-    let kind = Kind::of(request);
     guard.before_send()?;
     match call(client, request).await {
         Err(error) if needs_refresh(&error) => {
@@ -333,9 +352,9 @@ async fn renewing(client: &BoundClient, request: &Request, guard: &Guard) -> Out
                 return Err(refresh_failure(&refused));
             }
             guard.before_send()?;
-            call(client, request).await.map_err(|error| call_failure(&error, kind))
+            call(client, request).await.map_err(|error| resent_failure(&error, request))
         }
-        outcome => outcome.map_err(|error| call_failure(&error, kind)),
+        outcome => outcome.map_err(|error| call_failure(&error, Kind::of(request))),
     }
 }
 

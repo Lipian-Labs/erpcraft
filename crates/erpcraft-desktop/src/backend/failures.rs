@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the screens are told about a failed call: the client's [`ClientError`] as the model's
 //! [`Failure`]. A write that may have been applied is [`Failure::OutcomeUnknown`] (the form
-//! offers Retry), never [`Failure::Unreachable`], which says it certainly was not.
+//! offers Retry), never [`Failure::Unreachable`], which says it certainly was not; so is a
+//! two-factor change ([`Kind::Change`]) whose result may not have arrived. A refusal with an
+//! error code this build does not know (a newer server's) is [`Failure::RefusedUnknown`] with the
+//! server's message, never [`Failure::Unreachable`]: the server was reached, and it refused.
 
 use std::ops::Range;
 
@@ -15,6 +18,9 @@ const UNADDRESSABLE_NAME: &str = "This record cannot be opened by its name.";
 /// The statuses of a successful answer.
 const SUCCESS: Range<u16> = 200..300;
 
+/// The statuses of a server error, which says the server failed rather than refused.
+const SERVER_ERRORS: Range<u16> = 500..600;
+
 /// Whether a request changes anything on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -23,6 +29,10 @@ pub(super) enum Kind {
     Read,
     /// A create, update, replace or delete: sent with an idempotency key.
     Write,
+    /// A two-factor change (set-up, confirm, new recovery codes, turning it off): sent with no
+    /// key and never retried, since a code works once, and its result may be lost after it was
+    /// applied.
+    Change,
 }
 
 impl Kind {
@@ -33,6 +43,10 @@ impl Kind {
             | Request::Update { .. }
             | Request::ReplaceSingle { .. }
             | Request::Delete { .. } => Self::Write,
+            Request::SetUpTwoFactor(_)
+            | Request::ConfirmTwoFactor(_)
+            | Request::NewRecoveryCodes(_)
+            | Request::TurnOffTwoFactor(_) => Self::Change,
             Request::SignIn(_)
             | Request::DirectorySignIn(_)
             | Request::SignOut
@@ -43,27 +57,29 @@ impl Kind {
             | Request::Describe { .. }
             | Request::List { .. }
             | Request::Read { .. }
-            | Request::ReadSingle { .. } => Self::Read,
+            | Request::ReadSingle { .. }
+            | Request::TwoFactorStatus => Self::Read,
         }
     }
 }
 
-/// A failed sign-in: the server's refusal is the form's (a wrong password); anything else
-/// means the server was not reached or its answer not read.
+/// A failed sign-in: the server's refusal is the form's (a wrong password), one with a code
+/// this build does not know too; anything else means the server was not reached or its answer
+/// not read.
 pub(super) fn sign_in_failure(cause: &ClientError) -> Failure {
     match cause {
         ClientError::Api { error, .. } => Failure::Refused(error.clone()),
-        _ => Failure::Unreachable,
+        _ => refused_unknown(cause).unwrap_or(Failure::Unreachable),
     }
 }
 
-/// A failed call of a signed-in session (after any refresh). A write that may have been
-/// applied is [`Failure::OutcomeUnknown`]. A refused or replaced session signs the user out:
-/// for a request bound to a session that a sign-in or sign-out replaced
+/// A failed call of a signed-in session (after any refresh). A write or a two-factor change
+/// that may have been applied is [`Failure::OutcomeUnknown`]. A refused or replaced session
+/// signs the user out: for a request bound to a session that a sign-in or sign-out replaced
 /// ([`ClientError::SessionChanged`]) the model has already left the screen that asked for it,
 /// so the answer is a late one and is dropped.
 pub(super) fn call_failure(cause: &ClientError, kind: Kind) -> Failure {
-    if kind == Kind::Write && may_have_been_applied(cause) {
+    if kind != Kind::Read && may_have_been_applied(cause) {
         return Failure::OutcomeUnknown;
     }
     match cause {
@@ -78,7 +94,33 @@ pub(super) fn call_failure(cause: &ClientError, kind: Kind) -> Failure {
         ClientError::InvalidPath(_) => {
             Failure::Refused(ApiError::new(ErrorCode::BadRequest, UNADDRESSABLE_NAME))
         }
-        _ => Failure::Unreachable,
+        _ => refused_unknown(cause).unwrap_or(Failure::Unreachable),
+    }
+}
+
+/// A failed second send of `request`, after an expired token and a successful refresh: as
+/// [`call_failure`], but a set-up refused `UNAUTHENTICATED` again, with a fresh access token, was
+/// refused for its current password (the server answers a wrong one with that code too): the
+/// session is fine, so that is the server's refusal, not a sign-out.
+pub(super) fn resent_failure(cause: &ClientError, request: &Request) -> Failure {
+    if let (Request::SetUpTwoFactor(_), ClientError::Api { error, .. }) = (request, cause)
+        && error.code == ErrorCode::Unauthenticated
+        && !may_have_been_applied(cause)
+    {
+        return Failure::Refused(error.clone());
+    }
+    call_failure(cause, Kind::of(request))
+}
+
+/// A refusal with an error code this build does not know, as [`Failure::RefusedUnknown`] with the
+/// server's message; `None` for any other error, and for a server error (`5xx`), which says the
+/// server failed rather than refused, whatever its code.
+fn refused_unknown(cause: &ClientError) -> Option<Failure> {
+    match cause {
+        ClientError::UnknownCode { status, message, .. } if !SERVER_ERRORS.contains(status) => {
+            Some(Failure::RefusedUnknown(message.clone()))
+        }
+        _ => None,
     }
 }
 
@@ -104,8 +146,8 @@ pub(super) fn needs_refresh(cause: &ClientError) -> bool {
 /// ([`ClientError::refresh_token_spent`]), a session that is gone or replaced, or the server
 /// refusing the refresh token (`UNAUTHENTICATED`, or `FORBIDDEN` for a user who may no longer
 /// sign in) means a new sign-in is needed. Otherwise the token is still good and the request
-/// was refused before it did anything: the server's refusal is shown (a rate limit), or the
-/// server is unreachable.
+/// was refused before it did anything: the server's refusal is shown (a rate limit, or one with
+/// a code this build does not know), or the server is unreachable.
 pub(super) fn refresh_failure(cause: &ClientError) -> Failure {
     if cause.refresh_token_spent() {
         return Failure::SignedOut;
@@ -120,12 +162,14 @@ pub(super) fn refresh_failure(cause: &ClientError) -> Failure {
             Failure::SignedOut
         }
         ClientError::Api { error, .. } => Failure::Refused(error.clone()),
-        _ => Failure::Unreachable,
+        _ => refused_unknown(cause).unwrap_or(Failure::Unreachable),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use erpcraft_ui_model::{OneTimeCode, SetUpProof};
+
     use super::*;
 
     fn api_error(status: u16, code: ErrorCode) -> ClientError {
@@ -250,7 +294,7 @@ mod tests {
         for cause in second_factor_refusals() {
             assert!(!needs_refresh(&cause), "{cause:?}");
             let code = cause.code().unwrap();
-            for kind in [Kind::Read, Kind::Write] {
+            for kind in [Kind::Read, Kind::Write, Kind::Change] {
                 assert_eq!(call_failure(&cause, kind), refused(code), "{cause:?}");
             }
             assert_eq!(refresh_failure(&cause), refused(code), "{cause:?}");
@@ -294,5 +338,91 @@ mod tests {
         assert_eq!(Kind::of(&delete), Kind::Write);
         assert_eq!(Kind::of(&read), Kind::Read);
         assert_eq!(Kind::of(&Request::SignOut), Kind::Read);
+    }
+
+    /// The two-factor screen's four changes.
+    fn two_factor_changes() -> [Request; 4] {
+        let code = || OneTimeCode("123456".to_owned());
+        let proof = SetUpProof { user_name: None, current_password: Some("pw".to_owned()) };
+        [
+            Request::SetUpTwoFactor(proof),
+            Request::ConfirmTwoFactor(code()),
+            Request::NewRecoveryCodes(code()),
+            Request::TurnOffTwoFactor(code()),
+        ]
+    }
+
+    #[test]
+    fn the_two_factor_posts_are_changes_and_its_status_a_read() {
+        for request in two_factor_changes() {
+            assert_eq!(Kind::of(&request), Kind::Change, "{request:?}");
+        }
+        assert_eq!(Kind::of(&Request::TwoFactorStatus), Kind::Read);
+    }
+
+    #[test]
+    fn a_change_whose_result_may_be_lost_is_not_known() {
+        let unread_success =
+            ClientError::Decode { status: 200, source: None, idempotency_key: None };
+        let too_large = ClientError::BodyTooLarge { status: 200, limit: 1, idempotency_key: None };
+        for cause in [api_error(503, ErrorCode::Unavailable), http(502), unread_success, too_large]
+        {
+            assert_eq!(call_failure(&cause, Kind::Change), Failure::OutcomeUnknown, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_change_is_the_servers_refusal() {
+        let refusals = [
+            (401, ErrorCode::SecondFactorInvalid),
+            (409, ErrorCode::Conflict),
+            (429, ErrorCode::RateLimited),
+        ];
+        for (status, code) in refusals {
+            assert_eq!(call_failure(&api_error(status, code), Kind::Change), refused(code));
+        }
+    }
+
+    /// An error with a code this build does not know, with `status`.
+    fn unknown_code(status: u16) -> ClientError {
+        ClientError::UnknownCode {
+            status,
+            code: "SOMETHING_NEW".to_owned(),
+            message: "A newer server refused this.".to_owned(),
+            request_id: None,
+            idempotency_key: None,
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_an_unknown_code_is_shown_with_its_message() {
+        let cause = unknown_code(409);
+        let expected = Failure::RefusedUnknown("A newer server refused this.".to_owned());
+        assert_eq!(sign_in_failure(&cause), expected);
+        assert_eq!(refresh_failure(&cause), expected);
+        for kind in [Kind::Read, Kind::Write, Kind::Change] {
+            assert_eq!(call_failure(&cause, kind), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_error_with_an_unknown_code_goes_by_its_status() {
+        let cause = unknown_code(503);
+        assert_eq!(sign_in_failure(&cause), Failure::Unreachable);
+        assert_eq!(call_failure(&cause, Kind::Read), Failure::Unreachable);
+        assert_eq!(call_failure(&cause, Kind::Write), Failure::OutcomeUnknown);
+        assert_eq!(call_failure(&cause, Kind::Change), Failure::OutcomeUnknown);
+    }
+
+    #[test]
+    fn only_a_set_up_refused_again_after_a_refresh_is_its_passwords_refusal() {
+        let again = api_error(401, ErrorCode::Unauthenticated);
+        let [set_up, confirm, ..] = two_factor_changes();
+        assert_eq!(resent_failure(&again, &set_up), refused(ErrorCode::Unauthenticated));
+        assert_eq!(resent_failure(&again, &confirm), Failure::SignedOut);
+        let list = Request::List { path: "companies".to_owned(), cursor: None };
+        assert_eq!(resent_failure(&again, &list), Failure::SignedOut);
+        let failed = api_error(503, ErrorCode::Unavailable);
+        assert_eq!(resent_failure(&failed, &set_up), Failure::OutcomeUnknown);
     }
 }
