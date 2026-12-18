@@ -431,7 +431,7 @@ Then treat every tenant in that database as read: look for users, roles, session
 
 ## 13. Turn on two-factor sign-in (optional)
 
-People can protect their account with a code from an authenticator app on top of their password: any app that takes TOTP codes (RFC 6238), such as Microsoft Authenticator, Google Authenticator, Aegis or a password manager that keeps codes. Each person turns it on for themself; from then on their password, or their directory password (step 11), signs them in only with a code from the app or one of ten recovery codes, which they are shown once. Turning it on asks for that same password again (for a directory, with the user name there), so a stolen session is not enough to lock someone out. The desktop program asks for the code at sign-in: after a right password (with either sign-in button) it shows one field for the code from the app or a recovery code, then signs in. Each person turns the factor on in the desktop program, from the home screen: it asks for their password, shows a QR code to scan with the app (with a phone's camera, or a password manager's scan button on the computer), and with it the secret to type in and the `otpauth://` address to paste into an app that takes one, asks for the app's first code and then shows the recovery codes once, to copy and keep somewhere safe. The same screen makes new recovery codes and turns the factor off, each with a code from the app or a recovery code. Other programs can do the same through the server's `/api/v1/two-factor` routes (`crates/erpcraft-server/README.md`, "Two-factor sign-in"). A tenant setting that makes the factor required is not there yet; it comes in a later version.
+People can protect their account with a code from an authenticator app on top of their password: any app that takes TOTP codes (RFC 6238), such as Microsoft Authenticator, Google Authenticator, Aegis or a password manager that keeps codes. Each person turns it on for themself; from then on their password, or their directory password (step 11), signs them in only with a code from the app or one of ten recovery codes, which they are shown once. Turning it on asks for that same password again (for a directory, with the user name there), so a stolen session is not enough to lock someone out. The desktop program asks for the code at sign-in: after a right password (with either sign-in button) it shows one field for the code from the app or a recovery code, then signs in. Each person turns the factor on in the desktop program, from the home screen: it asks for their password, shows a QR code to scan with the app (with a phone's camera, or a password manager's scan button on the computer), and with it the secret to type in and the `otpauth://` address to paste into an app that takes one, asks for the app's first code and then shows the recovery codes once, to copy and keep somewhere safe. The same screen makes new recovery codes and turns the factor off, each with a code from the app or a recovery code. Other programs can do the same through the server's `/api/v1/two-factor` routes (`crates/erpcraft-server/README.md`, "Two-factor sign-in"). A tenant can require it of its administrators or of everyone ("Require it", below).
 
 It does not cover API keys or agent keys (step 10), which are not sign-ins, nor a sign-in through an OpenID Connect provider, where the provider's own rules apply. It does not protect from someone who holds the server's database login either (step 12).
 
@@ -453,7 +453,7 @@ The file must hold exactly the 64 hex digits (a line break at the end is fine). 
 
 **A backup kept apart from the database's.** Keep a copy of the file somewhere safe that the database's backups don't go to: a password manager or a secrets store. Whoever has both a database backup and the key can make anyone's codes; either one alone is not enough.
 
-**What losing or changing it means.** The key can't be made again from the database. Without it, or with a new one, no code from anyone's app works any more. Each person who had the factor on then signs in with one recovery code, turns the factor off with a second one and sets it up again (the old entry in their app is useless from then on). Someone with a single code left can sign in once but not turn the factor off, so they need an administrator, below, as does someone with none. If they are still signed in somewhere, they should turn the factor off from there with that code instead of spending it on a sign-in. So change the key only on purpose, when it may have leaked, and on every server at once.
+**What losing or changing it means.** The key can't be made again from the database. Without it, or with a new one, no code from anyone's app works any more. Each person who had the factor on then signs in with one recovery code, turns the factor off with a second one and sets it up again (the old entry in their app is useless from then on). Someone with a single code left can sign in once but not turn the factor off, so they need an administrator, below, as does someone with none. If they are still signed in somewhere, they should turn the factor off from there with that code instead of spending it on a sign-in. Where the tenant requires the factor of them ("Require it", below), nobody can turn it off themself, whatever codes they have left: each of them needs the administrator's reset below, then sets it up again with the new key. So change the key only on purpose, when it may have leaked, and on every server at once.
 
 ### Someone who lost their app and their recovery codes
 
@@ -464,6 +464,25 @@ erpcraft-admin user reset-two-factor --tenant "Acme Ltd" --email ana@example.com
 ```
 
 It removes their factor and their recovery codes and ends every session they have open, in one transaction. They sign in with their password alone and can set the factor up again. A password reset (step 6) leaves the factor on.
+
+### Require it
+
+Each person chooses until you decide otherwise. With the runner's credentials, as in step 6, a tenant can require two-factor sign-in of its administrators (its users with the System Manager role) or of everyone, and go back to nobody, the default:
+
+```sh
+erpcraft-admin two-factor-sign-in require --tenant "Acme Ltd" --for administrators
+erpcraft-admin two-factor-sign-in require --tenant "Acme Ltd" --for everyone
+erpcraft-admin two-factor-sign-in require --tenant "Acme Ltd" --for nobody
+erpcraft-admin sign-in-provider show --tenant "Acme Ltd"
+```
+
+`sign-in-provider show` ends with the line `two-factor-required`, also for a tenant without a provider. Each change leaves a security event naming the program and your operating-system account; setting the rule it has already changes nothing and says so. There is no way to change it from the server or the desktop program.
+
+Someone the rule covers whose factor is off can still sign in with their password, but until they turn the factor on they can do nothing else: every request but those of the two-factor screen is refused with `SECOND_FACTOR_SETUP_REQUIRED` ("Your organisation requires two-factor sign-in. Turn it on to continue."). That holds from the next request of sessions already open, not only for the next sign-in. An open change feed is checked again within 30 seconds, then ended with the same refusal: once the factor is on, the program subscribes again from where it stopped. They turn it on from the home screen as above; once it is on, everything works again, with the same session. While the rule covers them they can't turn it off; making new recovery codes still works. Someone who lost their app is reset by an administrator as above and must set it up again at their next sign-in.
+
+The rule does not cover someone who signs in only through an OpenID Connect provider (step 11), since no code is ever asked of them there, nor API keys or agent keys: a key a person made before the rule was set keeps working while their factor is off (they can make no new one until it is on), so revoke such keys first if that matters to you. Under `administrators`, someone who becomes a System Manager is covered from their next request.
+
+**Before you set it:** make the key on every server, so people can set the factor up, and upgrade every server first: a server older than this version does not read the rule. This version of the desktop program does not open the set-up screen by itself yet: tell people, before you set it, to open the two-factor screen from the home screen when they are refused.
 
 ## Upgrading
 

@@ -186,7 +186,12 @@ async fn turning_it_off_needs_a_valid_code_and_then_the_password_alone_signs_in(
     assert!(alone.is_ok(), "{alone:?}");
     assert_eq!(
         status,
-        TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true }
+        TwoFactorStatus {
+            is_on: false,
+            recovery_codes_left: 0,
+            is_available: true,
+            is_required: false,
+        }
     );
     assert!(matches!(not_on, Err(AuthError::TwoFactorNotOn)), "{not_on:?}");
     // The wrong code counts as a failure, as at the sign-in form; the right one records nothing.

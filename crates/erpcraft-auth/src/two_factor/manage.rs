@@ -8,6 +8,12 @@
 //! `wrong_code`, so guessing here counts towards the same limits as at the sign-in form; a right
 //! one records nothing, so it clears no failures (only a sign-in does).
 //!
+//! Turning it off is refused while the tenant's rule requires the user's factor (`required.rs`):
+//! after the user's row lock, the tenant's row is share-locked (`lock_provider`, the order every
+//! sign-in keeps) and the rule read under it, before the code is checked, so a refusal spends no
+//! code. The operator's change of the rule updates that row, so it waits for this step or this
+//! step waits for it, and the factor is never turned off under a rule that requires it.
+//!
 //! The reset is the set-up program's (`erpcraft-admin user reset-two-factor`), as the tables'
 //! owner, inside its transaction: there is no route for it, since whoever may write users may set
 //! passwords already, and both together would undo the second factor.
@@ -20,14 +26,25 @@ use super::caller::{lock_caller, user_email};
 use super::check::{FactorRefusal, FactorVerdict, check_second_factor};
 use super::key::TwoFactorKey;
 use super::recovery::{RecoveryCodes, generate};
+use super::required::coverage;
 use super::store::{FactorEvent, delete_factor, replace_codes, status, write_event};
 use super::types::{SecondFactor, TwoFactorStatus, UseTwoFactor};
 use crate::clock::Timestamp;
 use crate::error::AuthError;
 use crate::ids::{Principal, TenantId};
+use crate::provider::lock_provider;
 use crate::service::AuthService;
 use crate::session::revoke_user_sessions;
 use crate::sign_in::{Attempt, Outcome, limit_refusal, lock, lock_user, record};
+
+/// What a step that checks a code does with the factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeUse {
+    /// Keeps it on: new recovery codes.
+    KeepOn,
+    /// Turns it off: refused while the tenant's rule requires it.
+    TurnOff,
+}
 
 /// A step whose code passed: its transaction, still open, and the time read under its locks.
 struct PassedCode {
@@ -57,7 +74,8 @@ impl OpenStep {
 
 impl AuthService {
     /// Whether `principal`'s two-factor sign-in is on, and how many recovery codes they have
-    /// left, and whether a server with `key` (`None` when it has none) can check their codes.
+    /// left, whether a server with `key` (`None` when it has none) can check their codes, and
+    /// whether the tenant's rule requires their factor.
     ///
     /// # Errors
     /// [`AuthError::Database`].
@@ -68,17 +86,20 @@ impl AuthService {
     ) -> Result<TwoFactorStatus, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
         let on = status(&mut tx, principal).await?;
+        let is_required = coverage(&mut tx, principal).await?.is_required;
         tx.commit().await?;
         Ok(match on {
             Some((key_id, recovery_codes_left)) => TwoFactorStatus {
                 is_on: true,
                 recovery_codes_left,
                 is_available: key.is_some_and(|key| key.is_the_one(&key_id)),
+                is_required,
             },
             None => TwoFactorStatus {
                 is_on: false,
                 recovery_codes_left: 0,
                 is_available: key.is_some(),
+                is_required,
             },
         })
     }
@@ -92,7 +113,7 @@ impl AuthService {
         request: UseTwoFactor<'_>,
     ) -> Result<RecoveryCodes, AuthError> {
         let principal = request.principal;
-        let PassedCode { mut tx, now } = self.pass_code(request).await?;
+        let PassedCode { mut tx, now } = self.pass_code(request, CodeUse::KeepOn).await?;
         let (codes, hashes) = generate()?;
         replace_codes(&mut tx, (principal, &hashes), now).await?;
         write_event(&mut tx, principal, FactorEvent::RecoveryCodesReplaced).await?;
@@ -103,14 +124,16 @@ impl AuthService {
     /// Turns the user's two-factor sign-in off: the factor and its recovery codes are removed.
     ///
     /// # Errors
-    /// [`AuthError::TwoFactorNotOn`]; [`AuthError::SecondFactorRefused`] for a wrong code,
+    /// [`AuthError::TwoFactorRequiredByTenant`] while the tenant's rule requires the user's factor
+    /// (checked first, so no code is spent); [`AuthError::TwoFactorNotOn`];
+    /// [`AuthError::SecondFactorRefused`] for a wrong code,
     /// [`AuthError::SecondFactorUnavailable`] for a code from the app without the key,
     /// [`AuthError::AccountLocked`] or [`AuthError::RateLimited`] when over a limit (each recorded
     /// as at sign-in); [`AuthError::TokenRefused`] when the access token no longer speaks for the
     /// user; [`AuthError::NotFound`], [`AuthError::Database`], [`AuthError::Random`].
     pub async fn disable_two_factor(&self, request: UseTwoFactor<'_>) -> Result<(), AuthError> {
         let principal = request.principal;
-        let PassedCode { mut tx, .. } = self.pass_code(request).await?;
+        let PassedCode { mut tx, .. } = self.pass_code(request, CodeUse::TurnOff).await?;
         delete_factor(&mut tx, principal).await?;
         write_event(&mut tx, principal, FactorEvent::Disabled).await?;
         tx.commit().await?;
@@ -139,9 +162,21 @@ impl AuthService {
     }
 
     /// The transaction of a step that needs a valid code, once the code passed (see the module
-    /// documentation); a refusal is recorded and committed before it is returned.
-    async fn pass_code(&self, request: UseTwoFactor<'_>) -> Result<PassedCode, AuthError> {
+    /// documentation); a refusal is recorded and committed before it is returned. To turn the
+    /// factor off, the tenant's rule is read first, under the tenant's share lock: a refusal there
+    /// records nothing and rolls back.
+    async fn pass_code(
+        &self,
+        request: UseTwoFactor<'_>,
+        what: CodeUse,
+    ) -> Result<PassedCode, AuthError> {
         let mut step = self.open_step(&request).await?;
+        if what == CodeUse::TurnOff {
+            lock_provider(&mut step.tx, request.principal.tenant_id).await?;
+            if coverage(&mut step.tx, request.principal).await?.is_required {
+                return Err(AuthError::TwoFactorRequiredByTenant);
+            }
+        }
         let factor = SecondFactor { code: Some(request.code), key: request.key };
         let verdict = check_second_factor(&mut step.tx, request.principal, factor, step.now);
         match verdict.await? {

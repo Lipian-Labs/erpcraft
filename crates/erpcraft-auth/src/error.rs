@@ -157,6 +157,9 @@ pub enum AuthError {
     /// Two-factor sign-in is not on for the user.
     #[error("two-factor sign-in is not on")]
     TwoFactorNotOn,
+    /// The user's organisation requires their two-factor sign-in, so it can't be turned off.
+    #[error("your organisation requires two-factor sign-in, so it can't be turned off")]
+    TwoFactorRequiredByTenant,
     /// A code was sent to confirm a set-up that was never begun.
     #[error("two-factor sign-in was not set up; begin the set-up first")]
     TwoFactorNotStarted,

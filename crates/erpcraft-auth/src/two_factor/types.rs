@@ -43,6 +43,9 @@ pub struct TwoFactorStatus {
     /// Whether the server's key can check the user's codes: it has one, and for a factor that is
     /// on, the one it was set up under.
     pub is_available: bool,
+    /// Whether the tenant's rule requires the user's factor ([`crate::TwoFactorRule`]): while it
+    /// is off they may do nothing else, and once on they cannot turn it off.
+    pub is_required: bool,
 }
 
 /// A set-up just begun: what the user gives their authenticator app, shown once. `Debug` shows

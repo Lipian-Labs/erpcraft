@@ -3,8 +3,10 @@
 //!
 //! - [`record_gate`], on every record route: authenticates the request (a refused credential
 //!   counts against the client address, and is refused as `UNAUTHENTICATED` or, past the address
-//!   limit, `RATE_LIMITED`), then counts it against its principal and, for a write, against the
-//!   principal's writes, and hands the principal to the handler.
+//!   limit, `RATE_LIMITED`; a session the tenant's two-factor rule holds back is refused as
+//!   `SECOND_FACTOR_SETUP_REQUIRED` on every route but the two-factor ones, counted nowhere), then
+//!   counts it against its principal and, for a write, against the principal's writes, and hands
+//!   the principal to the handler.
 //! - [`address_gate`], on the sign-in routes: counts the request against the client address.
 //!
 //! Every response through a gate carries the `X-RateLimit-*` headers of its tightest bucket.
@@ -21,7 +23,7 @@ use erpcraft_auth::Principal;
 
 use super::counter::{Bucket, RateStatus, hit};
 use crate::app::AppState;
-use crate::auth::{authenticate, is_refused_credential};
+use crate::auth::{Route, authenticate, is_refused_credential};
 use crate::edge::{ClientAddress, RequestId};
 use crate::respond::{ServerError, error_response};
 
@@ -33,7 +35,8 @@ pub(crate) async fn record_gate(
     next: Next,
 ) -> Response {
     let request_id = RequestId::of(request.extensions());
-    let principal = match authenticate(&state, request.headers()).await {
+    let route = Route::of(request.extensions());
+    let principal = match authenticate(&state, (request.headers(), route)).await {
         Ok(principal) => principal,
         Err(error) if is_refused_credential(&error) => {
             return refuse_by_address(&state, (client, &request_id), &error).await;

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Reading the command line by hand: some twenty commands and a handful of options do not need a
 //! parser crate. `agent-key`'s are read in `parse/agent_key.rs`, and those about how a tenant's
-//! users sign in in `parse/sign_in.rs` and `parse/directory.rs`. Options are `--name value` or
-//! `--name=value`. An error repeats only the names of known commands and options, never a word
-//! that was typed (a word in the wrong place could be a password). Help is `-h` or `--help` where
-//! a command, subcommand or option is expected; as an option's value it is just the value.
+//! users sign in in `parse/sign_in.rs`, `parse/directory.rs` and `parse/two_factor.rs`. Options
+//! are `--name value` or `--name=value`. An error repeats only the names of known commands and
+//! options, never a word that was typed (a word in the wrong place could be a password). Help is
+//! `-h` or `--help` where a command, subcommand or option is expected; as an option's value it is
+//! just the value.
 
 use std::ffi::OsString;
 
@@ -16,6 +17,7 @@ use crate::migrate::LockWait;
 mod agent_key;
 mod directory;
 mod sign_in;
+mod two_factor;
 
 /// `migrate`'s switch.
 const STATUS: &str = "--status";
@@ -38,7 +40,8 @@ const PASSWORD_PREFIX: &str = "--password";
 const HELP: [&str; 2] = ["-h", "--help"];
 /// What the errors list as the commands and subcommands.
 const COMMANDS: &str = "migrate, tenant, user, agent-key, sign-in-provider, sign-in-directory, \
-                        password-sign-in, local-admin, sign-in-link, help, --version";
+                        password-sign-in, local-admin, sign-in-link, two-factor-sign-in, help, \
+                        --version";
 const TENANT_SUBCOMMANDS: &str = "create, list";
 /// What an error says a command with no options takes.
 const NO_OPTIONS: &str = "no options";
@@ -104,6 +107,9 @@ pub enum UsageError {
     /// An option that takes a directory's kind, given something else.
     #[error("{0} takes active-directory, openldap, freeipa or 389ds")]
     NotDirectoryKind(&'static str),
+    /// An option that takes whom two-factor sign-in is required of, given something else.
+    #[error("{0} takes nobody, administrators or everyone")]
+    NotTwoFactorRule(&'static str),
     /// An option that only goes with another one.
     #[error("{option} needs {with}")]
     OnlyWith {
@@ -208,6 +214,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         sign_in::PASSWORDS => sign_in::parse_passwords(rest),
         sign_in::LOCAL_ADMIN => sign_in::parse_local_admin(rest),
         sign_in::LINK => sign_in::parse_link(rest),
+        two_factor::TWO_FACTOR => two_factor::parse(rest),
         _ => Err(UsageError::UnknownCommand),
     }
 }

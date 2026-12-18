@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the commands about how a tenant's users sign in ask for, once read.
 
+use erpcraft_auth::TwoFactorRule;
 use erpcraft_directory::{DirectoryKind, Security};
 
 use super::command::UserRef;
@@ -51,6 +52,13 @@ pub enum SignInCommand {
     OpenLink(OpenLinkRequest),
     /// `sign-in-link remove --tenant <name> --email <email>`.
     RemoveLink(UserRef),
+    /// `two-factor-sign-in require --tenant <name> --for nobody|administrators|everyone`.
+    RequireTwoFactor {
+        /// The tenant's name.
+        tenant: String,
+        /// Whom it requires two-factor sign-in of.
+        rule: TwoFactorRule,
+    },
 }
 
 /// `sign-in-provider set`'s options.

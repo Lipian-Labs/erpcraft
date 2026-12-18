@@ -278,12 +278,18 @@ async fn confirming_turns_it_on_ends_the_other_sessions_and_keeps_this_one() {
     let user = stage.fixture.user("ana@example.com", &[]).await;
     let (this, other) = (stage.session(&user).await, stage.session(&user).await);
     let status = stage.status(&this).await;
-    assert_eq!(status, json!({ "is_on": false, "recovery_codes_left": 0, "is_available": true }));
+    let off = json!({
+        "is_on": false, "recovery_codes_left": 0, "is_available": true, "is_required": false
+    });
+    assert_eq!(status, off);
 
     let factor = stage.turn_on(&this).await;
     assert_eq!(factor.recovery_codes.len(), 10);
     let status = stage.status(&this).await;
-    assert_eq!(status, json!({ "is_on": true, "recovery_codes_left": 10, "is_available": true }));
+    let on = json!({
+        "is_on": true, "recovery_codes_left": 10, "is_available": true, "is_required": false
+    });
+    assert_eq!(status, on);
     let kept = stage.fixture.call(&this, (Method::GET, USD), None).await;
     assert_eq!(kept.status, StatusCode::OK, "{kept:?}");
     let ended = stage.fixture.call(&other, (Method::GET, USD), None).await;
@@ -397,7 +403,9 @@ async fn new_recovery_codes_replace_the_old_and_turning_it_off_lets_the_password
     assert_eq!(off.status, StatusCode::NO_CONTENT, "{off:?}");
     assert_eq!(
         stage.status(&this).await,
-        json!({ "is_on": false, "recovery_codes_left": 0, "is_available": true })
+        json!({
+            "is_on": false, "recovery_codes_left": 0, "is_available": true, "is_required": false
+        })
     );
     let alone = stage.sign_in(&user, PASSWORD, None).await;
     assert_eq!(alone.status, StatusCode::OK, "{alone:?}");
@@ -455,7 +463,9 @@ async fn a_server_with_no_folder_of_secrets_runs_as_before() {
     let status = fixture.call(&this, (Method::GET, STATUS), None).await;
     assert_eq!(
         status.body["data"],
-        json!({ "is_on": false, "recovery_codes_left": 0, "is_available": false })
+        json!({
+            "is_on": false, "recovery_codes_left": 0, "is_available": false, "is_required": false
+        })
     );
     let setup = fixture
         .call(&this, (Method::POST, SETUP), Some(&json!({ "current_password": PASSWORD })))

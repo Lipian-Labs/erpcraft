@@ -81,6 +81,9 @@ pub enum ErrorCode {
     /// The code from the authenticator app, or the recovery code, was wrong, already used or too
     /// old. Nothing was changed; ask for a new code.
     SecondFactorInvalid,
+    /// Signed in, but the person's organisation requires two-factor sign-in and theirs is off:
+    /// until they turn it on (the two-factor routes still answer), nothing else is allowed.
+    SecondFactorSetupRequired,
 }
 
 impl ErrorCode {
@@ -89,7 +92,7 @@ impl ErrorCode {
         match self {
             Self::BadRequest | Self::IdempotencyKeyRequired => 400,
             Self::Unauthenticated | Self::SecondFactorRequired | Self::SecondFactorInvalid => 401,
-            Self::Forbidden => 403,
+            Self::Forbidden | Self::SecondFactorSetupRequired => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Conflict => 409,
@@ -132,6 +135,15 @@ mod tests {
             assert_eq!(serde_json::from_str::<ErrorCode>(written).unwrap(), code);
             assert_eq!(code.status(), 401);
         }
+    }
+
+    #[test]
+    fn the_set_up_required_code_is_written_in_upper_snake_case_and_is_403() {
+        let written = r#""SECOND_FACTOR_SETUP_REQUIRED""#;
+        let code = ErrorCode::SecondFactorSetupRequired;
+        assert_eq!(serde_json::to_string(&code).unwrap(), written);
+        assert_eq!(serde_json::from_str::<ErrorCode>(written).unwrap(), code);
+        assert_eq!(code.status(), 403);
     }
 
     #[test]

@@ -122,6 +122,7 @@ async fn status_of(state: &AppState, caller: &Caller) -> Result<TwoFactorStatus,
         is_on: status.is_on,
         recovery_codes_left: status.recovery_codes_left,
         is_available: status.is_available,
+        is_required: status.is_required,
     })
 }
 

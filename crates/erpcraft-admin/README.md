@@ -21,13 +21,14 @@ ERPCraft's set-up program (#22, #94, #98): runs the migrations once, as their ow
 | `erpcraft-admin sign-in-provider set --tenant <name> --issuer <url> --client-id <id> --secret-name <name> [--label <label>]` | Sets or changes the tenant's OpenID Connect provider. `--secret-name` is the name the server finds the client secret by, 1 to 63 of `a-z`, `0-9`, `-`, `_`; the secret itself is never given here. Without `--label`, what the same issuer is called already, or "Microsoft" for Entra ID and the issuer's host for others | 0, 1 |
 | `erpcraft-admin sign-in-directory set --tenant <name> --kind <kind> --server <host[:port]>... [--start-tls] --base-dn <dn> --bind-dn <dn> --secret-name <name> [--ca-name <name>] [--label <label>]` | Sets or changes the tenant's LDAP directory, in place of any provider: `active-directory`, `openldap`, `freeipa` or `389ds`; 1 to 5 servers tried in order, over LDAPS (port 636) or StartTLS (389); a read-only service account whose password the server reads from the file `--secret-name` names, and the CA certificates from the one `--ca-name` names (without it, the system's). No password is given here | 0, 1 |
 | `erpcraft-admin sign-in-directory check --tenant <name> [--user <user name>]` | Tries every server and says for each how far it got (reached, certificate trusted, service account signed in, base DN found) and what to change; with `--user`, whether the directory has one entry for that name, with a stable id and one email, not disabled, expired or locked, and which user of the tenant they would sign in as (linked to the account, or with its email while linking is open). Reads `ERPCRAFT_SECRETS_DIR` as the server does and writes nothing | 0 can work, 1 cannot or failed |
-| `erpcraft-admin sign-in-provider show --tenant <name>` | The provider's or directory's settings, one a line: its name, a tab, its value; `kind` first (`openid-connect` or `directory`), then that kind's own settings; never a secret, only the names it is found by | 0, 1 |
+| `erpcraft-admin sign-in-provider show --tenant <name>` | The provider's or directory's settings, one a line: its name, a tab, its value; `kind` first (`openid-connect` or `directory`), then that kind's own settings; never a secret, only the names it is found by. Last, `two-factor-required` and whom the tenant requires two-factor sign-in of, also when it has no provider | 0, 1 |
 | `erpcraft-admin sign-in-provider remove --tenant <name>` | Removes the provider or directory with every link to it; refused while password sign-in is off | 0, 1 |
 | `erpcraft-admin password-sign-in off --tenant <name>`, `on` | Off: only the local administrators may use a password, and everybody else's password sessions end. On: everybody may again | 0, 1 |
 | `erpcraft-admin local-admin add --tenant <name> --email <email>`, `remove` | Puts the user on the tenant's list of local administrators, or takes them off it | 0, 1 |
 | `erpcraft-admin local-admin list --tenant <name>` | The local administrators by email, tab-separated: id, email, `ready` or what they lack (`disabled`, `no password`, `not a System Manager`) | 0, 1 |
 | `erpcraft-admin sign-in-link open --tenant <name> (--email <email> [--directory-user <user name>] \| --all) [--days <days>]` | For 7 days, or 1 to 90 given, the next sign-in of the user (or of each enabled user with no link) through the provider links them to that account. With `--directory-user`, the person is looked up in the directory first and only their account can be linked | 0, 1 |
 | `erpcraft-admin sign-in-link remove --tenant <name> --email <email>` | Removes the user's link and ends the sessions they started through the provider | 0, 1 |
+| `erpcraft-admin two-factor-sign-in require --tenant <name> --for nobody\|administrators\|everyone` | Whom the tenant requires two-factor sign-in of: nobody (the default), its administrators (users with the System Manager role) or everyone. A person it covers whose factor is off may sign in with their password and do nothing but turn it on (sessions already open included), and can't turn it off; someone who signs in only through an OpenID Connect provider is not covered. A rule that is so already is left alone, and the line says so | 0, 1 |
 | `erpcraft-admin --help`, `--version` | The usage, the version | 0 |
 
 Exit code 2 is an error in the arguments, for every command. Results go to standard output, one plain line each; errors go to standard error as `error: ...`, each cause that adds something as `caused by: ...`, and Postgres' hint as `hint: ...` when it gave one.
@@ -59,6 +60,7 @@ Exit code 2 is an error in the arguments, for every command. Results go to stand
   | `agent-key create`, `agent-key revoke` | `security_events`: an `agent_key_created` or `agent_key_revoked` with the key's user, its id and no acting user |
   | `sign-in-provider set`, `sign-in-directory set`, `sign-in-provider remove` | `security_events`: `provider_set`, `provider_changed` or `provider_removed` with the issuer and no user, and a `provider_link_removed` for each user whose link went with it |
   | `password-sign-in off`, `on` | `security_events`: `password_sign_in_off` or `password_sign_in_on`, with no user |
+  | `two-factor-sign-in require` | `security_events`: `two_factor_required_nobody`, `two_factor_required_admins` or `two_factor_required_everyone`, with no user |
   | `local-admin add`, `remove` | `security_events`: `local_admin_added` or `local_admin_removed` with the user |
   | `sign-in-link open`, `remove` | `security_events`: a `provider_link_opened` for each user, or a `provider_link_removed`. The link itself (`provider_link_made`) is the user's own act, written by erpcraft-auth when they sign in |
 
@@ -84,11 +86,12 @@ Exit code 2 is an error in the arguments, for every command. Results go to stand
 | `src/owner.rs` | The set-up check (privileges and migrations) and transactions acting as `erpcraft_owner` |
 | `src/cli/mod.rs` | Re-exports the command line |
 | `src/cli/command.rs` | `Command`, `NewAdminUser`, `UserRef` (an existing user, by tenant name and email), `AgentKeyCommand` with `NewAgentKeyRequest` and `AgentKeyRef`, `DEFAULT_ROLE` |
-| `src/cli/sign_in_command.rs` | `SignInCommand` with `ProviderRequest`, `DirectoryRequest`, `CheckRequest` and `OpenLinkRequest`, and the days linking stays open |
+| `src/cli/sign_in_command.rs` | `SignInCommand` with `ProviderRequest`, `DirectoryRequest`, `CheckRequest` and `OpenLinkRequest`, the days linking stays open, and the rule of `two-factor-sign-in require` |
 | `src/cli/parse.rs` | `parse` and `UsageError`: the arguments read by hand, values never repeated in errors |
 | `src/cli/parse/agent_key.rs` | The arguments of the `agent-key` commands, with their tests |
 | `src/cli/parse/directory.rs` | The arguments of `sign-in-directory set` and `check`, with their tests |
 | `src/cli/parse/sign_in.rs` | The arguments of `sign-in-provider`, `password-sign-in`, `local-admin` and `sign-in-link`, with their tests |
+| `src/cli/parse/two_factor.rs` | The arguments of `two-factor-sign-in require`, with their tests |
 | `src/cli/parse_tests.rs` | Tests of `parse` |
 | `src/cli/usage.rs` | `USAGE`, the help text with the exit codes |
 | `src/migrate/mod.rs` | Re-exports `migrate` and `migrate --status` |
@@ -120,6 +123,7 @@ Exit code 2 is an error in the arguments, for every command. Results go to stand
 | `src/sign_in/local_admin.rs` | `add_local_admin`, `remove_local_admin` and `list_local_admins` |
 | `src/sign_in/link.rs` | `open_links` (one user or all) and `remove_link` |
 | `src/sign_in/shared.rs` | What they share: the service, the transaction with its tenant, the security event |
+| `src/sign_in/two_factor_rule.rs` | `set_two_factor_rule` and `show_two_factor_rule`: whom the tenant requires two-factor sign-in of, one transaction with its security event; and the lines that say it |
 | `src/sign_in/report.rs` | Runs one of these commands and writes its result lines |
 | `tests/common/mod.rs` | erpcraft-db's test helper (included), a database migrated by `apply`, the operator the tests run the program as, and terminals for the tests |
 | `tests/admin_postgres.rs` | Against Postgres: migrate twice and twice at once, a changed checksum, a second run giving up while the first holds the lock, a tenant and its duplicate, a user signed in with, a duplicate email, a weak password, an unknown tenant or role, migrations missing, a role short of privileges |
@@ -127,6 +131,7 @@ Exit code 2 is an error in the arguments, for every command. Results go to stand
 | `tests/agent_keys_postgres.rs` | Against Postgres: an agent key made, listed and revoked, each change with its security event and no key in any row; a key that signs its user in and says whether it may write; a disabled user, an unknown user, tenant or key and a blank label refused with nothing written; a key not made when its event cannot be written |
 | `tests/directory_postgres.rs` | Against Postgres and erpcraft-directory's fake directory (included): a directory set, left alone, shown and removed, with its events; a check that finds the server and a person with a tenant user, binds as nobody but the service account and writes no row; a link that decides before the email, and an email that needs linking open; a locked person, one with no tenant user and an escaped name; a name sign-in refuses, refused before anything is read; a wrong service password and an untrusted certificate; no folder of secrets, no secret file, no directory |
 | `tests/sign_in_postgres.rs` | Against Postgres: a provider set, changed and removed, passwords turned off and on, local administrators and links, each change with its security event; the last local administrator neither taken off nor disabled, two removals at once included; a user linked by their own sign-in while linking is open, and signed out when unlinked; nothing changed when the event cannot be written |
+| `tests/two_factor_rule_postgres.rs` | Against Postgres: whom a tenant requires two-factor sign-in of, set and shown, each change with its security event and a repeat with none; an unknown tenant refused; another tenant left alone; a System Manager's open session held once `administrators` is set |
 
 ## Running the tests
 

@@ -87,6 +87,10 @@ name = "sign_in_postgres"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "two_factor_rule_postgres"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "directory_postgres"
 required-features = ["postgres-tests"]
 

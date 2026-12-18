@@ -9,8 +9,9 @@
 //! - Over Postgres: `store` (the statements), `check` (the second factor of a sign-in, shared by
 //!   the password and the directory sign-ins and by the steps below), `caller` (the person behind
 //!   a step, looked at again), `proof` (the password a set-up needs, ERPCraft's or the
-//!   directory's), `setup` (turning it on) and `manage` (status, new recovery codes,
-//!   turning it off, an operator's reset).
+//!   directory's), `setup` (turning it on), `manage` (status, new recovery codes,
+//!   turning it off, an operator's reset) and `required` (a tenant's rule that requires it: whom
+//!   it covers, and the operator's change).
 //!
 //! There is no challenge token and no half-signed-in state: a sign-in with a right password and no
 //! code is refused with [`crate::AuthError::SecondFactorRequired`], and the client sends the whole
@@ -23,6 +24,7 @@ mod key;
 mod manage;
 mod proof;
 mod recovery;
+mod required;
 mod setup;
 mod store;
 mod totp;
@@ -32,6 +34,8 @@ pub(crate) use check::{FactorVerdict, check_second_factor, factor_is_on};
 pub use key::{TwoFactorKey, TwoFactorKeyError};
 pub use proof::SetupProof;
 pub use recovery::RecoveryCodes;
+pub use required::TwoFactorRule;
+pub(crate) use required::coverage;
 pub(crate) use types::SessionFactor;
 pub use types::{BeginTwoFactor, SecondFactor, TwoFactorSetup, TwoFactorStatus, UseTwoFactor};
 
