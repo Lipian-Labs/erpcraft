@@ -3,7 +3,8 @@
 //! version's tables are created with `create_tables`, given a few rows where the change must cope
 //! with them, migrated, and must then hold what the rows should hold and have the same catalogue
 //! as `create_tables` of the new version. The snapshots of the same kinds of change are in
-//! `erpcraft-meta/tests/alter.rs`. Built only with `--features postgres-tests`.
+//! `erpcraft-meta/tests/alter.rs`, and of renames and copy fills (#20) in
+//! `erpcraft-meta/tests/alter_renames.rs`. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
 #![cfg(test)]
@@ -90,11 +91,16 @@ impl Case {
     }
 }
 
-/// A standalone `item` with `fields` after a required `title`.
-fn item(fields: Vec<Field>) -> RecordType {
+/// A standalone record type `name` with `fields` after a required `title`.
+fn standalone(name: &str, fields: Vec<Field>) -> RecordType {
     let mut all = vec![Field::data("title", "Title").required()];
     all.extend(fields);
-    RecordType::standalone("item", "Item", NamingRule::Custom).section(None, all)
+    RecordType::standalone(name, "Item", NamingRule::Custom).section(None, all)
+}
+
+/// A standalone `item` with `fields` after a required `title`.
+fn item(fields: Vec<Field>) -> RecordType {
+    standalone("item", fields)
 }
 
 /// A child record type `row` with `fields`.
@@ -280,6 +286,61 @@ async fn changed_field_type() {
     let options = AlterOptions::new().allow(DataLoss::ChangeFieldType { record_type, field });
     Case::new(vec![item(vec![data("code", 10)])], vec![item(vec![Field::int("code", "Code")])])
         .options(options)
+        .apply()
+        .await;
+}
+
+/// A standalone `sale` that links to `target`.
+fn sale(target: &str) -> RecordType {
+    RecordType::standalone("sale", "Sale", NamingRule::Custom)
+        .section(None, vec![Field::link("item", "Item", target)])
+}
+
+/// A renamed record type and field keep their rows, the child rows and the link from another
+/// table, and end with the constraint names a fresh `create_tables` gives the new names.
+#[tokio::test]
+async fn renamed_record_type_and_field_keep_their_rows() {
+    let kind = |options: &[&str]| Field::select("kind", "Kind", options);
+    let old_fields = vec![data("code", 10).unique(), kind(&["A"]), rows_field()];
+    let new_fields = vec![data("sku", 10).unique(), kind(&["A"]), rows_field()];
+    let qty = || row(vec![Field::int("qty", "Qty")]);
+    let old = vec![qty(), standalone("item", old_fields), sale("item")];
+    let new = vec![qty(), standalone("goods", new_fields), sale("goods")];
+    let options = AlterOptions::new()
+        .rename_record_type("item", "goods")
+        .rename_field("goods", "code", "sku");
+    Case::new(old, new)
+        .options(options)
+        .rows(
+            "INSERT INTO item (tenant_id, name, title, code, kind) \
+             VALUES (1, 'a', 'A', 'x', 'A'), (1, 'b', 'B', 'y', NULL); \
+             INSERT INTO item__rows (tenant_id, parent, idx, qty) \
+             SELECT 1, id, 1, 5 FROM item WHERE name = 'a'; \
+             INSERT INTO sale (tenant_id, name, item) SELECT 1, 's', id FROM item WHERE name = 'b'",
+        )
+        .holds(
+            "SELECT (SELECT count(*) FROM goods WHERE sku IN ('x', 'y')) = 2 \
+               AND (SELECT count(*) FROM goods__rows AS r JOIN goods AS g ON g.id = r.parent \
+                    WHERE g.sku = 'x' AND r.qty = 5) = 1 \
+               AND (SELECT g.sku FROM sale AS s JOIN goods AS g ON g.id = s.item) = 'y'",
+        )
+        .apply()
+        .await;
+}
+
+/// A new required column filled from another column of each row.
+#[tokio::test]
+async fn new_required_column_filled_by_a_copy() {
+    let old = vec![item(vec![data("code", 10).required()])];
+    let new = vec![item(vec![data("code", 10).required(), data("sku", 20).required()])];
+    let copy = FillValue::CopyFrom { field: "code".to_owned() };
+    Case::new(old, new)
+        .options(AlterOptions::new().fill("item", "sku", copy))
+        .rows(
+            "INSERT INTO item (tenant_id, name, title, code) \
+             VALUES (1, 'a', 'A', 'x'), (1, 'b', 'B', 'y')",
+        )
+        .holds("SELECT count(*) = 2 FROM item WHERE sku = code")
         .apply()
         .await;
 }

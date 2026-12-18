@@ -1,0 +1,21 @@
+---
+source: crates/erpcraft-meta/tests/alter_renames.rs
+expression: "alter_with(old, new, &options)"
+---
+ALTER TABLE "item" RENAME TO "goods";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_pkey" TO "goods_pkey";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_tenant_id_name_key" TO "goods_tenant_id_name_key";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_tenant_id_fkey" TO "goods_tenant_id_fkey";
+
+ALTER SEQUENCE "item_id_seq" RENAME TO "goods_id_seq";
+
+ALTER TABLE "item__rows" RENAME TO "goods__rows";
+
+ALTER TABLE "goods__rows" RENAME CONSTRAINT "item__rows_pkey" TO "goods__rows_pkey";
+
+ALTER TABLE "goods__rows" RENAME CONSTRAINT "item__rows_idx_check" TO "goods__rows_idx_check";
+
+ALTER TABLE "goods__rows" RENAME CONSTRAINT "item__rows_tenant_id_parent_fkey" TO "goods__rows_tenant_id_parent_fkey";
