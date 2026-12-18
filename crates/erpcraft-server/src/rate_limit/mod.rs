@@ -7,7 +7,9 @@
 mod counter;
 mod gate;
 
-pub(crate) use counter::{Bucket, RateStatus, WINDOW_SECS};
+pub(crate) use counter::{
+    Bucket, LIMIT_HEADER, REMAINING_HEADER, RESET_HEADER, RateStatus, WINDOW_SECS,
+};
 pub(crate) use gate::{
     address_gate, count, is_write, limited, record_gate, refuse_by_address, step,
 };

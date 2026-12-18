@@ -58,5 +58,12 @@ serde = { version = "1", features = ["derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt"] }
 
+# The browser test (`tests/browser/`, #48): its tests run in headless Chrome and Firefox through
+# `wasm-bindgen-test-runner`, whose version must be the same as this crate's `wasm-bindgen`
+# (0.2.130 goes with 0.3.80). MIT or Apache-2.0, from the wasm-bindgen project the client's
+# browser code already depends on.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+
 [lints]
 workspace = true

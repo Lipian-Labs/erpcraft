@@ -32,6 +32,8 @@
 //! - A background job started with the [`AppState`] deletes expired idempotency keys and old
 //!   rate-limit windows on an interval ([`CleanupConfig`]), and sweeps attachment content no
 //!   row needs any more.
+//! - Pages on another origin (a browser running erpcraft-client) may call the API only from the
+//!   origins [`CorsConfig`] lists; none by default, and then no CORS header is sent.
 //! - The binary (`main.rs`) reads its [`Settings`] from the environment, reads the database URL
 //!   with [`database_options`] (which refuses a connection that leaves this machine without
 //!   naming its `sslmode`), builds the pool and serves; it never runs migrations.
@@ -58,9 +60,9 @@ pub use app::{AppState, StartError, app};
 pub use auth::TENANT_HEADER;
 pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
-    CleanupConfig, Config, ContentStoreConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION, FeedConfig,
-    FilesConfig, InvalidRange, IpRange, McpConfig, PoolSettings, RateLimits, RetryPolicy,
-    S3StoreConfig, Settings, SettingsError, SignInConfig, TrustedProxies,
+    CleanupConfig, Config, ContentStoreConfig, CorsConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION,
+    FeedConfig, FilesConfig, InvalidOrigin, InvalidRange, IpRange, McpConfig, PoolSettings,
+    RateLimits, RetryPolicy, S3StoreConfig, Settings, SettingsError, SignInConfig, TrustedProxies,
 };
 pub use db::{DatabaseUrlError, connect_lazy, database_options};
 pub use idempotency::REPLAYED_HEADER;

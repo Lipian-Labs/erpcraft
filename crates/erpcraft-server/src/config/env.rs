@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use super::cors::InvalidOrigin;
 use super::proxies::InvalidRange;
 use super::settings::{Config, PoolSettings};
 
@@ -80,6 +81,16 @@ pub enum SettingsError {
         /// The entry that could not be read.
         #[source]
         source: InvalidRange,
+    },
+    /// A list of browser origins holds an entry that is not an origin as a browser writes one.
+    /// The message names the variable; the cause names the entry, which is never a secret.
+    #[error("{variable} is not valid")]
+    InvalidOrigins {
+        /// The variable at fault.
+        variable: &'static str,
+        /// The entry that could not be read.
+        #[source]
+        source: InvalidOrigin,
     },
 }
 
