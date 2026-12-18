@@ -57,8 +57,13 @@ const REQUIRED_VAR: &str = "ERPCRAFT_TEST_TLS_REQUIRED";
 /// test's own are added (sqlx's aliases included).
 const TLS_PARAMETERS: [&str; 5] = ["sslmode", "ssl-mode", "sslrootcert", "ssl-root-cert", "ssl-ca"];
 
-/// Whether the session asking is encrypted.
-const OVER_TLS: &str = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+/// The backend process of the session asking.
+const BACKEND_PID: &str = "SELECT pg_backend_pid()";
+
+/// Whether the session of a backend process is encrypted. `pg_stat_ssl` shows a session's row
+/// only to a superuser, a member of `pg_read_all_stats` or the session's own role, and the
+/// server's sessions act as the application role, so the administrator asks.
+const OVER_TLS: &str = "SELECT ssl FROM pg_stat_ssl WHERE pid = $1";
 
 /// Words that would give a certificate's details away; none may be in a refusal's body
 /// (compared in lower case).
@@ -152,10 +157,23 @@ async fn assert_ready_over_tls(db: &TestDb, connection: &Connection<'_>) {
     let pool = server_pool(&server_url(&db.name, connection));
     let ready = readiness(&pool).await;
     assert_eq!(ready.status, StatusCode::OK, "{}: {ready:?}", connection.mode);
-    let over_tls: bool =
-        sqlx::query_scalar(OVER_TLS).fetch_one(&pool).await.expect("the server's pool connects");
-    assert!(over_tls, "{}: the server's session is encrypted", connection.mode);
+    assert!(is_over_tls(db, &pool).await, "{}: the server's session is encrypted", connection.mode);
     pool.close().await;
+}
+
+/// Whether a session of the server's `pool` is encrypted: one connection is held while the
+/// test database's administrator looks its backend up in `pg_stat_ssl`.
+async fn is_over_tls(db: &TestDb, pool: &PgPool) -> bool {
+    let mut held = pool.acquire().await.expect("the server's pool connects");
+    let pid: i32 =
+        sqlx::query_scalar(BACKEND_PID).fetch_one(&mut *held).await.expect("read the backend pid");
+    let over_tls: bool = sqlx::query_scalar(OVER_TLS)
+        .bind(pid)
+        .fetch_one(&db.pool)
+        .await
+        .expect("the administrator sees the server's session");
+    drop(held);
+    over_tls
 }
 
 /// Checks the server connecting to `db` as `connection` says is refused by TLS, and `/readyz`
