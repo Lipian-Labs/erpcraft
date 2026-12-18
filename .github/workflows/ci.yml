@@ -315,6 +315,82 @@ jobs:
         run: >-
           cargo test -p erpcraft-db -p erpcraft-records -p erpcraft-server -p erpcraft-admin
           --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests,erpcraft-admin/postgres-tests
+      # The database connection over TLS (#47, crates/erpcraft-server/tests/database_tls.rs), after
+      # the other tests so they keep running on plain connections. A throwaway certificate
+      # authority, a second one that signs nothing the server has, and a certificate for
+      # `localhost` only, all made for this run and never kept; the service then takes TLS beside
+      # plain connections (`ssl` is reloaded, not restarted). The test step fails, not skips, if a
+      # variable is missing (ERPCRAFT_TEST_TLS_REQUIRED).
+      - name: Turn on TLS in the Postgres service
+        env:
+          PG: ${{ job.services.postgres.id }}
+          # The service's own throwaway password, as in ERPCRAFT_TEST_DATABASE_URL.
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/database-tls"
+          mkdir -p "$dir"
+          cd "$dir"
+          # ca NAME COMMON_NAME: a self-signed certificate authority, valid for a day.
+          ca() {
+            printf '%s\n' 'basicConstraints = critical, CA:TRUE' \
+              'keyUsage = critical, keyCertSign, cRLSign' 'subjectKeyIdentifier = hash' > ca.ext
+            openssl req -new -newkey rsa:2048 -nodes -keyout "$1.key" -subj "/CN=$2" -out "$1.csr"
+            openssl x509 -req -in "$1.csr" -signkey "$1.key" -days 1 -extfile ca.ext -out "$1.crt"
+          }
+          ca ca "ERPCraft test CA"
+          ca untrusted-ca "ERPCraft untrusted test CA"
+          printf '%s\n' 'basicConstraints = critical, CA:FALSE' \
+            'keyUsage = critical, digitalSignature, keyEncipherment' 'extendedKeyUsage = serverAuth' \
+            'subjectAltName = DNS:localhost' 'authorityKeyIdentifier = keyid, issuer' > server.ext
+          openssl req -new -newkey rsa:2048 -nodes -keyout server.key -subj "/CN=localhost" -out server.csr
+          openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 \
+            -extfile server.ext -out server.crt
+          openssl verify -CAfile ca.crt server.crt
+          if openssl verify -CAfile untrusted-ca.crt server.crt; then
+            echo "::error::the untrusted authority verifies the server's certificate"
+            exit 1
+          fi
+          # Postgres reads its key only when the database user owns it and nobody else may read it.
+          docker exec "$PG" mkdir -p /etc/erpcraft-tls
+          docker cp server.crt "$PG:/etc/erpcraft-tls/server.crt"
+          docker cp server.key "$PG:/etc/erpcraft-tls/server.key"
+          docker exec "$PG" chown postgres:postgres /etc/erpcraft-tls/server.crt /etc/erpcraft-tls/server.key
+          docker exec "$PG" chmod 600 /etc/erpcraft-tls/server.key
+          rm -f ./*.key ./*.csr ./*.ext ./*.srl
+          docker exec "$PG" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/etc/erpcraft-tls/server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = '/etc/erpcraft-tls/server.key'" \
+            -c "ALTER SYSTEM SET ssl = on" \
+            -c "SELECT pg_reload_conf()"
+          # The reload is asynchronous: wait until a new session is encrypted.
+          over_tls=""
+          for _ in $(seq 1 10); do
+            over_tls="$(docker exec -e PGPASSWORD "$PG" psql "host=localhost user=postgres dbname=postgres sslmode=require" \
+              -tAc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()" || true)"
+            if [ "$over_tls" = t ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$over_tls" != t ]; then
+            echo "::error::Postgres did not take TLS connections after the reload"
+            docker logs --tail 20 "$PG"
+            exit 1
+          fi
+          {
+            echo "ERPCRAFT_TEST_TLS_CA=$dir/ca.crt"
+            echo "ERPCRAFT_TEST_TLS_UNTRUSTED_CA=$dir/untrusted-ca.crt"
+            echo "ERPCRAFT_TEST_TLS_OTHER_HOST=127.0.0.1"
+          } >> "$GITHUB_ENV"
+      - name: Test the database connection over TLS
+        env:
+          ERPCRAFT_TEST_TLS_REQUIRED: "1"
+        # The features of the step above, so nothing is built again; only this test runs.
+        run: >-
+          cargo test -p erpcraft-db -p erpcraft-records -p erpcraft-server -p erpcraft-admin
+          --features erpcraft-db/postgres-tests,erpcraft-records/postgres-tests,erpcraft-server/postgres-tests,erpcraft-admin/postgres-tests
+          --test database_tls
 
   browser:
     # erpcraft-client in headless Chrome and Firefox (crates/erpcraft-client/tests/browser/, #48),
