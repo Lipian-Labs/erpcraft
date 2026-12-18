@@ -54,10 +54,14 @@ impl HomeScreen {
         }
     }
 
-    /// Reload and Sign out.
+    /// Reload, Two-factor sign-in (the shell opens that screen) and Sign out.
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
-        vec![offer(Action::Reload, true, busy), offer(Action::SignOut, true, busy)]
+        vec![
+            offer(Action::Reload, true, busy),
+            offer(Action::TwoFactor, true, busy),
+            offer(Action::SignOut, true, busy),
+        ]
     }
 
     /// Asks for the record types again.

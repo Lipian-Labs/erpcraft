@@ -240,14 +240,22 @@ fn settles_first(outcome: &Outcome) -> bool {
 }
 
 /// Whether the outcome of a retry settles its write. An unreachable server, an outcome not
-/// known and a rate limit leave the write as it was (the model offers Retry again);
+/// known, a rate limit and a refusal with a code this build does not know leave the write as it
+/// was (the model offers Retry again, so the key must still be there);
 /// [`Failure::CannotRetry`] is never the outcome of a retry that was sent.
 fn settles_retry(outcome: &Outcome) -> bool {
     match outcome {
         // A provider's failures answer only a sign-in, never a write: listed to be complete.
         Ok(_) | Err(Failure::SignedOut | Failure::Provider(_) | Failure::BrowserNotOpened) => true,
         Err(Failure::Refused(error)) => error.code != ErrorCode::RateLimited,
-        Err(Failure::Unreachable | Failure::OutcomeUnknown | Failure::CannotRetry) => false,
+        // A refusal this build cannot read says nothing it can trust about the first attempt:
+        // the key is kept, as the model keeps Retry (`form::leaves_unknown`).
+        Err(
+            Failure::Unreachable
+            | Failure::OutcomeUnknown
+            | Failure::CannotRetry
+            | Failure::RefusedUnknown(_),
+        ) => false,
     }
 }
 
@@ -363,6 +371,7 @@ mod tests {
             Err(Failure::Unreachable),
             Err(Failure::OutcomeUnknown),
             refused(ErrorCode::RateLimited),
+            Err(Failure::RefusedUnknown("A newer server refused this.".to_owned())),
         ] {
             let keys = WriteKeys::default();
             let first = first_key(&keys, 1);

@@ -4,6 +4,7 @@
 //! [`erpcraft_ui_model::Command::SetField`] carries. Pure functions: no window, no state.
 
 use erpcraft_api::FieldKind;
+use erpcraft_ui_model::FieldState;
 use serde_json::Value;
 
 /// What the busy indicator says.
@@ -91,6 +92,30 @@ pub(crate) fn shown_text(value: &Value) -> String {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         other => other.to_string(),
+    }
+}
+
+/// Whether `field` is drawn as several lines of read-only text (the recovery codes): a read-only
+/// text field, not a secret, whose value is a string holding a line break or a list of strings.
+/// A one-line input would drop the line breaks.
+pub(crate) fn is_multi_line(field: &FieldState) -> bool {
+    let is_text = matches!(editor_for(&field.kind), Editor::Line(_));
+    let has_lines = match &field.value {
+        Value::String(text) => text.contains('\n'),
+        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_string),
+        _ => false,
+    };
+    field.read_only && !field.secret && is_text && has_lines
+}
+
+/// A value as several lines of text show it: a list of strings one per line, anything else as
+/// [`shown_text`].
+pub(crate) fn lines_text(value: &Value) -> String {
+    match value {
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+        }
+        other => shown_text(other),
     }
 }
 
@@ -185,6 +210,39 @@ mod tests {
         assert_eq!(cell_text(&json!(true)), "Yes");
         assert_eq!(cell_text(&json!(false)), "No");
         assert_eq!(cell_text(&json!("EUR")), "EUR");
+    }
+
+    /// A read-only text field holding `value`.
+    fn read_only(value: Value) -> FieldState {
+        FieldState {
+            name: "recovery_codes".to_owned(),
+            label: "Recovery codes".to_owned(),
+            kind: FieldKind::Text,
+            value,
+            required: false,
+            read_only: true,
+            secret: false,
+            sensitive: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn only_a_read_only_value_of_several_lines_is_drawn_as_lines() {
+        assert!(is_multi_line(&read_only(json!("AAAA-BBBB\nCCCC-DDDD"))));
+        assert!(is_multi_line(&read_only(json!(["AAAA-BBBB", "CCCC-DDDD"]))));
+        assert!(!is_multi_line(&read_only(json!("AAAA-BBBB"))));
+        assert!(!is_multi_line(&read_only(json!([]))));
+        let editable = FieldState { read_only: false, ..read_only(json!("a\nb")) };
+        assert!(!is_multi_line(&editable));
+        let secret = FieldState { secret: true, ..read_only(json!("a\nb")) };
+        assert!(!is_multi_line(&secret));
+    }
+
+    #[test]
+    fn a_list_of_strings_shows_one_per_line() {
+        assert_eq!(lines_text(&json!(["AAAA-BBBB", "CCCC-DDDD"])), "AAAA-BBBB\nCCCC-DDDD");
+        assert_eq!(lines_text(&json!("a\nb")), "a\nb");
     }
 
     #[test]

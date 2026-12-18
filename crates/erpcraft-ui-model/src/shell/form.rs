@@ -380,6 +380,7 @@ impl FormScreen {
             required: field.required,
             read_only,
             secret: false,
+            sensitive: false,
             error: self
                 .draft_issue(field)
                 .map(text::issue_text)

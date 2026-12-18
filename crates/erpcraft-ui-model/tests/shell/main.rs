@@ -17,4 +17,7 @@ mod recovery;
 mod sign_in;
 mod support;
 mod two_factor;
+mod two_factor_account;
+mod two_factor_account_moved;
+mod two_factor_account_safety;
 mod writes;

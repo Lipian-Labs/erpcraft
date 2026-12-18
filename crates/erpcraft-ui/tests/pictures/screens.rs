@@ -4,8 +4,8 @@
 
 use erpcraft_api::FieldKind;
 use erpcraft_ui_model::{
-    Action, ColumnState, FieldState, Route, RowState, SectionState, Snapshot, TableContent,
-    TableState,
+    Action, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState, SectionState, Snapshot,
+    TableContent, TableState,
 };
 use serde_json::json;
 
@@ -15,7 +15,7 @@ use crate::snapshots::{
 };
 
 /// Every screen, under the name its pictures' files start with.
-pub fn all() -> [(&'static str, Snapshot); 6] {
+pub fn all() -> [(&'static str, Snapshot); 7] {
     [
         ("sign-in", sign_in()),
         ("sign-in-provider", sign_in_with_provider()),
@@ -23,6 +23,7 @@ pub fn all() -> [(&'static str, Snapshot); 6] {
         ("home", home()),
         ("list", list()),
         ("form", form()),
+        ("two-factor", two_factor()),
     ]
 }
 
@@ -73,6 +74,7 @@ fn home() -> Snapshot {
         }),
         actions: vec![
             action(Action::Reload, "Reload", true),
+            action(Action::TwoFactor, "Two-factor sign-in", true),
             action(Action::SignOut, "Sign out", true),
         ],
     }
@@ -144,4 +146,44 @@ fn form() -> Snapshot {
         action(Action::SignOut, "Sign out", true),
     ];
     snapshot
+}
+
+/// The two-factor screen once the set-up has begun: the secret and its `otpauth://` address shown
+/// read-only, the app's first code still to type (so Turn on waits), and Cancel.
+fn two_factor() -> Snapshot {
+    let shown = |name: &str, label: &str, value: &str| FieldState {
+        value: json!(value),
+        read_only: true,
+        ..field(name, label, FieldKind::Text)
+    };
+    let code = FieldState {
+        required: true,
+        ..field("code", "Code from your authenticator app", FieldKind::Data { max_length: 64 })
+    };
+    Snapshot {
+        route: Route::TwoFactor,
+        title: "Two-factor sign-in".to_owned(),
+        busy: false,
+        notice: Some(Notice {
+            level: NoticeLevel::Info,
+            text: "Type the secret into your authenticator app, or paste the address, then enter the code it shows.".to_owned(),
+        }),
+        sections: vec![SectionState {
+            label: None,
+            fields: vec![
+                shown("secret", "Secret", "JBSWY3DPEHPK3PXP"),
+                shown(
+                    "otpauth_uri",
+                    "Address for the app",
+                    "otpauth://totp/acme:clerk%40acme.example?secret=JBSWY3DPEHPK3PXP",
+                ),
+                code,
+            ],
+        }],
+        table: None,
+        actions: vec![
+            action(Action::ConfirmTwoFactor, "Turn on", false),
+            action(Action::Cancel, "Cancel", true),
+        ],
+    }
 }

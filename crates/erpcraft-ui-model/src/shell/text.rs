@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Every text the screens show that does not come from the server or a record type, in one
-//! place, so a translation later has one file to replace.
+//! place, so a translation later has one file to replace (the two-factor screen's are in
+//! `text/two_factor.rs`, re-exported here).
+
+mod two_factor;
 
 use erpcraft_api::ErrorCode;
 
 use crate::{Action, ProviderSignInError};
 
 use super::value_check::Issue;
+
+pub(super) use two_factor::*;
 
 /// The sign-in form's title.
 pub(super) const SIGN_IN_TITLE: &str = "Sign in";
@@ -148,6 +153,11 @@ pub(super) fn action_label(action: Action) -> &'static str {
         Action::SignInWithProvider => "Sign in with your organisation",
         Action::Cancel => "Cancel",
         Action::SignInWithDirectory => "Sign in with your directory",
+        Action::TwoFactor => "Two-factor sign-in",
+        Action::SetUpTwoFactor => "Set up",
+        Action::ConfirmTwoFactor => "Turn on",
+        Action::NewRecoveryCodes => "New recovery codes",
+        Action::TurnOffTwoFactor => "Turn off",
     }
 }
 

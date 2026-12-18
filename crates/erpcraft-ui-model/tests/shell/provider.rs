@@ -57,6 +57,23 @@ fn leaving_the_tenant_field_asks_its_methods_without_making_the_form_busy() {
 }
 
 #[test]
+fn a_lookup_refused_with_a_code_this_build_cannot_read_shows_the_message() {
+    let refusal = || Failure::RefusedUnknown("This tenant is being moved.".to_owned());
+    let mut shell = Shell::new();
+    set(&mut shell, "tenant", json!("acme")).unwrap();
+    leave(&mut shell, "tenant").unwrap();
+    assert_eq!(fail(&mut shell, 1, refusal()), vec![]);
+    assert_eq!(shell.snapshot().notice.unwrap().text, "This tenant is being moved.");
+    // About a tenant no longer in the field, it says nothing.
+    let mut shell = Shell::new();
+    set(&mut shell, "tenant", json!("acme")).unwrap();
+    leave(&mut shell, "tenant").unwrap();
+    set(&mut shell, "tenant", json!("other")).unwrap();
+    assert_eq!(fail(&mut shell, 1, refusal()), vec![]);
+    assert_eq!(shell.snapshot().notice, None);
+}
+
+#[test]
 fn leaving_asks_only_about_a_tenant_not_yet_known_or_asked() {
     let mut shell = Shell::new();
     assert_eq!(leave(&mut shell, "tenant"), Ok(vec![]), "an empty field names no tenant");

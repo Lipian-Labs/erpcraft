@@ -80,6 +80,7 @@ fn a_sign_in_field_keeps_what_was_sent_and_says_what_is_wrong_with_it() {
     let password = FieldState {
         required: true,
         secret: true,
+        sensitive: false,
         error: Some("Enter at most 128 characters.".to_owned()),
         ..field("password", "Password", data(128))
     };
@@ -167,7 +168,11 @@ fn home_snapshot() -> Snapshot {
             has_more: false,
             content: TableContent::Rows,
         }),
-        actions: vec![act(Action::Reload, "Reload", true), act(Action::SignOut, "Sign out", true)],
+        actions: vec![
+            act(Action::Reload, "Reload", true),
+            act(Action::TwoFactor, "Two-factor sign-in", true),
+            act(Action::SignOut, "Sign out", true),
+        ],
     }
 }
 

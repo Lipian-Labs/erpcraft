@@ -21,18 +21,11 @@ use serde_json::Value;
 
 use crate::{Action, ActionState, Answer, CommandError, Credentials, Failure, FieldState, Request};
 
+use super::super::entry::{CODE, Secret, code_field, typed_code};
 use super::super::offer::offer;
 use super::super::status::{Ask, Purpose};
 use super::super::text;
-use super::{Secret, SignInScreen, Spec, field, filled_text};
-
-/// The code field's name.
-pub(super) const CODE: &str = "code";
-/// The longest code the field takes: a recovery code with its hyphens and a few stray spaces
-/// fits many times over. Its shape is the server's to judge.
-const CODE_MAX_LENGTH: u16 = 64;
-
-const CODE_SPEC: Spec = Spec { name: CODE, label: text::CODE_LABEL, max_length: CODE_MAX_LENGTH };
+use super::SignInScreen;
 
 /// What an answer gives: a success, or why not.
 type Outcome = Result<Answer, Failure>;
@@ -97,7 +90,12 @@ impl SecondFactor {
 
     /// The code step's one field, the code, showing what was typed.
     pub(super) fn fields(&self) -> Vec<FieldState> {
-        vec![field(&CODE_SPEC, &self.code.0)]
+        vec![code_field(&self.code.0)]
+    }
+
+    /// The second field as sent: the email, or the directory user name.
+    pub(super) fn sent_email(&self) -> &str {
+        &self.held.0.email
     }
 
     /// Continue (the action the password was sent with), enabled once the code is filled, and
@@ -113,12 +111,8 @@ impl SecondFactor {
     /// What was sent, with the code: when the code field holds text that fits and is more than
     /// white space, sent without white space at either end.
     fn with_code(&self) -> Option<Credentials> {
-        let typed = filled_text(&self.code.0, CODE_MAX_LENGTH)?;
-        let code = typed.trim();
-        if code.is_empty() {
-            return None;
-        }
-        Some(Credentials { code: Some(code.to_owned()), ..self.held.0.clone() })
+        let code = typed_code(&self.code.0)?;
+        Some(Credentials { code: Some(code), ..self.held.0.clone() })
     }
 }
 

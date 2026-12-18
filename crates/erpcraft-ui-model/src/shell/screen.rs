@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The open screen, one of four, and what a screen can ask the shell to do next.
+//! The open screen, one of five, and what a screen can ask the shell to do next.
 
 use serde_json::Value;
 
@@ -10,6 +10,7 @@ use super::home::HomeScreen;
 use super::list::ListScreen;
 use super::sign_in::SignInScreen;
 use super::status::{Ask, Purpose, Status};
+use super::two_factor::TwoFactorScreen;
 
 /// A screen's state.
 #[derive(Debug)]
@@ -23,6 +24,9 @@ pub(super) enum Screen {
     List(ListScreen),
     /// A record's form.
     Form(Box<FormScreen>),
+    /// The signed-in person's two-factor sign-in. Boxed, as it holds the secret or the recovery
+    /// codes while it shows them.
+    TwoFactor(Box<TwoFactorScreen>),
 }
 
 /// What follows from a command or an answer.
@@ -67,6 +71,7 @@ impl Screen {
             Self::Home(screen) => &screen.status,
             Self::List(screen) => &screen.status,
             Self::Form(screen) => &screen.status,
+            Self::TwoFactor(screen) => &screen.status,
         }
     }
 
@@ -76,6 +81,7 @@ impl Screen {
             Self::Home(screen) => &mut screen.status,
             Self::List(screen) => &mut screen.status,
             Self::Form(screen) => &mut screen.status,
+            Self::TwoFactor(screen) => &mut screen.status,
         }
     }
 
@@ -85,6 +91,7 @@ impl Screen {
             Self::Home(screen) => screen.snapshot(),
             Self::List(screen) => screen.snapshot(),
             Self::Form(screen) => screen.snapshot(),
+            Self::TwoFactor(screen) => screen.snapshot(),
         }
     }
 
@@ -94,6 +101,7 @@ impl Screen {
             Self::Home(screen) => screen.actions(),
             Self::List(screen) => screen.actions(),
             Self::Form(screen) => screen.actions(),
+            Self::TwoFactor(screen) => screen.actions(),
         }
     }
 
@@ -106,6 +114,7 @@ impl Screen {
         match self {
             Self::SignIn(screen) => screen.set_field(name, value).map(|()| None),
             Self::Form(screen) => screen.set_field(name, value),
+            Self::TwoFactor(screen) => screen.set_field(name, value).map(|()| None),
             Self::Home(_) | Self::List(_) => Err(CommandError::NoSuchField(name.to_owned())),
         }
     }
@@ -114,17 +123,21 @@ impl Screen {
         match self {
             Self::Home(screen) => screen.open_row(key),
             Self::List(screen) => screen.open_row(key),
-            Self::SignIn(_) | Self::Form(_) => Err(CommandError::NoSuchRow(key.to_owned())),
+            Self::SignIn(_) | Self::Form(_) | Self::TwoFactor(_) => {
+                Err(CommandError::NoSuchRow(key.to_owned()))
+            }
         }
     }
 
-    /// Does a screen's own action (not Back or Sign out, which the shell does).
+    /// Does a screen's own action (not Back or Sign out, which the shell does, nor the sign-in
+    /// form's Cancel and Home's Two-factor sign-in).
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
         match self {
             Self::SignIn(screen) => screen.invoke(action),
             Self::Home(screen) => screen.invoke(action),
             Self::List(screen) => screen.invoke(action),
             Self::Form(screen) => screen.invoke(action),
+            Self::TwoFactor(screen) => screen.invoke(action),
         }
     }
 
@@ -134,6 +147,7 @@ impl Screen {
             Self::Home(screen) => screen.answer(purpose, outcome),
             Self::List(screen) => screen.answer(purpose, outcome),
             Self::Form(screen) => screen.answer(purpose, outcome),
+            Self::TwoFactor(screen) => screen.answer(purpose, outcome),
         }
     }
 
@@ -141,12 +155,13 @@ impl Screen {
         match self {
             Self::List(screen) => screen.changed(change),
             Self::Form(screen) => screen.changed(change),
-            Self::SignIn(_) | Self::Home(_) => Next::Stay(None),
+            Self::SignIn(_) | Self::Home(_) | Self::TwoFactor(_) => Next::Stay(None),
         }
     }
 
     /// The change feed lost track: a list or form counts itself out of date by its own rules.
-    /// The home screen (record types, not records) and the sign-in form are left as they are.
+    /// The home screen (record types, not records), the sign-in form and the two-factor screen
+    /// (no records) are left as they are.
     pub(super) fn reset(&mut self) -> Next {
         match self {
             Self::List(screen) => {
@@ -154,7 +169,7 @@ impl Screen {
                 Next::Stay(screen.refresh_if_stale())
             }
             Self::Form(screen) => screen.reset(),
-            Self::SignIn(_) | Self::Home(_) => Next::Stay(None),
+            Self::SignIn(_) | Self::Home(_) | Self::TwoFactor(_) => Next::Stay(None),
         }
     }
 
@@ -171,7 +186,7 @@ impl Screen {
                 list.refresh_if_stale()
             }
             Self::Form(form) => form.arrive(),
-            Self::SignIn(_) | Self::Home(_) => None,
+            Self::SignIn(_) | Self::Home(_) | Self::TwoFactor(_) => None,
         }
     }
 
@@ -181,7 +196,7 @@ impl Screen {
         match self {
             Self::List(list) => list.mark_stale(),
             Self::Form(form) => form.mark_stale(),
-            Self::SignIn(_) | Self::Home(_) => {}
+            Self::SignIn(_) | Self::Home(_) | Self::TwoFactor(_) => {}
         }
     }
 }

@@ -4,12 +4,14 @@
 //! single settings record type, written out by hand.
 
 use erpcraft_api::{
-    FieldAccess, FieldKind, FormField, FormSection, FormView, ListColumn, ListView,
-    RecordTypeDescription, RecordTypeKind, RecordTypeSummary, Rights,
+    ApiError, ErrorCode, FieldAccess, FieldKind, FormField, FormSection, FormView, ListColumn,
+    ListView, RecordTypeDescription, RecordTypeKind, RecordTypeSummary, Rights,
 };
 use erpcraft_ui_model::{
     Action, ActionState, Answer, Command, CommandError, Credentials, Effect, Event, Failure,
-    FieldState, RecordBody, RecordTarget, RecordVersion, Request, RequestId, SectionState, Shell,
+    FieldState, Notice, RecordBody, RecordTarget, RecordVersion, RecoveryCodeList, Request,
+    RequestId, SectionState, SetUpProof, Shell, SignInMethods, SignInProvider, SignInProviderKind,
+    TwoFactorSecret, TwoFactorStatus,
 };
 use serde_json::{Value, json};
 
@@ -233,6 +235,7 @@ pub fn field(name: &str, label: &str, kind: FieldKind) -> FieldState {
         required: false,
         read_only: false,
         secret: false,
+        sensitive: false,
         error: None,
     }
 }
@@ -389,6 +392,141 @@ pub fn at_settings_form() -> Shell {
     assert_eq!(answer(&mut shell, 3, described), vec![effect(4, read)]);
     assert_eq!(answer(&mut shell, 4, record(body(json!({"default_language": "en"})))), vec![]);
     shell
+}
+
+/// The one effect `effects` holds, checked to be no retry.
+pub fn only(effects: Vec<Effect>) -> Effect {
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    let effect = effects.into_iter().next().unwrap();
+    assert_eq!(effect.retry_of, None);
+    effect
+}
+
+/// The server's refusal with `code` and `message`.
+pub fn refused(code: ErrorCode, message: &str) -> Failure {
+    Failure::Refused(ApiError::new(code, message))
+}
+
+/// The ways a person signs in, each giving the two-factor screen something else to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// ERPCraft's own password.
+    Password,
+    /// The tenant's directory, as `CONTOSO\ana`.
+    Directory,
+    /// The tenant's provider, in the browser.
+    Browser,
+}
+
+/// Every way of signing in.
+pub const WAYS: [Way; 3] = [Way::Password, Way::Directory, Way::Browser];
+
+/// The password the directory's sign-ins and set-ups type.
+pub const DIRECTORY_PASSWORD: &str = "Correct horse 1";
+
+/// What a set-up sends for a person who signed in `way`.
+pub fn proof(way: Way) -> SetUpProof {
+    match way {
+        Way::Password => {
+            SetUpProof { user_name: None, current_password: Some("hunter2-hunter2".to_owned()) }
+        }
+        Way::Directory => SetUpProof {
+            user_name: Some("CONTOSO\\ana".to_owned()),
+            current_password: Some(DIRECTORY_PASSWORD.to_owned()),
+        },
+        Way::Browser => SetUpProof { user_name: None, current_password: None },
+    }
+}
+
+/// Signed in `way`, at home with its record types loaded.
+pub fn signed_in(way: Way) -> Shell {
+    if way == Way::Password {
+        return at_home(all_rights());
+    }
+    let mut shell = Shell::new();
+    set(&mut shell, "tenant", json!("acme")).unwrap();
+    let asked = only(shell.dispatch(Command::LeaveField { name: "tenant".to_owned() }).unwrap());
+    let kind = match way {
+        Way::Browser => SignInProviderKind::Browser,
+        Way::Password | Way::Directory => SignInProviderKind::Directory,
+    };
+    let provider = SignInProvider { label: "Contoso".to_owned(), kind };
+    let methods = SignInMethods { password: true, provider: Some(provider) };
+    assert_eq!(answer(&mut shell, asked.id.0, Answer::SignInMethods(methods)), vec![]);
+    let action = if way == Way::Browser {
+        Action::SignInWithProvider
+    } else {
+        set(&mut shell, "email", json!("CONTOSO\\ana")).unwrap();
+        set(&mut shell, "password", json!(DIRECTORY_PASSWORD)).unwrap();
+        Action::SignInWithDirectory
+    };
+    let sign_in = only(invoke(&mut shell, action).unwrap());
+    let types = only(answer(&mut shell, sign_in.id.0, Answer::SignedIn));
+    assert_eq!(types.request, Request::RecordTypes);
+    let summaries = vec![company_summary(all_rights())];
+    assert_eq!(answer(&mut shell, types.id.0, Answer::RecordTypes(summaries)), vec![]);
+    shell
+}
+
+/// Signed in `way`, the two-factor screen opened from home and its status answered as `status`.
+pub fn at_two_factor(way: Way, status: TwoFactorStatus) -> Shell {
+    let mut shell = signed_in(way);
+    let read = only(invoke(&mut shell, Action::TwoFactor).unwrap());
+    assert_eq!(read.request, Request::TwoFactorStatus);
+    assert_eq!(answer(&mut shell, read.id.0, Answer::TwoFactorStatus(status)), vec![]);
+    shell
+}
+
+/// Off, and the server can set it up.
+pub fn off() -> TwoFactorStatus {
+    TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true }
+}
+
+/// On, with `left` recovery codes, and the server can check codes from the app.
+pub fn on(left: u32) -> TwoFactorStatus {
+    TwoFactorStatus { is_on: true, recovery_codes_left: left, is_available: true }
+}
+
+/// The secret a set-up answers with.
+pub fn app_secret() -> TwoFactorSecret {
+    TwoFactorSecret {
+        secret: "JBSWY3DPEHPK3PXP".to_owned(),
+        otpauth_uri: "otpauth://totp/ERPCraft:ana?secret=JBSWY3DPEHPK3PXP".to_owned(),
+    }
+}
+
+/// Ten recovery codes, as a confirm or new codes answer with.
+pub fn recovery_codes() -> RecoveryCodeList {
+    RecoveryCodeList((0..10).map(|n| format!("RCVR-CODE-0000-000{n}")).collect())
+}
+
+/// Signed in `way`, the factor off, a set-up sent and answered with [`app_secret`].
+pub fn setting_up(way: Way) -> Shell {
+    let mut shell = at_two_factor(way, off());
+    if way != Way::Browser {
+        set(&mut shell, "password", json!(proof(way).current_password)).unwrap();
+    }
+    let set_up = only(invoke(&mut shell, Action::SetUpTwoFactor).unwrap());
+    assert_eq!(set_up.request, Request::SetUpTwoFactor(proof(way)));
+    assert_eq!(answer(&mut shell, set_up.id.0, Answer::TwoFactorSecret(app_secret())), vec![]);
+    shell
+}
+
+/// `code` typed into the code field and sent with `action`: the request sent.
+pub fn send_code(shell: &mut Shell, action: Action, code: &str) -> Effect {
+    set(shell, "code", json!(code)).unwrap();
+    only(invoke(shell, action).unwrap())
+}
+
+/// The open screen's notice.
+pub fn notice_of(shell: &Shell) -> Notice {
+    shell.snapshot().notice.expect("a notice")
+}
+
+/// The names of the fields the open screen shows.
+pub fn field_names(shell: &Shell) -> Vec<String> {
+    let snapshot = shell.snapshot();
+    snapshot.sections.into_iter().flat_map(|section| section.fields).map(|f| f.name).collect()
 }
 
 /// `levels` arrays, one inside the other, around `null`, built without recursion.
