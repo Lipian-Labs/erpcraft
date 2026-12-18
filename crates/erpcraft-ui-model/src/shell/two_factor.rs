@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The two-factor screen (#23): a signed-in person turns two-factor sign-in on, gets new recovery
-//! codes and turns it off. Home opens it; Back returns to Home.
+//! codes and turns it off. Home opens it; Back returns to Home. The shell also opens it by itself
+//! when a request is refused because the person's organisation requires the factor and theirs is
+//! off (`shell/required.rs`).
+//!
+//! When the status says the organisation requires the factor (`is_required`), off it says that
+//! nothing else can be done until it is on, and Back is not offered; on, Turn off is not offered,
+//! since the server would refuse it.
 //!
 //! It reads the person's status as it opens. Off, and with a server that can set it up, it asks
 //! for the password the person signs in with (the directory's, with the user name the sign-in
@@ -88,6 +94,9 @@ enum Follow {
     NewCodesUnknown,
     /// The factor was turned off: the status says what the server can do now.
     TurnedOff,
+    /// Turning the factor off was refused as a conflict: the status says whether it was already
+    /// off or the organisation now requires it.
+    TurnOffConflict,
 }
 
 /// The two-factor screen's state.
@@ -106,11 +115,31 @@ pub(super) struct TwoFactorScreen {
     asks_password: bool,
     /// What the status read out, or the next one, is for.
     follow: Option<Follow>,
+    /// The shell opened the screen in place of a request refused because the organisation
+    /// requires the factor: Back makes the screen behind load again (`required.rs`).
+    reloads_behind: bool,
+    /// Whether Back is offered: not while the last status read said the organisation requires
+    /// the factor and it is off, nor, on a screen opened for such a refusal, before a read has
+    /// said otherwise. Back would only lead to a screen every request of which is refused.
+    may_leave: bool,
     pub(super) status: Status,
 }
 
 /// Opens the screen for a person who signed in `way`, reading the status.
 pub(super) fn open(way: SignInWay) -> Next {
+    opening(way, false)
+}
+
+/// Opens the screen in place of a request refused because the organisation requires the factor
+/// and the person's is off: as [`open`], with Back held back until the factor is on, and making
+/// the screen behind load again.
+pub(super) fn open_for_required(way: SignInWay) -> Next {
+    opening(way, true)
+}
+
+/// The screen opened for a person who signed in `way`, reading the status; `for_required` when
+/// it opens in place of a request refused for a factor the organisation requires.
+fn opening(way: SignInWay, for_required: bool) -> Next {
     let screen = TwoFactorScreen {
         way,
         state: State::Loading,
@@ -118,6 +147,8 @@ pub(super) fn open(way: SignInWay) -> Next {
         code: Secret::default(),
         asks_password: false,
         follow: None,
+        reloads_behind: for_required,
+        may_leave: !for_required,
         status: Status::default(),
     };
     Next::Open(Screen::TwoFactor(Box::new(screen)), Some(status_ask()))
@@ -151,6 +182,7 @@ impl TwoFactorScreen {
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
         let not_available = CommandError::NotAvailable(action);
         let is_on = matches!(self.state, State::On(_));
+        let may_turn_off = self.may_turn_off();
         let ask = match action {
             Action::Reload if matches!(self.state, State::Failed) => self.reload(),
             Action::Discard if matches!(self.state, State::Codes(_)) => self.reload(),
@@ -167,7 +199,7 @@ impl TwoFactorScreen {
                 let code = self.typed().ok_or(not_available)?;
                 Ask::new(Purpose::NewRecoveryCodes, Request::NewRecoveryCodes(code))
             }
-            Action::TurnOffTwoFactor if is_on => {
+            Action::TurnOffTwoFactor if may_turn_off => {
                 let code = self.typed().ok_or(not_available)?;
                 Ask::new(Purpose::TurnOffTwoFactor, Request::TurnOffTwoFactor(code))
             }
@@ -245,5 +277,17 @@ impl TwoFactorScreen {
     /// above all) is not lost.
     fn change_out(&self) -> bool {
         self.status.waiting.is_some_and(|waiting| waiting.purpose != Purpose::TwoFactorStatus)
+    }
+
+    /// Whether Turn off is offered: the factor is on and the organisation does not require it
+    /// (the server would refuse it with `CONFLICT`).
+    fn may_turn_off(&self) -> bool {
+        matches!(self.state, State::On(status) if !status.is_required)
+    }
+
+    /// Whether Back makes the screen behind load again: the screen was opened in place of a
+    /// request refused for a factor the organisation requires.
+    pub(super) fn reloads_behind(&self) -> bool {
+        self.reloads_behind
     }
 }

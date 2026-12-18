@@ -266,7 +266,11 @@ pub(in super::super) fn leaves_unknown(outcome: &Result<Answer, Failure>) -> boo
     match outcome {
         // A refusal this build cannot read says nothing it can trust about the first attempt.
         Err(Failure::Unreachable | Failure::CannotRetry | Failure::RefusedUnknown(_)) => true,
-        Err(Failure::Refused(error)) => error.code == ErrorCode::RateLimited,
+        // A rate limit, or a factor the organisation requires and the person has not set up,
+        // stops the retry before the record or its stored answer is looked at.
+        Err(Failure::Refused(error)) => {
+            matches!(error.code, ErrorCode::RateLimited | ErrorCode::SecondFactorSetupRequired)
+        }
         // The provider's failures answer only a sign-in, never a retry.
         Ok(_)
         | Err(

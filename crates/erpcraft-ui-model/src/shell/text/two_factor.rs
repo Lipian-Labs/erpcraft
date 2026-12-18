@@ -2,6 +2,8 @@
 //! The two-factor screen's texts: what each state says, and what happened and what to do next
 //! after a refusal or a lost answer.
 
+use crate::TwoFactorStatus;
+
 /// The two-factor screen's title.
 pub(in super::super) const TWO_FACTOR_TITLE: &str = "Two-factor sign-in";
 /// The label of the action that leaves the recovery codes (`Action::Discard` on this screen).
@@ -23,6 +25,14 @@ pub(in super::super) const OFF_WITH_DIRECTORY: &str = "Two-factor sign-in is off
 pub(in super::super) const OFF_WITH_BROWSER: &str = "Two-factor sign-in is off. Turn it on and signing in with a password will also ask for a code from an authenticator app on your phone. Choose Set up.";
 /// Off, and the server cannot set it up.
 pub(in super::super) const OFF_UNAVAILABLE: &str = "Two-factor sign-in is off, and this server cannot set it up yet: an administrator must first give the server its two-factor key.";
+/// Off and required by the organisation, for a person who signs in with ERPCraft's own password.
+pub(in super::super) const REQUIRED_OFF_WITH_PASSWORD: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in will then also ask for a code from an authenticator app on your phone. Enter your password and choose Set up.";
+/// Off and required by the organisation, for a person who signs in through a directory.
+pub(in super::super) const REQUIRED_OFF_WITH_DIRECTORY: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in will then also ask for a code from an authenticator app on your phone. Enter your directory password and choose Set up.";
+/// Off and required by the organisation, for a person who signed in through the browser.
+pub(in super::super) const REQUIRED_OFF_WITH_BROWSER: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in with a password will then also ask for a code from an authenticator app on your phone. Choose Set up.";
+/// Off, required by the organisation, and the server cannot set it up.
+pub(in super::super) const REQUIRED_OFF_UNAVAILABLE: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on, but this server cannot set it up yet. Ask your administrator: they must first give the server its two-factor key.";
 /// A set-up begun: what to do with the key.
 pub(in super::super) const SET_UP_BEGUN: &str = "Scan the QR code with your authenticator app, or type the key into it, or give the app the address below. Then enter the six-digit code the app shows and choose Turn on. Cancel gives the set-up up.";
 /// The recovery codes, shown this once.
@@ -52,6 +62,13 @@ pub(in super::super) const UNAVAILABLE_CONFIRM: &str = "This server cannot check
 /// New codes or turning off refused because the factor is no longer on (`CONFLICT`).
 pub(in super::super) const ALREADY_OFF: &str =
     "Two-factor sign-in is no longer on for your account. The screen now shows how things stand.";
+/// Turning off refused (`CONFLICT`), and the status read after it says the organisation now
+/// requires the factor, which is still on.
+pub(in super::super) const TURN_OFF_REQUIRED: &str =
+    "Two-factor sign-in stays on: your organisation now requires it, so it cannot be turned off.";
+/// Turning off refused (`CONFLICT`), and the status read after it says the factor is still on and
+/// not required.
+pub(in super::super) const TURN_OFF_CONFLICT_ON: &str = "Two-factor sign-in could not be turned off and is still on. The screen now shows how things stand; to try again, enter a fresh code and choose Turn off.";
 /// New codes or turning off refused because the server cannot check codes from an app.
 pub(in super::super) const UNAVAILABLE_CODE: &str = "This server cannot check codes from your authenticator app right now. Use one of your recovery codes instead.";
 
@@ -77,6 +94,9 @@ pub(in super::super) const TURN_OFF_UNKNOWN: &str = "The answer was lost. The sc
 
 /// On: the first sentence, before the count of recovery codes.
 const ON: &str = "Two-factor sign-in is on.";
+/// On and required by the organisation: the first sentence.
+const ON_REQUIRED: &str =
+    "Two-factor sign-in is on, and your organisation requires it, so it cannot be turned off.";
 /// On, with no recovery codes left.
 const NO_CODES_LEFT: &str =
     "You have no recovery codes left: get new ones now, or losing your phone will lock you out.";
@@ -86,22 +106,28 @@ const FEW_CODES_LEFT: &str = "That is few: get new ones soon.";
 const APP_CODES_UNCHECKED: &str = "This server cannot check codes from your authenticator app right now: use a recovery code instead.";
 /// On: how to get new codes or turn it off.
 const ON_NEXT: &str = "To get new recovery codes or turn two-factor sign-in off, enter a code from your authenticator app or a recovery code, then choose.";
+/// On and required: how to get new codes (turning it off is not offered).
+const ON_REQUIRED_NEXT: &str = "To get new recovery codes, enter a code from your authenticator app or a recovery code, then choose New recovery codes.";
 
-/// What the screen says while the factor is on: the recovery codes left (`few` when they are
-/// running out), whether codes from the app can be checked, and what to do next.
-pub(in super::super) fn on_notice(left: u32, few: bool, is_available: bool) -> String {
+/// What the screen says while the factor is on: whether the organisation requires it, the
+/// recovery codes left (`few` when they are running out), whether codes from the app can be
+/// checked, and what to do next.
+pub(in super::super) fn on_notice(status: TwoFactorStatus, few: bool) -> String {
+    let left = status.recovery_codes_left;
+    let (opening, next) =
+        if status.is_required { (ON_REQUIRED, ON_REQUIRED_NEXT) } else { (ON, ON_NEXT) };
     let count = match left {
         0 => NO_CODES_LEFT.to_owned(),
         1 => "You have 1 recovery code left.".to_owned(),
         _ => format!("You have {left} recovery codes left."),
     };
-    let mut parts = vec![ON.to_owned(), count];
+    let mut parts = vec![opening.to_owned(), count];
     if few && left > 0 {
         parts.push(FEW_CODES_LEFT.to_owned());
     }
-    if !is_available {
+    if !status.is_available {
         parts.push(APP_CODES_UNCHECKED.to_owned());
     }
-    parts.push(ON_NEXT.to_owned());
+    parts.push(next.to_owned());
     parts.join(" ")
 }

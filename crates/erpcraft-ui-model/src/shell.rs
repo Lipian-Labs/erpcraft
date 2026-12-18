@@ -3,7 +3,9 @@
 //! does the work of its own commands and answers (`shell/`); the shell numbers the requests,
 //! keeps the history Back follows, and does what every screen shares: Back, Sign out, a session
 //! that ended, changes announced by the feed, and writes whose form was left before they were
-//! answered. It also keeps how the person signed in, which the two-factor screen needs.
+//! answered. It also keeps how the person signed in, which the two-factor screen needs, and
+//! opens that screen by itself when the person's organisation requires the factor and theirs is
+//! off (`shell/required.rs`).
 
 mod entry;
 mod form;
@@ -11,6 +13,7 @@ mod form_layout;
 mod home;
 mod list;
 mod offer;
+mod required;
 mod screen;
 mod sign_in;
 mod status;
@@ -42,7 +45,8 @@ pub struct Shell {
     last_request: u64,
     /// The open screen.
     screen: Screen,
-    /// The screens Back returns to, the latest last: at most the home screen and a list.
+    /// The screens Back returns to, the latest last: at most the home screen and a list, and
+    /// under a two-factor screen opened for a refusal, the form or list refused.
     history: Vec<Screen>,
     /// Saves and deletes still out when their form was left, oldest first: their answers are
     /// dropped, but one that may have changed a record makes that record type's lists stale.
@@ -161,6 +165,9 @@ impl Shell {
         if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
             return self.session_ended();
         }
+        if required::is_setup_required(&outcome) && self.may_open_set_up() {
+            return self.open_set_up_for(purpose, outcome);
+        }
         let way = self.sign_in_way(purpose, &outcome);
         let next = self.screen.answer(purpose, outcome);
         if way.is_some() {
@@ -191,13 +198,29 @@ impl Shell {
     ///
     /// One late answer always counts: [`Failure::SignedOut`] to a request this session made (a
     /// read whose screen was left with Back) ends the session. One made before this session's
-    /// sign-in belongs to a session already over, and is dropped.
+    /// sign-in belongs to a session already over, and is dropped. So, too, a refusal for a factor
+    /// the organisation requires (`required.rs`) to a request this session made opens the
+    /// two-factor screen, if the open screen waits for nothing.
     fn late_answer(&mut self, id: RequestId, outcome: &Result<Answer, Failure>) -> Vec<Effect> {
         let was_made = id.0 > self.session_from.0 && id.0 <= self.last_request;
         let of_this_session = self.signed_in.is_some() && was_made;
         if of_this_session && matches!(outcome, Err(Failure::SignedOut)) {
             return self.session_ended();
         }
+        let mut effects = self.abandoned_answer(id, outcome);
+        if of_this_session && required::is_setup_required(outcome) {
+            effects.extend(self.late_set_up_required());
+        }
+        effects
+    }
+
+    /// The answer to request `id`, if it is an abandoned save or delete (`late_answer`): a
+    /// change to its record when it may have landed.
+    fn abandoned_answer(
+        &mut self,
+        id: RequestId,
+        outcome: &Result<Answer, Failure>,
+    ) -> Vec<Effect> {
         let Some(position) = self.abandoned.iter().position(|write| write.id == id) else {
             return Vec::new();
         };
@@ -268,7 +291,8 @@ impl Shell {
     }
 
     /// Back to the screen before, dropping whatever the open one waited for. A list behind a
-    /// form that saved or deleted something loads its first page again.
+    /// form that saved or deleted something loads its first page again; a screen behind a
+    /// two-factor screen opened for its refusal loads again what was refused.
     fn back(&mut self, arrival: Arrival) -> Vec<Effect> {
         let Some(previous) = self.history.pop() else {
             // Nothing to go back to: the notice is shown here.
@@ -276,6 +300,8 @@ impl Shell {
             return Vec::new();
         };
         let touched = matches!(&self.screen, Screen::Form(form) if form.touched());
+        let load_again =
+            matches!(&self.screen, Screen::TwoFactor(screen) if screen.reloads_behind());
         if let Screen::Form(form) = &self.screen
             && let Some(id) = form.pending_write()
         {
@@ -293,7 +319,10 @@ impl Shell {
         if touched && let Screen::List(list) = &mut self.screen {
             list.mark_stale();
         }
-        let ask = self.screen.arrive(arrival);
+        let mut ask = self.screen.arrive(arrival);
+        if load_again && ask.is_none() {
+            ask = self.screen.load_again();
+        }
         self.ask(ask)
     }
 
