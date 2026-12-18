@@ -113,6 +113,8 @@ impl TwoFactorScreen {
         let is_on = matches!(self.state, State::On(_));
         let said = match follow {
             Some(Follow::Say(said)) => said,
+            Some(Follow::PasswordMissing) if self.shows_password() => text::PASSWORD_MISSING,
+            Some(Follow::PasswordMissing) => return,
             Some(Follow::ConfirmUnknown) => self.confirm_unknown_text(),
             Some(Follow::SetUpUnknown) if is_on => text::SET_UP_UNKNOWN_ON,
             Some(Follow::SetUpUnknown) => text::SET_UP_UNKNOWN,
@@ -191,12 +193,13 @@ impl TwoFactorScreen {
     }
 
     /// A set-up refused for want of a password. From a server whose status named the proof, the
-    /// status changed meanwhile: it is read again, so the field follows it. From one that named
+    /// status changed meanwhile: it is read again, so the field follows it, and the password is
+    /// asked for only if the screen then shows its field. From one that named
     /// none, the account has a password the server wants, whatever way the person came, so the
     /// screen offers the field.
     fn password_missing(&mut self) -> Next {
         if self.said_proof().is_some() {
-            return self.read_again(Follow::Say(text::PASSWORD_MISSING));
+            return self.read_again(Follow::PasswordMissing);
         }
         self.asks_password = true;
         self.say(text::PASSWORD_MISSING)

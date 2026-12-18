@@ -148,6 +148,7 @@ fn the_status_names_the_proof_a_set_up_needs() {
     let outcome = harness.run(first_attempt(2, Request::TwoFactorStatus));
     let Ok(Answer::TwoFactorStatus(status)) = outcome else { panic!("{outcome:?}") };
     assert_eq!(status.setup_proof, Some(TwoFactorSetupProof::Directory));
+    assert_eq!(targets(&harness.requests()), [SIGN_IN, STATUS]);
 }
 
 #[test]

@@ -170,6 +170,22 @@ fn a_missing_password_after_a_named_proof_reads_the_status_again() {
 }
 
 #[test]
+fn a_missing_password_is_not_asked_for_when_the_status_now_names_one_the_screen_cannot_send() {
+    let mut shell = at_two_factor(Way::Browser, off_asking(TwoFactorSetupProof::Nothing));
+    let sent = only(invoke(&mut shell, Action::SetUpTwoFactor).unwrap());
+    let missing = refused(ErrorCode::ValidationFailed, "The directory password is required.");
+    let read = only(fail(&mut shell, sent.id.0, missing));
+    let now = off_asking(TwoFactorSetupProof::Directory);
+    answer(&mut shell, read.id.0, Answer::TwoFactorStatus(now));
+    assert!(field_names(&shell).is_empty(), "no field it could send");
+    let notice = notice_of(&shell);
+    assert_eq!(notice.level, NoticeLevel::Info);
+    assert!(notice.text.contains("sign in through your directory"), "{}", notice.text);
+    assert!(!notice.text.contains("needs the password you sign in with"), "{}", notice.text);
+    assert_eq!(enabled(&shell, Action::SetUpTwoFactor), Some(false));
+}
+
+#[test]
 fn without_a_named_proof_a_browser_sign_in_still_learns_from_the_refusal() {
     let mut shell = at_two_factor(Way::Browser, off());
     assert!(field_names(&shell).is_empty());

@@ -104,6 +104,9 @@ enum State {
 enum Follow {
     /// Say this, whatever the status (as an error).
     Say(&'static str),
+    /// A set-up refused for want of a password: said only if the status still asks for one the
+    /// screen can send; otherwise the state says what to do.
+    PasswordMissing,
     /// A set-up whose outcome is not known: what to say depends on the status.
     SetUpUnknown,
     /// A confirm whose outcome is not known: what to say depends on the status.

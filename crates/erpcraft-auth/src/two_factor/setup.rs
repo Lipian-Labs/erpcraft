@@ -91,7 +91,8 @@ impl AuthService {
     ///
     /// `setup_id` is the id of the set-up the client showed ([`TwoFactorSetup::setup_id`]): when
     /// it is not the pending set-up's (a newer one replaced it, or none is pending), the confirm
-    /// is refused before the code is looked at, and nothing is spent or recorded. `None`, from a
+    /// is refused before the code is looked at, and nothing is spent or recorded, over a sign-in
+    /// limit too. `None`, from a
     /// client that sends none, confirms whatever set-up is pending, as before set-ups had ids.
     ///
     /// # Errors
@@ -109,7 +110,7 @@ impl AuthService {
         setup_id: Option<&str>,
     ) -> Result<RecoveryCodes, AuthError> {
         let UseTwoFactor { principal, code, key, .. } = request;
-        let mut open = self.open_step(&request).await?;
+        let mut open = self.open_step(&request, setup_id).await?;
         let stored = read_factor(&mut open.tx, principal).await?;
         ensure_same_setup(stored.as_ref(), setup_id)?;
         let stored = stored.ok_or(AuthError::TwoFactorNotStarted)?;
@@ -161,7 +162,7 @@ impl AuthService {
 /// Refuses a confirm that names `setup_id` when `stored` is not that set-up: none is there, or
 /// another one is (begun later, or begun before set-ups had ids). A confirm that names none
 /// passes. A confirmed factor with that id passes too, to be refused as already on.
-fn ensure_same_setup(
+pub(super) fn ensure_same_setup(
     stored: Option<&StoredFactor>,
     setup_id: Option<&str>,
 ) -> Result<(), AuthError> {
