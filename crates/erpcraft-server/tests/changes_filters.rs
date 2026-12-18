@@ -83,6 +83,18 @@ impl Feed {
         assert!(subscribed, "{answer:?}");
     }
 
+    /// The next change that is not a create. A subscription with no cursor is sent every row
+    /// released from then on, and a row is released only once no older transaction is open, so
+    /// the create of a record made just before subscribing can still arrive.
+    async fn change_past_creates(&mut self) -> Change {
+        loop {
+            let change = self.change().await;
+            if change.operation != Operation::Create {
+                return change;
+            }
+        }
+    }
+
     /// The next message, which must be an event: its change.
     async fn change(&mut self) -> Change {
         match self.next().await {
@@ -210,9 +222,11 @@ async fn a_restricted_user_sees_the_deletes_of_the_records_they_could_read_and_n
 
     delete(&fixture, &manager, beta).await;
     patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "SEEN" })), "d-1").await;
-    assert_eq!(what(&feed.change().await), (COMPANY, Operation::Change, vec!["tax_id"], false));
+    let change = feed.change_past_creates().await;
+    assert_eq!(what(&change), (COMPANY, Operation::Change, vec!["tax_id"], false));
     delete(&fixture, &manager, acme).await;
-    assert_eq!(what(&feed.change().await), (acme, Operation::Delete, vec![], false));
+    let change = feed.change_past_creates().await;
+    assert_eq!(what(&change), (acme, Operation::Delete, vec![], false));
     feed.close().await;
     fixture.finish().await;
 }
