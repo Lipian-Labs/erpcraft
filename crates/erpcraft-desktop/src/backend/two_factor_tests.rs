@@ -101,11 +101,8 @@ fn recovery_codes() -> Answer {
 
 #[test]
 fn the_status_is_read() {
-    let harness = Harness::signed_in(|_, _| Reply::Answer {
-        status: "200 OK",
-        etag: None,
-        body: STATUS_ON,
-    });
+    let harness =
+        Harness::signed_in(|_, _| Reply::Answer { status: "200 OK", etag: None, body: STATUS_ON });
     let outcome = harness.run(first_attempt(2, Request::TwoFactorStatus));
     let status = TwoFactorStatus { is_on: true, recovery_codes_left: 9, is_available: true };
     assert_eq!(outcome, Ok(Answer::TwoFactorStatus(status)));
@@ -124,8 +121,7 @@ fn a_set_up_sends_the_proof_with_no_key_and_gives_the_secret() {
         current_password: Some("secret".to_owned()),
     });
     let outcome = harness.run(first_attempt(2, directory));
-    let secret =
-        TwoFactorSecret { secret: SECRET.to_owned(), otpauth_uri: OTPAUTH_URI.to_owned() };
+    let secret = TwoFactorSecret { secret: SECRET.to_owned(), otpauth_uri: OTPAUTH_URI.to_owned() };
     assert_eq!(outcome, Ok(Answer::TwoFactorSecret(secret)));
     let seen = harness.requests();
     assert_eq!(targets(&seen), [SIGN_IN, SET_UP]);

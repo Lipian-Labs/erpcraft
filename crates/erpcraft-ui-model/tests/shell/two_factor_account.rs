@@ -156,7 +156,7 @@ fn the_set_up_sends_what_the_way_signed_in_needs_and_the_password_is_gone() {
 
 #[test]
 fn a_password_too_long_shows_why_and_is_not_sent() {
-    for (way, max_length) in [(Way::Password, 128), (Way::Directory, 1_024)] {
+    for (way, max_length) in [(Way::Password, 128_usize), (Way::Directory, 1_024)] {
         let mut shell = at_two_factor(way, off());
         let too_long = "p".repeat(max_length.checked_add(1).unwrap());
         set(&mut shell, "password", json!(too_long)).unwrap();

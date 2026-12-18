@@ -38,8 +38,7 @@ pub(in super::super) const PASSWORD_REFUSED: &str =
 pub(in super::super) const PASSWORD_MISSING: &str =
     "The server needs the password you sign in with to set this up. Enter it and try again.";
 /// A set-up refused because the factor is already on (`CONFLICT`).
-pub(in super::super) const ALREADY_ON: &str =
-    "Two-factor sign-in is already on for your account.";
+pub(in super::super) const ALREADY_ON: &str = "Two-factor sign-in is already on for your account.";
 /// A set-up refused because the server has no two-factor key (`UNAVAILABLE`).
 pub(in super::super) const UNAVAILABLE_SET_UP: &str = "This server cannot set up two-factor sign-in right now: an administrator must first give it its two-factor key.";
 /// A confirm refused for a wrong or old code.
@@ -49,7 +48,8 @@ pub(in super::super) const SET_UP_CONFLICT: &str = "This set-up can no longer be
 /// A confirm refused because the server cannot check codes from an app (`UNAVAILABLE`).
 pub(in super::super) const UNAVAILABLE_CONFIRM: &str = "This server cannot check codes from your authenticator app right now, so the set-up cannot be finished. Try again later.";
 /// New codes or turning off refused because the factor is no longer on (`CONFLICT`).
-pub(in super::super) const ALREADY_OFF: &str = "Two-factor sign-in is no longer on for your account. The screen now shows how things stand.";
+pub(in super::super) const ALREADY_OFF: &str =
+    "Two-factor sign-in is no longer on for your account. The screen now shows how things stand.";
 /// New codes or turning off refused because the server cannot check codes from an app.
 pub(in super::super) const UNAVAILABLE_CODE: &str = "This server cannot check codes from your authenticator app right now. Use one of your recovery codes instead.";
 
@@ -70,7 +70,8 @@ pub(in super::super) const TURN_OFF_UNKNOWN: &str = "The answer was lost. The sc
 /// On: the first sentence, before the count of recovery codes.
 const ON: &str = "Two-factor sign-in is on.";
 /// On, with no recovery codes left.
-const NO_CODES_LEFT: &str = "You have no recovery codes left: get new ones now, or losing your phone will lock you out.";
+const NO_CODES_LEFT: &str =
+    "You have no recovery codes left: get new ones now, or losing your phone will lock you out.";
 /// On, with few recovery codes left.
 const FEW_CODES_LEFT: &str = "That is few: get new ones soon.";
 /// On, and the server cannot check codes from the app now.

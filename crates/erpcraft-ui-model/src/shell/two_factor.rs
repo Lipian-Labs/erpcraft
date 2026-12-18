@@ -129,7 +129,7 @@ impl TwoFactorScreen {
             self.code.0 = value;
             return Ok(());
         }
-        if self.field_names().iter().any(|shown| *shown == name) {
+        if self.field_names().contains(&name) {
             return Err(CommandError::ReadOnly(name.to_owned()));
         }
         Err(CommandError::NoSuchField(name.to_owned()))

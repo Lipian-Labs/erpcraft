@@ -399,10 +399,16 @@ mod tests {
         let cause = unknown_code(409);
         let expected = Failure::RefusedUnknown("A newer server refused this.".to_owned());
         assert_eq!(sign_in_failure(&cause), expected);
-        assert_eq!(refresh_failure(&cause), expected);
         for kind in [Kind::Read, Kind::Write, Kind::Change] {
             assert_eq!(call_failure(&cause, kind), expected, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_refresh_refused_with_an_unknown_code_signs_out() {
+        // The client cannot tell that such a refusal left the refresh token unspent, so the
+        // session is over rather than kept on a token that may no longer work.
+        assert_eq!(refresh_failure(&unknown_code(409)), Failure::SignedOut);
     }
 
     #[test]

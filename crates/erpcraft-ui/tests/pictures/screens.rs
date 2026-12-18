@@ -4,8 +4,8 @@
 
 use erpcraft_api::FieldKind;
 use erpcraft_ui_model::{
-    Action, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState, SectionState,
-    Snapshot, TableContent, TableState,
+    Action, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState, SectionState, Snapshot,
+    TableContent, TableState,
 };
 use serde_json::json;
 

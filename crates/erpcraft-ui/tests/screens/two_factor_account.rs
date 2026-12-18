@@ -120,6 +120,11 @@ fn the_set_up_step_sends_the_password_with_enter_and_then_empties_it(cx: &mut Te
         window.click(field_id("password"), cx);
         window.input("pw", cx);
         window.press("enter", cx);
+    })
+    .unwrap();
+    // Enter reaches the screen as an event of the input, handled once the update above is over:
+    // only then is the form sent, and the next frame empties the input.
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         // A masked input reports no value: what typing sends shows the sent password is gone.
         window.click(field_id("password"), cx);
