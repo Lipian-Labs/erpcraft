@@ -13,8 +13,8 @@ use erpcraft_ui_model::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    act, answer, credentials, data, effect, enabled, fail, field, field_of, filled_sign_in,
-    invoke, set, value_of,
+    act, answer, credentials, data, effect, enabled, fail, field, field_of, filled_sign_in, invoke,
+    set, value_of,
 };
 
 /// The password the directory's tests type.
