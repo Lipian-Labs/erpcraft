@@ -100,6 +100,8 @@ pub(super) fn call_failure(cause: &ClientError, kind: Kind) -> Failure {
             Failure::Refused(ApiError::new(ErrorCode::BadRequest, UNADDRESSABLE_NAME))
         }
         // The record is stale as far as its links go: the form reads it again, as after a `412`.
+        // No screen makes a typed write yet. When one does, a retry refused this way must not
+        // settle an earlier attempt whose outcome is unknown (#129).
         ClientError::AmbiguousLink { .. } => {
             Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
         }

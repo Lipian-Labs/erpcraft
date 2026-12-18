@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_two_reads_at_one_version_gave_different_ids_for_gets_none() {
+    fn a_name_two_reads_at_one_version_gave_different_ids_for_refuses_the_write() {
         let memory = LinkMemory::default();
         let unchanged = version("7.1");
         let first = record(json!({"lines": [
