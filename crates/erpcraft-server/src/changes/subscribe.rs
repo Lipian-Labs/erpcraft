@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Starting a subscription: the id must be new on the connection and within
-//! [`MAX_SUBSCRIPTIONS`], the path a record type's route path, `after` a cursor of this feed,
-//! and the user allowed to read what they watch. A refusal answers `error` naming the
+//! [`MAX_SUBSCRIPTIONS`], the path a record type's route path, a list's filters fields it may
+//! filter on (`super::filter`), `after` a cursor of this feed, and the user allowed to read what
+//! they watch. A refusal answers `error` naming the
 //! subscription; the connection stays open.
 //!
 //! The subscription then starts from `after`, or from the feed's current position, and is
@@ -20,8 +21,8 @@ use erpcraft_records::RecordError;
 use super::access::{SubscribeAnswer, may_subscribe};
 use super::cursor::Position;
 use super::protocol::{
-    bad_cursor, duplicate_subscription, not_ready, single_record, subscription_error,
-    too_many_subscriptions, unauthenticated,
+    bad_cursor, bad_filter, duplicate_subscription, not_ready, single_list, single_record,
+    subscription_error, too_many_subscriptions, unauthenticated,
 };
 use super::session::{Freshness, Session, Step, Subscription};
 use super::targets::{FeedRoutes, Unwatchable, Watch};
@@ -57,18 +58,15 @@ pub(super) fn check(
     }
     let watch = routes.resolve(target).map_err(|refusal| match refusal {
         Unwatchable::UnknownPath => {
-            api_error(&ServerError::Records(RecordError::UnknownRecordType(path_of(target))))
+            let unknown = RecordError::UnknownRecordType(target.path().to_owned());
+            api_error(&ServerError::Records(unknown))
         }
         Unwatchable::SingleRecord => single_record(),
+        Unwatchable::SingleList => single_list(),
+        Unwatchable::BadFilter(bad) => bad_filter(bad),
     })?;
     let after = after.map(|cursor| Position::parse(cursor).ok_or_else(bad_cursor)).transpose()?;
     Ok(Checked { watch, after })
-}
-
-fn path_of(target: &Target) -> String {
-    match target {
-        Target::RecordType { path } | Target::Record { path, .. } => path.clone(),
-    }
 }
 
 impl Session {
@@ -179,6 +177,17 @@ mod tests {
             code(check((next, &companies(), None), &full, &routes())),
             ErrorCode::BadRequest
         );
+    }
+
+    #[test]
+    fn a_list_of_a_single_record_type_and_a_bad_filter_are_bad_requests() {
+        let settings = Target::List { path: "tenant-settings".to_owned(), filters: Vec::new() };
+        assert_eq!(code(check((1, &settings, None), &held(0), &routes())), ErrorCode::BadRequest);
+        let filters = vec![erpcraft_api::FieldFilter::eq("no_such_field", "x")];
+        let list = Target::List { path: "companies".to_owned(), filters };
+        let refused = check((1, &list, None), &held(0), &routes()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::BadRequest);
+        assert!(refused.message.contains("field"), "{}", refused.message);
     }
 
     #[test]

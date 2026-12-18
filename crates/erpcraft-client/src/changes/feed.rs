@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use erpcraft_api::{Change, FeedCursor, Target};
+use erpcraft_api::{Change, FeedCursor, FieldFilter, Target};
 use futures_channel::oneshot;
 
 use super::auth::Origin;
@@ -138,8 +138,7 @@ impl ChangeFeed {
         target: Target,
         after: Option<FeedCursor>,
     ) -> Result<Subscription, ClientError> {
-        let (Target::RecordType { path } | Target::Record { path, .. }) = &target;
-        collection_path(path)?;
+        collection_path(target.path())?;
         check_subscribe_fits(&target, after.as_ref())?;
         take_place(&self.shared.live)?;
         let key: Key = self.shared.next_key.fetch_add(1, Ordering::Relaxed);
@@ -172,6 +171,23 @@ impl ChangeFeed {
         record_id: i64,
     ) -> Result<Subscription, ClientError> {
         self.subscribe(Target::Record { path: path.to_owned(), record_id })
+    }
+
+    /// Watches the records of the record type at `path` that match every one of `filters`, as a
+    /// list screen shows them: an event comes for a record that matches after its change, and
+    /// for one that no longer does with [`Change::left`] set (drop it); a delete always comes
+    /// for a record that may have been in the list. At most [`erpcraft_api::MAX_FILTERS`]
+    /// filters; the server refuses a filter on a field the record type lacks, a table field or
+    /// a secret ([`ClientError::FeedRefused`], `BAD_REQUEST`).
+    ///
+    /// # Errors
+    /// As [`ChangeFeed::subscribe`].
+    pub fn subscribe_list(
+        &self,
+        path: &str,
+        filters: Vec<FieldFilter>,
+    ) -> Result<Subscription, ClientError> {
+        self.subscribe(Target::List { path: path.to_owned(), filters })
     }
 
     /// Watches every record of `T` (at [`ApiRecord::PATH`]).
@@ -234,6 +250,18 @@ mod tests {
         let refused = feed.subscribe_record_type("../auth");
         assert!(matches!(refused, Err(ClientError::InvalidPath(_))));
         assert!(format!("{feed:?}").contains("subscriptions: 0"));
+    }
+
+    #[test]
+    fn a_list_subscription_is_checked_like_any_other() {
+        let (feed, _driver) = signed_in().changes().unwrap();
+        let open = vec![FieldFilter::eq("tax_id", "OPEN")];
+        assert!(feed.subscribe_list("companies", open.clone()).is_ok());
+        let refused = feed.subscribe_list("../auth", open);
+        assert!(matches!(refused, Err(ClientError::InvalidPath(_))));
+        let long = vec![FieldFilter::eq("tax_id", "a".repeat(20_000))];
+        let refused = feed.subscribe_list("companies", long);
+        assert!(matches!(refused, Err(ClientError::SubscriptionTooLarge { .. })), "{refused:?}");
     }
 
     #[test]

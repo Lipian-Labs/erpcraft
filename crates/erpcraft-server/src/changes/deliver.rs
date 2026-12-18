@@ -6,13 +6,19 @@
 //!   sent to it again, which is what makes a catch-up and the live rows meet with no duplicate.
 //!   A row is dealt with whether it was sent or refused.
 //! - A live row is checked once per connection, not once per subscription: the token (if its
-//!   last check is old), then whether the user may read the record now.
+//!   last check is old), then whether the user may read the record now (with its values when a
+//!   list subscription wants them). Each subscription then decides on that answer
+//!   (`super::filter::verdict`): sent, sent with `left`, or not sent.
 //! - A catch-up checks the token (when due) before it sends anything, and again before each
 //!   row it replays; a lapsed token stops it with the cursor where it got to, and a renewed
 //!   `auth` resumes from there.
 //! - A catch-up reads at most the catch-up limit plus one rows of the subscription's tenant,
 //!   record type and record; more than the limit, or an `after` beyond the feed, answers
-//!   `reset` with the current position instead.
+//!   `reset` with the current position instead. The rows are counted before any is checked, so
+//!   a subscriber restricted by user permissions or a list's filters can learn that more than
+//!   the limit of its record type's rows changed in its tenant since its cursor (not which, nor
+//!   how many): accepted (#49), since counting only the rows it may see would mean reading and
+//!   checking an unbounded number of rows, and it may read the record type already.
 //! - A check or read that fails ends the subscriptions it was for with an `error` naming
 //!   each; the client subscribes again from its last cursor and misses nothing.
 
@@ -22,9 +28,10 @@ use erpcraft_api::{Change, ServerMessage};
 use erpcraft_auth::Principal;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::access::may_see;
+use super::access::{Needs, Sight, sight};
 use super::cursor::Position;
 use super::error::FeedError;
+use super::filter::verdict;
 use super::protocol::{Ending, subscription_error};
 use super::row::{FeedRow, RawRow, parse_row, position_of};
 use super::session::{Freshness, Session, Step};
@@ -40,8 +47,8 @@ enum Missed {
     Reset(Position),
 }
 
-/// The event of `row` for subscription `id`, which watches `watch`.
-fn event(id: u32, watch: &Watch, row: &FeedRow) -> ServerMessage {
+/// The event of `row` for subscription `id`, which watches `watch`, with `left` as decided.
+fn event(id: u32, watch: &Watch, (row, left): (&FeedRow, bool)) -> ServerMessage {
     ServerMessage::Event {
         subscription: id,
         cursor: row.position.cursor(),
@@ -51,6 +58,7 @@ fn event(id: u32, watch: &Watch, row: &FeedRow) -> ServerMessage {
             operation: row.operation,
             fields: row.fields.clone(),
             at: row.at.clone(),
+            left,
         },
     }
 }
@@ -83,15 +91,22 @@ impl Session {
             .collect()
     }
 
+    /// What checking a row for subscriptions `ids` needs; `None` when there are none.
+    fn needs(&self, ids: &[u32]) -> Option<Needs> {
+        let first = ids.first().and_then(|id| self.subscriptions.get(id))?;
+        let values = ids
+            .iter()
+            .filter_map(|id| self.subscriptions.get(id))
+            .any(|held| !held.watch.filters.is_empty());
+        Some(Needs { single: first.watch.single, values })
+    }
+
     async fn on_row(&mut self, row: &FeedRow) -> Step {
         let ids = self.matching(row);
-        let Some(first) = ids.first().and_then(|id| self.subscriptions.get(id)) else {
-            return Ok(());
-        };
-        let single = first.watch.single;
+        let Some(needs) = self.needs(&ids) else { return Ok(()) };
         let Some(principal) = self.fresh_for(&ids).await? else { return Ok(()) };
-        match may_see(&self.state, principal, (row, single)).await {
-            Ok(visible) => self.deal_with(row, (&ids, visible)),
+        match sight(&self.state, principal, (row, needs)).await {
+            Ok(seen) => self.deal_with(row, (&ids, &seen)),
             Err(error) => {
                 self.log_failure("a change-feed event could not be checked", &error);
                 self.end_subscriptions(&ids, &error.for_client())
@@ -114,13 +129,15 @@ impl Session {
         }
     }
 
-    /// Moves subscriptions `ids` past `row`, and sends it to each if `visible`.
-    fn deal_with(&mut self, row: &FeedRow, (ids, visible): (&[u32], bool)) -> Step {
+    /// Moves subscriptions `ids` past `row`, and sends it to each that its verdict on `seen`
+    /// says.
+    fn deal_with(&mut self, row: &FeedRow, (ids, seen): (&[u32], &Sight)) -> Step {
         for id in ids {
             let message = match self.subscriptions.get_mut(id) {
                 Some(held) => {
                     held.cursor = row.position;
-                    visible.then(|| event(*id, &held.watch, row))
+                    let left = verdict(&held.watch.filters, row, seen);
+                    left.map(|left| event(*id, &held.watch, (row, left)))
                 }
                 None => None,
             };
@@ -213,6 +230,7 @@ impl Session {
     /// token too, so a long replay is cut short once the token lapses, its cursor left at the
     /// last row dealt with.
     async fn replay(&mut self, id: u32, watch: &Watch, rows: Vec<RawRow>) -> Step {
+        let needs = Needs { single: watch.single, values: !watch.filters.is_empty() };
         for raw in rows {
             let Some(principal) = self.fresh_for(&[id]).await? else { return Ok(()) };
             let position = position_of(&raw);
@@ -224,8 +242,8 @@ impl Session {
                     continue;
                 }
             };
-            match may_see(&self.state, principal, (&row, watch.single)).await {
-                Ok(visible) => self.deal_with(&row, (&[id], visible))?,
+            match sight(&self.state, principal, (&row, needs)).await {
+                Ok(seen) => self.deal_with(&row, (&[id], &seen))?,
                 Err(error) => {
                     self.log_failure("a change-feed event could not be checked", &error);
                     return self.end_subscriptions(&[id], &error.for_client());

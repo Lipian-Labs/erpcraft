@@ -172,6 +172,7 @@ mod tests {
             operation: Operation::Create,
             fields: Vec::new(),
             at: "2026-12-11T10:00:00Z".to_owned(),
+            left: false,
         };
         let messages = [
             ServerMessage::Ready,
