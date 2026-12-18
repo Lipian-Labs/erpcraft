@@ -84,7 +84,8 @@ pub(crate) fn field_code(field: &FieldState) -> Option<AnyElement> {
 
 /// The side of one module and of the whole square, quiet zone included, in logical pixels, for
 /// a code `width` modules wide: the whole module size that brings the square nearest
-/// [`TARGET_SIDE`] without passing it, never under [`MIN_MODULE`].
+/// [`TARGET_SIDE`] without passing it, but never under [`MIN_MODULE`], so a wide code's square
+/// is larger than the target.
 fn layout(width: u16) -> Option<(u16, u16)> {
     let modules = width.checked_add(QUIET_ZONE.checked_mul(SIDES)?)?;
     let module = TARGET_SIDE.checked_div(modules)?.max(MIN_MODULE);
