@@ -11,6 +11,13 @@
 //!   tried again only after a failure that certainly sent nothing (natively, no connection was
 //!   made), never after a `503`, a `429` or a lost answer; the status, a read, is retried as
 //!   any read. Each method says what a lost answer means for the caller.
+//! - **A result not delivered.** Two kinds of failure leave a change perhaps or certainly made
+//!   with its answer unseen, and what each method says of "a lost answer" holds for both: an
+//!   outcome that is not known ([`ClientError::outcome_unknown`]: no answer, or a `5xx`), and a
+//!   success whose body could not be used (an error whose [`ClientError::status`] is a `2xx`:
+//!   [`ClientError::Decode`], [`ClientError::BodyUnread`], [`ClientError::BodyTooLarge`]). The
+//!   second was certainly applied, and `outcome_unknown` is false for it, so a caller must
+//!   check both. Neither is leave to send the same code again.
 //! - **A wrong code is not a lost session.** `SECOND_FACTOR_INVALID` comes with a `401`, as
 //!   `UNAUTHENTICATED` does, but it means the code was wrong, used or too old: it is an API
 //!   error with that code, the client keeps its credentials, and a caller deciding whether to
@@ -51,7 +58,7 @@ impl Client {
     /// set-up never confirmed is replaced by the next one. The request (the password the person
     /// signs in with, and for a directory their name there) is consumed, so it is not kept.
     ///
-    /// A lost answer ([`ClientError::outcome_unknown`]) leaves a set-up perhaps begun whose
+    /// A lost answer (a result not delivered, see the module's notes) leaves a set-up perhaps begun whose
     /// secret was never seen: set up again, which replaces it.
     ///
     /// # Errors
@@ -74,7 +81,7 @@ impl Client {
     /// working (a [`crate::BoundClient`] of it stays current); other programs and devices
     /// signed in as the person must sign in again, with a code.
     ///
-    /// A lost answer ([`ClientError::outcome_unknown`]) is the one case to handle with care:
+    /// A lost answer (a result not delivered, see the module's notes) is the one case to handle with care:
     /// the factor may be on, with the other sessions ended and the recovery codes never seen,
     /// and this answer was their only showing. Do not send the same code again (it works once).
     /// Read [`Client::two_factor_status`]: if the factor is on, get new recovery codes with a
@@ -99,7 +106,7 @@ impl Client {
     /// Replaces the recovery codes with ten new ones (`POST /api/v1/two-factor/recovery-codes`),
     /// with a code from the app or one of the recovery codes; the old ones stop working.
     ///
-    /// A lost answer ([`ClientError::outcome_unknown`]) may have replaced the codes without
+    /// A lost answer (a result not delivered, see the module's notes) may have replaced the codes without
     /// showing the new ones, so the old ones may no longer work: ask again with a fresh code
     /// from the app.
     ///
@@ -116,7 +123,7 @@ impl Client {
     /// Turns the factor off (`POST /api/v1/two-factor/disable`, answered `204`), with a code
     /// from the app or a recovery code; from then on the password alone signs in.
     ///
-    /// A lost answer ([`ClientError::outcome_unknown`]) may have turned it off: read
+    /// A lost answer (a result not delivered, see the module's notes) may have turned it off: read
     /// [`Client::two_factor_status`] to learn.
     ///
     /// # Errors

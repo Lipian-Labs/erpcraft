@@ -291,6 +291,22 @@ async fn a_change_is_never_sent_again_once_it_may_have_reached_the_server() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_success_whose_body_is_not_the_answer_was_applied_and_is_not_sent_again() {
+    // The change is made and its one-time result is gone: the error says so by its status, not
+    // by `outcome_unknown`, and nothing is sent a second time.
+    for route in [Route::Confirm, Route::RecoveryCodes] {
+        let (listener, client) = listener_and_client();
+        let client = client.with_retry_policy(quick());
+        sign_in(&client, "1");
+        let server = serve(listener, vec![Canned::ok("", "not the envelope".to_owned())]);
+        let error = send(&client, route).await.unwrap_err();
+        assert!(matches!(error, ClientError::Decode { status: 200, .. }), "{route:?}: {error:?}");
+        assert!(!error.outcome_unknown(), "{route:?}");
+        assert_eq!(server.join().unwrap().len(), 1, "{route:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn the_status_is_read_again_after_a_503_as_any_read() {
     let (listener, client) = listener_and_client();
     let client = client.with_retry_policy(quick());
