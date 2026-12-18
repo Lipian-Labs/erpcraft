@@ -95,10 +95,8 @@ fn layout(width: u16) -> Option<(u16, u16)> {
 /// The code as an element with the id `id`: a white square, the dark runs placed on it.
 fn code_view(id: String, matrix: &QrMatrix) -> Option<AnyElement> {
     let (module, side) = layout(matrix.width)?;
-    let runs = dark_runs(matrix)
-        .iter()
-        .map(|run| run_view(*run, module))
-        .collect::<Option<Vec<Div>>>()?;
+    let runs =
+        dark_runs(matrix).iter().map(|run| run_view(*run, module)).collect::<Option<Vec<Div>>>()?;
     let code = div()
         .id(id)
         .role(Role::Image)
