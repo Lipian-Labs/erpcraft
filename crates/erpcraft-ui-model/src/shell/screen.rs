@@ -14,8 +14,9 @@ use super::status::{Ask, Purpose, Status};
 /// A screen's state.
 #[derive(Debug)]
 pub(super) enum Screen {
-    /// The sign-in form.
-    SignIn(SignInScreen),
+    /// The sign-in form. Boxed, as a record's form is: while it may ask for a second factor's
+    /// code it holds a copy of what it sent, which makes it larger than the other screens.
+    SignIn(Box<SignInScreen>),
     /// The record types.
     Home(HomeScreen),
     /// A record type's list.

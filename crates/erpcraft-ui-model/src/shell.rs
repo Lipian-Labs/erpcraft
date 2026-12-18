@@ -72,7 +72,7 @@ impl Shell {
     pub fn new() -> Self {
         Self {
             last_request: 0,
-            screen: Screen::SignIn(SignInScreen::default()),
+            screen: Screen::SignIn(Box::default()),
             history: Vec::new(),
             abandoned: VecDeque::new(),
         }
@@ -129,7 +129,8 @@ impl Shell {
                 };
                 let on_sign_in = matches!(self.screen, Screen::SignIn(_));
                 if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
-                    self.screen = Screen::SignIn(SignInScreen::with_error(text::SESSION_ENDED));
+                    self.screen =
+                        Screen::SignIn(Box::new(SignInScreen::with_error(text::SESSION_ENDED)));
                     self.history.clear();
                     self.abandoned.clear();
                     return Vec::new();
@@ -261,7 +262,7 @@ impl Shell {
     /// Ends the session: the sign-in form at once, busy until the server answers, whatever it
     /// answers, so a new sign-in cannot cross the sign-out.
     fn sign_out(&mut self) -> Vec<Effect> {
-        self.screen = Screen::SignIn(SignInScreen::default());
+        self.screen = Screen::SignIn(Box::default());
         self.history.clear();
         self.abandoned.clear();
         self.ask(Some(Ask::new(Purpose::SignOut, Request::SignOut)))
