@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The change feed's list subscriptions (#49), end to end against a real Postgres over a real
-//! socket, as `changes_api.rs` runs the rest of the feed. A list is sent the changes of the rows
-//! that match its filters, and told with `left` when one stops matching; a user who may not read
-//! a record is sent nothing of it. That nothing was sent is shown by the next event being a
-//! later one.
+//! The change feed's list subscriptions and deletes for restricted users (#49), end to end
+//! against a real Postgres over a real socket, as `changes_api.rs` runs the rest of the feed. A
+//! list is sent the changes of the rows that match its filters, and told with `left` when one
+//! stops matching; a user who may not read a record is sent nothing of it; a user restricted by
+//! user permissions sees the deletes of the records they could read, and, for a delete row that
+//! keeps no link ids, none. That nothing was sent is shown by the next event being a later one.
 //! Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -24,7 +25,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use common::{COMPANY, Fixture, OTHER_COMPANY, US, User, serve};
+use common::{COMPANY, Fixture, OTHER_COMPANY, TENANT, US, User, serve};
 
 const COMPANIES: &str = "/api/v1/companies";
 const SYSTEM_MANAGER: &str = "System Manager";
@@ -80,6 +81,18 @@ impl Feed {
         let answer = self.next().await;
         let subscribed = matches!(answer, ServerMessage::Subscribed { id: got, .. } if got == id);
         assert!(subscribed, "{answer:?}");
+    }
+
+    /// The next change that is not a create. A subscription with no cursor is sent every row
+    /// released from then on, and a row is released only once no older transaction is open, so
+    /// the create of a record made just before subscribing can still arrive.
+    async fn change_past_creates(&mut self) -> Change {
+        loop {
+            let change = self.change().await;
+            if change.operation != Operation::Create {
+                return change;
+            }
+        }
     }
 
     /// The next message, which must be an event: its change.
@@ -192,5 +205,62 @@ async fn a_list_user_who_may_not_read_a_record_is_sent_nothing_of_it() {
     let seen = what(&change);
     assert_eq!(seen, (OTHER_COMPANY, Operation::Change, vec!["tax_id"], false));
     feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_restricted_user_sees_the_deletes_of_the_records_they_could_read_and_no_other() {
+    let fixture = Fixture::new().await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let held = fixture.user("held@example.com", &[ACCOUNTS_USER]).await;
+    let acme = create(&fixture, &manager, ("Acme Ltd", "AL", "A")).await;
+    let beta = create(&fixture, &manager, ("Beta Ltd", "BL", "B")).await;
+    fixture.restrict_to_company(&held, COMPANY).await;
+    fixture.restrict_to_company(&held, acme).await;
+    let mut feed = Feed::signed_in(serve(&fixture).await, &held).await;
+    feed.subscribe(1, Target::RecordType { path: "companies".to_owned() }).await;
+
+    delete(&fixture, &manager, beta).await;
+    patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "SEEN" })), "d-1").await;
+    let change = feed.change_past_creates().await;
+    assert_eq!(what(&change), (COMPANY, Operation::Change, vec!["tax_id"], false));
+    delete(&fixture, &manager, acme).await;
+    let change = feed.change_past_creates().await;
+    assert_eq!(what(&change), (acme, Operation::Delete, vec![], false));
+    feed.close().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_delete_row_without_link_ids_still_reaches_only_unrestricted_users() {
+    let fixture = Fixture::new().await;
+    let manager = fixture.user("manager@example.com", &[SYSTEM_MANAGER]).await;
+    let held = fixture.user("held@example.com", &[ACCOUNTS_USER]).await;
+    fixture.restrict_to_company(&held, COMPANY).await;
+    let address = serve(&fixture).await;
+    let mut held_feed = Feed::signed_in(address, &held).await;
+    let mut manager_feed = Feed::signed_in(address, &manager).await;
+    let companies = Target::RecordType { path: "companies".to_owned() };
+    held_feed.subscribe(1, companies.clone()).await;
+    manager_feed.subscribe(1, companies).await;
+
+    // A delete row as one written before the link ids were kept.
+    sqlx::query(
+        "INSERT INTO audit_log (tenant_id, record_type, record_id, operation, user_id, changes) \
+         VALUES ($1, 'company', $2, 'delete', $3, '{\"fields\": []}'::jsonb)",
+    )
+    .bind(TENANT)
+    .bind(COMPANY)
+    .bind(manager.principal.user_id.0)
+    .execute(&fixture.db.pool)
+    .await
+    .expect("write the delete row");
+    patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "AFTER" })), "n-1").await;
+    assert_eq!(what(&manager_feed.change().await), (COMPANY, Operation::Delete, vec![], false));
+    let change = held_feed.change().await;
+    let seen = what(&change);
+    assert_eq!(seen, (COMPANY, Operation::Change, vec!["tax_id"], false));
+    held_feed.close().await;
+    manager_feed.close().await;
     fixture.finish().await;
 }

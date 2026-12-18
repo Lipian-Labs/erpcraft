@@ -95,8 +95,9 @@ impl ListFilter {
 
     /// `true` when the condition limits the list to the tenant and nothing more: the user may
     /// read every record of the record type, with no user permission or owner rule narrowing
-    /// it. The change feed sends a deleted record's event only then, since a record that is
-    /// gone can't be checked against the user's permissions.
+    /// it. The change feed sends a deleted record's event only then when the delete's audit row
+    /// holds no link ids (one written before they were kept), since a record that is gone can't
+    /// be checked against the user's permissions without them.
     pub fn is_whole_tenant(&self) -> bool {
         self.whole_tenant
     }
