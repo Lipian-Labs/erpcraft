@@ -89,8 +89,9 @@ tokio = { version = "1.54.1", features = [
 ] }
 # An agent's tool call runs the API's own routes in-process (`ServiceExt::oneshot`).
 tower = { version = "0.5.3", features = ["util"] }
-# A panic in a handler becomes a 500 envelope instead of a dropped connection.
-tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic"] }
+# A panic in a handler becomes a 500 envelope instead of a dropped connection; `cors` answers
+# browsers on the origins `ERPCRAFT_CORS_ORIGINS` lists (a feature with no dependencies of its own).
+tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic", "cors"] }
 # Logging: causes of failures with the request id, never printed by hand.
 tracing = "0.1.44"
 # The binary's log output, filtered by ERPCRAFT_LOG.

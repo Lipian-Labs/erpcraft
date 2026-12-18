@@ -4,6 +4,7 @@
 //! Every default is a named constant here, so tests override fields instead of editing code.
 
 mod cleanup;
+mod cors;
 mod env;
 mod feed;
 mod files;
@@ -14,6 +15,7 @@ mod settings;
 mod sign_in;
 
 pub use cleanup::CleanupConfig;
+pub use cors::{CorsConfig, InvalidOrigin};
 pub use env::{DEFAULT_LISTEN, Settings, SettingsError};
 pub use feed::FeedConfig;
 pub use files::{ContentStoreConfig, DEFAULT_S3_REGION, FilesConfig, S3StoreConfig};

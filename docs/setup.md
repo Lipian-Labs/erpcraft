@@ -174,6 +174,8 @@ erpcraft-server
 
 `ERPCRAFT_DATABASE_URL` is required, and must name its `sslmode` when its database is on another machine, as in step 2 (the `localhost` URL above needs none); `ERPCRAFT_LISTEN` defaults to `127.0.0.1:8080`, this machine only. Without `ERPCRAFT_FILES_DIR` (or an S3 bucket, `ERPCRAFT_S3_BUCKET`) the server has nowhere to keep attachments' content and its attachment routes answer `503`. Every variable, with its default, is in `crates/erpcraft-server/README.md`, "Configuration": among them `ERPCRAFT_DATABASE_ROLE`, `ERPCRAFT_DATABASE_MAX_CONNECTIONS`, `ERPCRAFT_REQUEST_TIMEOUT_SECS` and `ERPCRAFT_LOG`. The server never runs migrations: that is step 3, and it stops on Ctrl-C or SIGTERM after the requests in flight. To serve other machines, put it behind a reverse proxy that terminates HTTPS: the desktop program takes plain `http` only to this machine.
 
+The desktop program needs no CORS, and neither does a browser page served from the server's own address. Only when a page on another origin calls the API from a browser (a web front end served elsewhere) does the server have to allow that origin: list it in `ERPCRAFT_CORS_ORIGINS`, exactly as the browser shows it in its address bar without the path (`export ERPCRAFT_CORS_ORIGINS=https://app.example.com`; several are separated by commas). Without the variable the server sends no CORS header and browsers keep its answers from every other origin. A wildcard, `null`, a path or a default port written out (`https://app.example.com:443`) stops the server at start with `ERPCRAFT_CORS_ORIGINS is not valid`. CORS only decides what a browser lets a page read: anyone with a valid token can still call the API, from any origin, without a browser.
+
 ## 8. Check it
 
 ```sh

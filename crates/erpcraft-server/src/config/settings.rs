@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::cleanup::CleanupConfig;
+use super::cors::CorsConfig;
 use super::feed::FeedConfig;
 use super::files::FilesConfig;
 use super::limits::{RateLimits, RetryPolicy};
@@ -91,6 +92,9 @@ pub struct Config {
     /// This server's own address and its secrets folder, for tenants that sign in through a
     /// provider; neither is set by default.
     pub sign_in: SignInConfig,
+    /// The browser origins whose pages may call the API from another origin; none by default
+    /// (CORS off).
+    pub cors: CorsConfig,
 }
 
 impl Default for Config {
@@ -108,6 +112,7 @@ impl Default for Config {
             files: FilesConfig::default(),
             mcp: McpConfig::default(),
             sign_in: SignInConfig::default(),
+            cors: CorsConfig::default(),
         }
     }
 }

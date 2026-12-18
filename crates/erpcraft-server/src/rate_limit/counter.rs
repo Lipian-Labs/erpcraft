@@ -25,10 +25,11 @@ const HIT: &str = "INSERT INTO api_rate_limits (bucket, window_start, hits) \
                extract(epoch FROM window_start)::bigint, \
                floor(extract(epoch FROM now()))::bigint";
 
-/// The limit headers of every rate-limited response.
-const LIMIT_HEADER: &str = "x-ratelimit-limit";
-const REMAINING_HEADER: &str = "x-ratelimit-remaining";
-const RESET_HEADER: &str = "x-ratelimit-reset";
+/// The limit headers of every rate-limited response (a browser on another origin reads them
+/// through the CORS layer, `crate::edge::cors_layer`).
+pub(crate) const LIMIT_HEADER: &str = "x-ratelimit-limit";
+pub(crate) const REMAINING_HEADER: &str = "x-ratelimit-remaining";
+pub(crate) const RESET_HEADER: &str = "x-ratelimit-reset";
 
 /// What a request is counted against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

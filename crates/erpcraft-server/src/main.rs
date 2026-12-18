@@ -67,8 +67,9 @@ async fn main() -> ExitCode {
 
 /// `settings` with the variables of the change feed (`ERPCRAFT_FEED_*`), the clean-up job
 /// (`ERPCRAFT_CLEANUP_*`), the trusted proxies, the attachments' store (`ERPCRAFT_FILES_*`,
-/// `ERPCRAFT_S3_*`), the agents' endpoint (`ERPCRAFT_MCP`) and signing in through a provider
-/// (`ERPCRAFT_PUBLIC_URL`, `ERPCRAFT_SECRETS_DIR`) read from the environment.
+/// `ERPCRAFT_S3_*`), the agents' endpoint (`ERPCRAFT_MCP`), signing in through a provider
+/// (`ERPCRAFT_PUBLIC_URL`, `ERPCRAFT_SECRETS_DIR`) and the browser origins allowed
+/// (`ERPCRAFT_CORS_ORIGINS`) read from the environment.
 fn with_optional_env(mut settings: Settings) -> Result<Settings, erpcraft_server::SettingsError> {
     settings.config.change_feed.read_env(|name| std::env::var(name).ok())?;
     settings.config.cleanup.read_env(|name| std::env::var(name).ok())?;
@@ -76,6 +77,7 @@ fn with_optional_env(mut settings: Settings) -> Result<Settings, erpcraft_server
     settings.config.files.read_env(|name| std::env::var(name).ok())?;
     settings.config.mcp.read_env(|name| std::env::var(name).ok())?;
     settings.config.sign_in.read_env(|name| std::env::var(name).ok())?;
+    settings.config.cors.read_env(|name| std::env::var(name).ok())?;
     Ok(settings)
 }
 

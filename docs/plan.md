@@ -84,7 +84,9 @@ What that means for ERPCraft, to be settled by a spike before phase 10 starts an
 
 Rules from now on, so the browser stays possible: screens depend on `erpcraft-client` and `erpcraft-core`, never on a native-only crate; anything that touches the file system, the clipboard, printing or windows goes through the capability traits; and the UI crates are built for `wasm32-unknown-unknown` in CI as soon as the first screen exists (today CI builds only the kernel for that target; `erpcraft-client` is checked for it by hand).
 
-Where the page is served decides whether the API needs CORS: served by the API server itself it is same-origin and needs none; served from another origin, the server will allow exactly that origin once CORS is built (#45).
+Where the page is served decides whether the API needs CORS: served by the API server itself it is same-origin and needs none; served from another origin, the server allows exactly that origin.
+
+CORS (decided 2026-12-18, #48): off by default, so a server sends no CORS header until someone names an origin. `ERPCRAFT_CORS_ORIGINS` lists the exact origins allowed, each as a browser writes it, checked when the server starts; never a wildcard and never `null`. For a listed origin the server answers preflights and allows exactly the methods and request headers `erpcraft-client` sends (`authorization`, `content-type`, `if-match`, `x-tenant`, `idempotency-key`, `x-request-id`) and exposes exactly the headers it reads (`etag`, `location`, `x-request-id`, `idempotency-replayed`, `retry-after`, the rate-limit counters). No credentials mode: the client signs with a bearer token, never a cookie. CORS only decides what a browser lets a page read; who may call the API is still decided by the token. `erpcraft-client` runs in headless Chrome and Firefox in CI against a server set up this way (the `browser` job), which also shows that a browser drops `Authorization` when a redirect leads to another origin.
 
 ### Platforms (the user, 2026-12-09)
 
