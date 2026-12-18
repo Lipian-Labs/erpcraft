@@ -140,6 +140,9 @@ impl Filterable {
     }
 }
 
+/// The character Postgres refuses in a text value.
+const NUL: char = '\0';
+
 /// The type of a field kind's values; `None` for a table field, which can't be filtered on.
 fn value_kind(kind: &FieldKind) -> Option<ValueKind> {
     match kind {
@@ -158,7 +161,9 @@ fn value_kind(kind: &FieldKind) -> Option<ValueKind> {
 /// Whether `value` is one a field of `kind` can hold as it travels, or `null` for none.
 fn fits(kind: ValueKind, value: &Value) -> bool {
     match (kind, value) {
-        (ValueKind::Bool, Value::Bool(_)) | (ValueKind::Text, Value::String(_)) => true,
+        (ValueKind::Bool, Value::Bool(_)) => true,
+        // Postgres takes no NUL in text: refused here, not by the database after the first read.
+        (ValueKind::Text, Value::String(text)) => !text.contains(NUL),
         (ValueKind::Bool, _) => false,
         (_, Value::Null) => true,
         (ValueKind::Int, Value::Number(number)) => number.as_i64().is_some(),
@@ -300,6 +305,15 @@ mod tests {
             FieldFilter::eq("paid", "true"),
             FieldFilter::one_of("seen", vec![json!(1), json!("2")]),
         ] {
+            assert_eq!(refused(std::slice::from_ref(&filter)), BadFilter::WrongType, "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn text_with_a_nul_is_refused_alone_and_in_a_list() {
+        let alone = FieldFilter::eq("code", "A\0B");
+        let listed = FieldFilter::one_of("party", vec![json!("ok"), json!("x\0")]);
+        for filter in [alone, listed] {
             assert_eq!(refused(std::slice::from_ref(&filter)), BadFilter::WrongType, "{filter:?}");
         }
     }
