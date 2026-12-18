@@ -49,9 +49,20 @@ impl AuthService {
         principal: Principal,
     ) -> Result<SetupProof, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
-        let needed = self.needed_on(&mut tx, principal).await?;
+        let needed = self.setup_proof_on(&mut tx, principal).await?;
         tx.commit().await?;
-        Ok(match needed {
+        Ok(needed)
+    }
+
+    /// Inside the caller's transaction: which password `principal` must give to set two-factor
+    /// sign-in up, the tenant's provider share-locked until the transaction ends. The status reads
+    /// it this way ([`AuthService::two_factor_status`]), so it says what a set-up would ask.
+    pub(super) async fn setup_proof_on(
+        &self,
+        conn: &mut PgConnection,
+        principal: Principal,
+    ) -> Result<SetupProof, AuthError> {
+        Ok(match self.needed_on(conn, principal).await? {
             Needed::Password => SetupProof::Password,
             Needed::Directory(_) => SetupProof::Directory,
             Needed::Nothing => SetupProof::Nothing,

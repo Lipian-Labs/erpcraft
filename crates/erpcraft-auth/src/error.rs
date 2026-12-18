@@ -163,6 +163,10 @@ pub enum AuthError {
     /// A code was sent to confirm a set-up that was never begun.
     #[error("two-factor sign-in was not set up; begin the set-up first")]
     TwoFactorNotStarted,
+    /// A confirm named a set-up that is not the pending one: another set-up replaced it, or none
+    /// is pending. Nothing was spent.
+    #[error("this two-factor set-up was replaced by another one; begin the set-up again")]
+    TwoFactorSetupReplaced,
     /// The user has a password, and setting up two-factor sign-in needs it.
     #[error("enter your current password to set up two-factor sign-in")]
     CurrentPasswordRequired,

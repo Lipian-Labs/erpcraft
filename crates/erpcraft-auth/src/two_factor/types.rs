@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use zeroize::Zeroizing;
 
 use super::key::TwoFactorKey;
+use super::proof::SetupProof;
 use crate::directory::VerifiedDirectoryAccount;
 use crate::ids::Principal;
 use crate::password::Password;
@@ -46,20 +47,32 @@ pub struct TwoFactorStatus {
     /// Whether the tenant's rule requires the user's factor ([`crate::TwoFactorRule`]): while it
     /// is off they may do nothing else, and once on they cannot turn it off.
     pub is_required: bool,
+    /// Which password a set-up begun now would need ([`crate::SetupProof`]), by the rule the
+    /// set-up itself goes by, read in the status's own transaction.
+    pub setup_proof: SetupProof,
 }
 
-/// A set-up just begun: what the user gives their authenticator app, shown once. `Debug` shows
-/// nothing; wiped from memory when dropped.
+/// A set-up just begun: what the user gives their authenticator app, shown once, and the set-up's
+/// id. `Debug` shows nothing; the secret is wiped from memory when dropped.
 pub struct TwoFactorSetup {
     secret: Zeroizing<String>,
     otpauth_uri: Zeroizing<String>,
+    setup_id: String,
 }
 
 impl TwoFactorSetup {
-    /// The set-up of `secret_base32` for the user with `email`.
-    pub(crate) fn new(secret_base32: Zeroizing<String>, email: &str) -> Self {
+    /// The set-up `setup_id` of `secret_base32` for the user with `email`.
+    pub(crate) fn new(secret_base32: Zeroizing<String>, email: &str, setup_id: String) -> Self {
         let otpauth_uri = Zeroizing::new(otpauth_uri(&secret_base32, email));
-        Self { secret: secret_base32, otpauth_uri }
+        Self { secret: secret_base32, otpauth_uri, setup_id }
+    }
+
+    /// The set-up's id: a random UUID the server made, which a confirm names
+    /// ([`crate::AuthService::confirm_two_factor`]) so it finishes this set-up and no newer one.
+    /// Not a secret, and it proves nothing by itself.
+    #[must_use]
+    pub fn setup_id(&self) -> &str {
+        &self.setup_id
     }
 
     /// The secret in base32, for typing into an app by hand.
@@ -195,11 +208,12 @@ mod tests {
     use crate::ids::{TenantId, UserId};
 
     const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const SETUP_ID: &str = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6c8e0a1f";
 
     #[test]
     fn the_uri_names_the_issuer_and_the_email_percent_encoded() {
         let secret = Zeroizing::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_owned());
-        let setup = TwoFactorSetup::new(secret, "ana+erp@example.com");
+        let setup = TwoFactorSetup::new(secret, "ana+erp@example.com", SETUP_ID.to_owned());
         assert_eq!(
             setup.otpauth_uri(),
             "otpauth://totp/ERPCraft:ana%2Berp%40example.com?\
@@ -207,6 +221,7 @@ mod tests {
              &period=30"
         );
         assert_eq!(setup.secret_base32(), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert_eq!(setup.setup_id(), SETUP_ID);
     }
 
     #[test]
@@ -214,7 +229,8 @@ mod tests {
         let key = TwoFactorKey::from_hex(KEY).unwrap();
         let principal = Principal { tenant_id: TenantId(1), user_id: UserId(2) };
         let factor = SecondFactor { code: Some("secret-code"), key: Some(&key) };
-        let setup = TwoFactorSetup::new(Zeroizing::new("SECRETXX".to_owned()), "a@example.com");
+        let secret = Zeroizing::new("SECRETXX".to_owned());
+        let setup = TwoFactorSetup::new(secret, "a@example.com", SETUP_ID.to_owned());
         let begin = BeginTwoFactor {
             principal,
             access_token: "secret-token",
@@ -233,6 +249,7 @@ mod tests {
         let shown = format!("{factor:?} {setup:?} {begin:?} {using:?}").to_lowercase();
         assert!(!shown.contains("secret"), "{shown}");
         assert!(!shown.contains("0001"), "{shown}");
+        assert!(!shown.contains(SETUP_ID), "{shown}");
     }
 
     #[test]

@@ -74,8 +74,10 @@ impl OpenStep {
 
 impl AuthService {
     /// Whether `principal`'s two-factor sign-in is on, and how many recovery codes they have
-    /// left, whether a server with `key` (`None` when it has none) can check their codes, and
-    /// whether the tenant's rule requires their factor.
+    /// left, whether a server with `key` (`None` when it has none) can check their codes,
+    /// whether the tenant's rule requires their factor, and which password a set-up would need
+    /// (`proof.rs`, read first, under the tenant's share lock, so the rule and the proof are read
+    /// as one).
     ///
     /// # Errors
     /// [`AuthError::Database`].
@@ -85,6 +87,7 @@ impl AuthService {
         key: Option<&TwoFactorKey>,
     ) -> Result<TwoFactorStatus, AuthError> {
         let mut tx = self.begin(principal.tenant_id).await?;
+        let setup_proof = self.setup_proof_on(&mut tx, principal).await?;
         let on = status(&mut tx, principal).await?;
         let is_required = coverage(&mut tx, principal).await?.is_required;
         tx.commit().await?;
@@ -94,12 +97,14 @@ impl AuthService {
                 recovery_codes_left,
                 is_available: key.is_some_and(|key| key.is_the_one(&key_id)),
                 is_required,
+                setup_proof,
             },
             None => TwoFactorStatus {
                 is_on: false,
                 recovery_codes_left: 0,
                 is_available: key.is_some(),
                 is_required,
+                setup_proof,
             },
         })
     }

@@ -19,7 +19,8 @@ mod two_factor_fixture;
 use std::time::Duration;
 
 use erpcraft_auth::{
-    AuthError, CredentialRefusal, DirectoryOutcome, SecondFactor, TokenRefusal, TwoFactorStatus,
+    AuthError, CredentialRefusal, DirectoryOutcome, SecondFactor, SetupProof, TokenRefusal,
+    TwoFactorStatus,
 };
 
 use directory_fixture::{DIRECTORY_ID, USER_NAME, account};
@@ -56,11 +57,10 @@ async fn a_wrong_code_confirms_nothing_and_counts_as_a_failure() {
     let f = Fixture::new().await;
     let key = key();
     let session = f.sign_in_with_password(EMAIL).await.unwrap();
-    let not_begun = f.app.confirm_two_factor(f.use_two_factor(&session, "123456", Some(&key)));
-    let not_begun = not_begun.await;
+    let not_begun = f.confirm_setup(&session, ("123456", None)).await;
     let setup = f.begin_two_factor(&session, (Some(PASSWORD), &key)).await.unwrap();
     let wrong = f.wrong_code(setup.secret_base32());
-    let refused = f.app.confirm_two_factor(f.use_two_factor(&session, &wrong, Some(&key))).await;
+    let refused = f.confirm_setup(&session, (&wrong, None)).await;
     let outcomes = f.outcomes().await;
     let status = f.two_factor_status().await;
     let still_signs_in = f.sign_in_with_password(EMAIL).await;
@@ -84,11 +84,11 @@ async fn guesses_at_a_set_up_left_open_are_limited_from_any_session() {
     f.clock.advance(Duration::from_secs(1));
     for _ in 0..5 {
         let wrong = f.wrong_code(setup.secret_base32());
-        let guess = f.app.confirm_two_factor(f.use_two_factor(&stolen, &wrong, Some(&key))).await;
+        let guess = f.confirm_setup(&stolen, (&wrong, None)).await;
         assert!(matches!(guess, Err(AuthError::SecondFactorRefused)), "{guess:?}");
     }
     let right = f.code_at(setup.secret_base32(), 0);
-    let held = f.app.confirm_two_factor(f.use_two_factor(&stolen, &right, Some(&key))).await;
+    let held = f.confirm_setup(&stolen, (&right, None)).await;
     let status = f.two_factor_status().await;
     f.finish().await;
 
@@ -106,7 +106,7 @@ async fn a_set_up_left_open_for_a_quarter_of_an_hour_must_be_begun_again() {
     // The access token lasts as long, so a new session confirms.
     let session = f.sign_in_with_password(EMAIL).await.unwrap();
     let code = f.code_at(setup.secret_base32(), 0);
-    let late = f.app.confirm_two_factor(f.use_two_factor(&session, &code, Some(&key))).await;
+    let late = f.confirm_setup(&session, (&code, None)).await;
     f.finish().await;
 
     assert!(matches!(late, Err(AuthError::TwoFactorNotStarted)), "{late:?}");
@@ -191,6 +191,7 @@ async fn turning_it_off_needs_a_valid_code_and_then_the_password_alone_signs_in(
             recovery_codes_left: 0,
             is_available: true,
             is_required: false,
+            setup_proof: SetupProof::Password,
         }
     );
     assert!(matches!(not_on, Err(AuthError::TwoFactorNotOn)), "{not_on:?}");

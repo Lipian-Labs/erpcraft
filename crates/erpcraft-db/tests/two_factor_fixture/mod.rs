@@ -11,8 +11,8 @@ use std::time::Duration;
 use erpcraft_auth::clock::{Clock as _, Timestamp};
 use erpcraft_auth::password::Password;
 use erpcraft_auth::{
-    AuthError, BeginTwoFactor, Principal, SecondFactor, SessionTokens, SignIn, TwoFactorKey,
-    TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
+    AuthError, BeginTwoFactor, Principal, RecoveryCodes, SecondFactor, SessionTokens, SignIn,
+    TwoFactorKey, TwoFactorSetup, TwoFactorStatus, UseTwoFactor, two_factor_code,
 };
 
 use crate::provider_fixture::{ADDRESS, EMAIL, Fixture, HERE, PASSWORD};
@@ -58,7 +58,8 @@ impl Fixture {
         self.settle(&secret);
         let code = self.code_at(&secret, 0);
         let confirm = self.use_two_factor(&session, &code, Some(key));
-        let codes = self.app.confirm_two_factor(confirm).await.expect("confirm the set-up");
+        let confirmed = self.app.confirm_two_factor(confirm, Some(setup.setup_id())).await;
+        let codes = confirmed.expect("confirm the set-up");
         self.clock.advance(STEP);
         TurnedOn { secret, recovery_codes: codes.expose().to_vec(), session }
     }
@@ -94,6 +95,17 @@ impl Fixture {
             client_address: ADDRESS,
             key,
         }
+    }
+
+    /// Confirms a set-up with `code` as `session`, with the servers' key, naming `setup_id` (`None`
+    /// as a client that names none).
+    pub async fn confirm_setup(
+        &self,
+        session: &SessionTokens,
+        (code, setup_id): (&str, Option<&str>),
+    ) -> Result<RecoveryCodes, AuthError> {
+        let key = key();
+        self.app.confirm_two_factor(self.use_two_factor(session, code, Some(&key)), setup_id).await
     }
 
     /// The code an app with `secret` shows `steps` steps from now (before it, if negative).
