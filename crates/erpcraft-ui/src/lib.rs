@@ -7,8 +7,8 @@
 //! crate only draws and listens:
 //!
 //! - [`Screens`] is the root view. Every frame it draws the model's snapshot: the title, a busy
-//!   indicator, the notice, the sections of fields (an input picked by each field's type), the
-//!   table, and the actions as a toolbar.
+//!   indicator, the notice, the sections of fields (an input picked by each field's type, and a
+//!   QR code under a `scannable` one), the table, and the actions as a toolbar.
 //! - Every interaction is a command through [`Screens::dispatch`]: typing is `SetField`, a
 //!   button is `Invoke`, a row clicked or entered is `OpenRow`, Enter on the sign-in form is
 //!   `Invoke(SignInWithDirectory)` when the form offers that enabled, else `Invoke(SignIn)`; on the
@@ -25,6 +25,7 @@ mod backend;
 mod draw;
 mod ids;
 mod model;
+mod qr;
 mod screens;
 mod text;
 mod widgets;
@@ -32,7 +33,7 @@ mod widgets;
 pub use backend::{Backend, Outcome, PendingOutcome};
 pub use ids::{
     BUSY_ID, EMPTY_TABLE_ID, MORE_ROWS_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id,
-    field_error_id, field_id,
+    field_error_id, field_id, field_qr_code_id,
 };
 pub use model::ScreenModel;
 pub use screens::Screens;

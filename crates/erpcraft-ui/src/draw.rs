@@ -25,6 +25,7 @@ use crate::ids::{
     BUSY_ID, EMPTY_TABLE_ID, MORE_ROWS_ID, NOTICE_ID, REFUSAL_ID, ROW_ID, TITLE_ID, action_id,
     field_error_id, field_id,
 };
+use crate::qr;
 use crate::screens::Screens;
 use crate::text::{self, Editor};
 use crate::widgets::{FieldWidgets, Widget};
@@ -90,7 +91,9 @@ impl<'frame> Painter<'frame> {
             .children(section.fields.iter().map(|field| self.field(field, cx)))
     }
 
-    /// A field: its label (a checkbox carries its own), its input, and what is wrong with it.
+    /// A field: its label (a checkbox carries its own), its input, the QR code of its value when
+    /// it is `scannable` (the input stays, so the value can still be copied), and what is wrong
+    /// with it.
     fn field(&self, field: &FieldState, cx: &Context<Screens>) -> Div {
         let danger = cx.theme().danger;
         let is_check = text::editor_for(&field.kind) == Editor::Check;
@@ -101,6 +104,7 @@ impl<'frame> Painter<'frame> {
             .gap_1()
             .when(!is_check, |column| column.child(div().text_sm().child(label)))
             .child(self.editor(field, cx))
+            .when_some(qr::field_code(field), |column, code| column.child(code))
             .when_some(field.error.clone(), |column, error| {
                 column.child(
                     div()

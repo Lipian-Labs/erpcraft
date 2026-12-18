@@ -460,6 +460,7 @@ fn field(spec: &Spec, value: &Value) -> FieldState {
         read_only: false,
         secret: false,
         sensitive: false,
+        scannable: false,
         error: checked(value, spec.max_length).err().map(text::issue_text),
     }
 }

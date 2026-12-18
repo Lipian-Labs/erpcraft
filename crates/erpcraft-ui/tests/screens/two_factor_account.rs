@@ -8,16 +8,16 @@
 //! them.
 
 use erpcraft_api::FieldKind;
-use erpcraft_ui::{NOTICE_ID, TITLE_ID, action_id, field_id};
+use erpcraft_ui::{NOTICE_ID, TITLE_ID, action_id, field_id, field_qr_code_id};
 use erpcraft_ui_model::{
     Action, ActionState, Command, Effect, FieldState, Notice, NoticeLevel, Request, RequestId,
     Route, SectionState, Snapshot,
 };
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{App, AppContext as _, TestAppContext};
+use gpui_kit::{App, AppContext as _, Role, TestAppContext, px};
 use serde_json::{Value, json};
 
-use crate::snapshots::{action, field};
+use crate::snapshots::{action, company_form, field};
 use crate::support::{Script, open};
 
 /// The secret for the authenticator app, and the same as an `otpauth://` address.
@@ -55,6 +55,11 @@ fn shown(name: &str, label: &str, value: Value) -> FieldState {
     FieldState { value, read_only: true, ..field(name, label, FieldKind::Text) }
 }
 
+/// `field`, also drawn as a QR code.
+fn scannable(field: FieldState) -> FieldState {
+    FieldState { scannable: true, ..field }
+}
+
 /// The code field, empty.
 fn code() -> FieldState {
     FieldState { required: true, ..field("code", "Code", FieldKind::Data { max_length: 64 }) }
@@ -75,7 +80,7 @@ fn set_up_step() -> Snapshot {
 fn confirm_step(enabled: bool) -> Snapshot {
     let fields = vec![
         shown("secret", "Secret", json!(SECRET)),
-        shown("otpauth_uri", "Address for the app", json!(OTPAUTH_URI)),
+        scannable(shown("otpauth_uri", "Address for the app", json!(OTPAUTH_URI))),
         code(),
     ];
     screen(fields, vec![action(Action::ConfirmTwoFactor, "Turn on", enabled)])
@@ -154,6 +159,75 @@ fn the_secret_is_shown_read_only_and_can_be_copied(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(log.borrow().commands, Vec::new());
+}
+
+#[gpui_kit::test]
+fn the_set_up_step_draws_the_address_as_a_qr_code_under_its_input(cx: &mut TestAppContext) {
+    let (window, log) = open(cx, Script::showing(confirm_step(false)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let code = window.find(field_qr_code_id("otpauth_uri"));
+        assert_eq!(code.role(), Some(Role::Image));
+        assert_eq!(code.label(), Some("QR code to scan with your authenticator app"));
+        let size = code.bounds().size;
+        assert_eq!(size.width, size.height, "a square");
+        assert!(size.width >= px(220.) && size.width <= px(280.), "{size:?}");
+        // Under the address, which is still shown to copy.
+        let address = window.find(field_id("otpauth_uri"));
+        assert_eq!(address.value(), Some(OTPAUTH_URI));
+        assert!(code.bounds().origin.y > address.bounds().origin.y);
+        // Only the scannable field gets one.
+        assert!(window.try_find(field_qr_code_id("secret")).is_none());
+        assert!(window.try_find(field_qr_code_id("code")).is_none());
+    })
+    .unwrap();
+    assert_eq!(log.borrow().commands, Vec::new());
+}
+
+/// Opens `snapshot` and checks that none of its fields has a QR code drawn.
+fn draws_no_qr_code(cx: &mut TestAppContext, snapshot: Snapshot) {
+    let names: Vec<String> = snapshot
+        .sections
+        .iter()
+        .flat_map(|section| section.fields.iter().map(|field| field.name.clone()))
+        .collect();
+    let (window, _log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for name in &names {
+            assert!(window.try_find(field_qr_code_id(name)).is_none(), "{name}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn no_qr_code_is_drawn_for_the_recovery_codes(cx: &mut TestAppContext) {
+    draws_no_qr_code(cx, recovery_codes_step());
+}
+
+#[gpui_kit::test]
+fn no_qr_code_is_drawn_on_a_plain_form(cx: &mut TestAppContext) {
+    draws_no_qr_code(cx, company_form());
+}
+
+#[gpui_kit::test]
+fn a_scannable_value_that_cannot_be_encoded_is_drawn_without_a_code(cx: &mut TestAppContext) {
+    let too_long = "a".repeat(3_000);
+    let fields = vec![
+        scannable(shown("otpauth_uri", "Address for the app", json!(too_long))),
+        scannable(shown("secret", "Secret", json!(12))),
+    ];
+    let snapshot = screen(fields, vec![action(Action::ConfirmTwoFactor, "Turn on", false)]);
+    let (window, _log) = open(cx, Script::showing(snapshot));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(field_id("otpauth_uri")).value(), Some(too_long.as_str()));
+        for name in ["otpauth_uri", "secret"] {
+            assert!(window.try_find(field_qr_code_id(name)).is_none(), "{name}");
+        }
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

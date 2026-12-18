@@ -381,6 +381,7 @@ impl FormScreen {
             read_only,
             secret: false,
             sensitive: false,
+            scannable: false,
             error: self
                 .draft_issue(field)
                 .map(text::issue_text)
