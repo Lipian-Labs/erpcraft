@@ -236,5 +236,9 @@ required-features = ["postgres-tests"]
 name = "two_factor_directory_api"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "database_tls"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true
