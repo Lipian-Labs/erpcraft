@@ -115,14 +115,8 @@ async fn each_operator_lists_only_the_records_that_match() {
             owned(&[test_co, other_co, "Beta Ltd", "Gamma Ltd"]),
         ),
         (json!([{"field": "tax_id", "op": "eq", "value": null}]), owned(&without_tax_id)),
-        (
-            json!([{"field": "tax_id", "op": "ne", "value": null}]),
-            owned(&["Acme Ltd", "Beta Ltd"]),
-        ),
-        (
-            json!([{"field": "default_currency", "op": "eq", "value": "EUR"}]),
-            owned(&["Acme Ltd"]),
-        ),
+        (json!([{"field": "tax_id", "op": "ne", "value": null}]), owned(&["Acme Ltd", "Beta Ltd"])),
+        (json!([{"field": "default_currency", "op": "eq", "value": "EUR"}]), owned(&["Acme Ltd"])),
         (json!([{"field": "is_group", "op": "eq", "value": true}]), owned(&["Acme Ltd"])),
         (
             json!([{"field": "date_of_establishment", "op": "eq", "value": "2020-01-15"}]),

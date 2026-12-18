@@ -71,19 +71,14 @@ impl ListQuery {
 }
 
 /// Writes the filters as one string, their JSON array.
-fn write_filters<S: Serializer>(
-    filters: &[FieldFilter],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+fn write_filters<S: Serializer>(filters: &[FieldFilter], serializer: S) -> Result<S::Ok, S::Error> {
     let text = serde_json::to_string(filters).map_err(serde::ser::Error::custom)?;
     serializer.serialize_str(&text)
 }
 
 /// Reads the filters from one string holding their JSON array, at most [`MAX_FILTERS_LENGTH`]
 /// bytes.
-fn read_filters<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<FieldFilter>, D::Error> {
+fn read_filters<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<FieldFilter>, D::Error> {
     let text = String::deserialize(deserializer)?;
     if text.len() > MAX_FILTERS_LENGTH {
         return Err(serde::de::Error::custom(format!(
