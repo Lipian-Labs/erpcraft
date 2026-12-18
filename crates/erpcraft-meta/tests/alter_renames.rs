@@ -4,7 +4,11 @@
 //! against the two versions, and the refusals. The other kinds of change are in `tests/alter.rs`;
 //! `erpcraft-db/tests/alter_apply.rs` runs a rename and a copy on Postgres with rows in the tables.
 
-#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions may panic")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions may panic"
+)]
 
 use erpcraft_meta::{
     AlterOptions, DataLoss, Field, FieldKind, FillValue, Literal, MetaError, NamingRule,
