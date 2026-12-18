@@ -32,6 +32,7 @@
 //! identifiers the checked schema hands out (`single_history`'s read of the record's links, and
 //! the look-up of a hidden link's names in its target's table).
 
+mod deleted_links;
 mod error;
 mod hide;
 mod operator;

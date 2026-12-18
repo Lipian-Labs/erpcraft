@@ -4,13 +4,15 @@
 //! The caller passes the record as it was and as it is ([`erpcraft_core::audit::Event`]); the
 //! diff, the record name the row may keep and the JSON are all worked out here, so no caller can
 //! write a sensitive field or a personal value by building the changes itself. The database sets
-//! the id and the time.
+//! the id and the time. A delete's row also keeps the ids of the record's links
+//! (`deleted_links`), so the change feed can still decide who may see it.
 
 use erpcraft_auth::{AgentKeyId, TenantId, UserId};
 use erpcraft_core::audit::{Diff, Event};
 use erpcraft_meta::{MAX_IDENTIFIER_LENGTH, Schema};
 use sqlx::PgConnection;
 
+use crate::deleted_links::deleted_link_ids;
 use crate::error::AuditLogError;
 
 /// Who acted.
@@ -47,15 +49,15 @@ pub struct Entry<'a> {
 
 const INSERT: &str = "INSERT INTO audit_log \
      (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes, \
-      agent_key_id) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9) RETURNING id";
+      link_ids, agent_key_id) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10) RETURNING id";
 
-/// As [`INSERT`], with the operating-system account `$9` of the operator who acted in place of the
-/// agent key, which an operator's row never has.
+/// As [`INSERT`], with the operating-system account `$10` of the operator who acted in place of
+/// the agent key, which an operator's row never has.
 const INSERT_BY_OPERATOR: &str = "INSERT INTO audit_log \
      (tenant_id, record_type, record_id, record_name, operation, user_id, system_actor, changes, \
-      os_user) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9) RETURNING id";
+      link_ids, os_user) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10) RETURNING id";
 
 /// Writes the audit row for `entry` on `conn`, and returns its id, or `None` when the event is a
 /// change that changed nothing (no row is written). Call it inside the transaction that makes
@@ -95,6 +97,7 @@ pub(crate) async fn write_row(
     };
     let (user_id, system_actor) = actor_columns(entry.actor)?;
     let changes = serde_json::to_string(&changes)?;
+    let link_ids = deleted_link_ids(diff.record_type(), &entry.event);
     let statement = if os_user.is_some() { INSERT_BY_OPERATOR } else { INSERT };
     let row = sqlx::query_scalar(statement)
         .bind(entry.tenant.0)
@@ -104,7 +107,8 @@ pub(crate) async fn write_row(
         .bind(entry.event.operation().as_str())
         .bind(user_id)
         .bind(system_actor)
-        .bind(changes);
+        .bind(changes)
+        .bind(link_ids);
     let row = match os_user {
         Some(os_user) => row.bind(os_user),
         None => row.bind(entry.agent.map(|key| key.0)),

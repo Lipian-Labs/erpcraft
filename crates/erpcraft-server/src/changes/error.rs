@@ -23,6 +23,9 @@ pub(crate) enum FeedError {
     /// An audit row's `changes` is not the JSON erpcraft-audit writes.
     #[error("an audit row's changes are not the expected JSON")]
     Changes(#[source] serde_json::Error),
+    /// A delete's audit row holds link ids that are not a JSON object.
+    #[error("an audit row's link ids are not the expected JSON")]
+    LinkIds(#[source] serde_json::Error),
     /// An audit row's time could not be written in ISO 8601.
     #[error("an audit row's time could not be written")]
     Time(#[source] ServerError),
