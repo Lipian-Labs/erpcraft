@@ -77,4 +77,3 @@ On Linux the window opens on Wayland if `WAYLAND_DISPLAY` is set, else on X11 if
 - The browser build and the control surface for an agent (#67).
 - Child tables, as in `erpcraft-ui`.
 - Packaging (an installer, a desktop entry, an icon).
-- A QR code for the two-factor set-up: the secret is typed into the app by hand, or the `otpauth://` address pasted.

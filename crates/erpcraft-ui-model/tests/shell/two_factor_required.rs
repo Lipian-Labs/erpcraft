@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::support::{
     WAYS, Way, act, all_rights, answer, app_secret, at_acme_form, at_company_list, at_home,
     at_two_factor, company_summary, enabled, fail, filled_sign_in, invoke, notice_of, off, on,
-    only, open, recovery_codes, refused, send_code, set, settings_summary, setting_up, signed_in,
+    only, open, recovery_codes, refused, send_code, set, setting_up, settings_summary, signed_in,
     value_of,
 };
 
@@ -76,10 +76,8 @@ fn homes_first_read_refused_lands_on_the_two_factor_screen() {
     ] {
         assert!(notice.text.contains(said), "{}", notice.text);
     }
-    let actions = vec![
-        act(Action::SetUpTwoFactor, "Set up", false),
-        act(Action::SignOut, "Sign out", true),
-    ];
+    let actions =
+        vec![act(Action::SetUpTwoFactor, "Set up", false), act(Action::SignOut, "Sign out", true)];
     assert_eq!(shell.snapshot().actions, actions);
 }
 
