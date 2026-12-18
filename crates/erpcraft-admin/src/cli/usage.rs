@@ -57,7 +57,8 @@ Usage:
       whether a user of the tenant has that email. Reads ERPCRAFT_SECRETS_DIR as the server does
       and changes nothing; exits 1 when sign-in could not work.
   erpcraft-admin sign-in-provider show --tenant <name>
-      The provider's or directory's settings; never a secret, only the names it is found by.
+      The provider's or directory's settings; never a secret, only the names it is found by. Last,
+      whom two-factor sign-in is required of, also when there is no provider.
   erpcraft-admin sign-in-provider remove --tenant <name>
       Removes the provider or directory. Refused while password sign-in is off. Every link goes
       with it.
@@ -79,6 +80,12 @@ Usage:
       lets their account alone be linked: use it where people may change their own mail. To tie a user to another account, remove their link first.
   erpcraft-admin sign-in-link remove --tenant <name> --email <email>
       The account no longer signs the user in, and the sessions it started end.
+  erpcraft-admin two-factor-sign-in require --tenant <name> --for nobody|administrators|everyone
+      Whom the tenant requires two-factor sign-in of: nobody (the default), its administrators
+      (users with the System Manager role) or everyone. A person it covers whose two-factor
+      sign-in is off may sign in with their password and do nothing but turn it on, and can't
+      turn it off. Someone who signs in only through an OpenID Connect provider is not covered.
+      `sign-in-provider show` shows it.
   erpcraft-admin --help
   erpcraft-admin --version
 

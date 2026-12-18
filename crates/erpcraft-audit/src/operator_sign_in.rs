@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`record_sign_in_change_by_operator`]: one row in `security_events` for a change an
 //! [`Operator`] made to how a tenant's users sign in (#102): its provider, whether passwords may
-//! be used, its local administrators, and the opening or removal of a user's link.
+//! be used, its local administrators, the opening or removal of a user's link, and whom it
+//! requires two-factor sign-in of (#23).
 //!
 //! Only the tables' owner may make such a change, so only an operator's row can say it was made
 //! (`erpcraft-db`'s `migrations/20261225090000_sign_in_providers.sql`). The one event of this kind
 //! that is nobody's here is `provider_link_made`: the user's own sign-in makes the link, and
 //! erpcraft-auth writes the row in that transaction.
 
-use erpcraft_auth::{TenantId, UserId};
+use erpcraft_auth::{TenantId, TwoFactorRule, UserId};
 use sqlx::PgConnection;
 
 use crate::error::AuditLogError;
@@ -48,6 +49,8 @@ pub enum SignInChange<'change> {
     LinkOpened(UserId),
     /// A user's link, or their open window, was removed.
     LinkRemoved(UserId),
+    /// The tenant requires two-factor sign-in of these people now.
+    TwoFactorRequired(TwoFactorRule),
 }
 
 impl<'change> SignInChange<'change> {
@@ -64,6 +67,9 @@ impl<'change> SignInChange<'change> {
             Self::LocalAdminRemoved(_) => "local_admin_removed",
             Self::LinkOpened(_) => "provider_link_opened",
             Self::LinkRemoved(_) => "provider_link_removed",
+            Self::TwoFactorRequired(TwoFactorRule::Nobody) => "two_factor_required_nobody",
+            Self::TwoFactorRequired(TwoFactorRule::Administrators) => "two_factor_required_admins",
+            Self::TwoFactorRequired(TwoFactorRule::Everyone) => "two_factor_required_everyone",
         }
     }
 
@@ -125,5 +131,21 @@ mod tests {
         assert_eq!((added.user(), added.issuer()), (Some(UserId(7)), None));
         let off = SignInChange::PasswordSignInOff;
         assert_eq!((off.user(), off.issuer()), (None, None));
+    }
+
+    #[test]
+    fn each_two_factor_rule_has_its_event_about_the_whole_tenant() {
+        let events: Vec<&str> = TwoFactorRule::ALL
+            .into_iter()
+            .map(|rule| SignInChange::TwoFactorRequired(rule).as_str())
+            .collect();
+        let expected = [
+            "two_factor_required_nobody",
+            "two_factor_required_admins",
+            "two_factor_required_everyone",
+        ];
+        assert_eq!(events, expected);
+        let everyone = SignInChange::TwoFactorRequired(TwoFactorRule::Everyone);
+        assert_eq!((everyone.user(), everyone.issuer()), (None, None));
     }
 }
