@@ -9,6 +9,7 @@ use erpcraft_api::{ApiError, ClientMessage, ErrorCode, ServerMessage};
 use tokio::sync::mpsc;
 
 use super::error::FeedError;
+use super::filter::BadFilter;
 
 /// A frame read from the client, as far as the feed cares.
 #[derive(Debug)]
@@ -230,6 +231,19 @@ pub(crate) fn single_record() -> ApiError {
         ErrorCode::BadRequest,
         "A single record type has one record and no id: subscribe to the record type.",
     )
+}
+
+/// A list of a single record type.
+pub(crate) fn single_list() -> ApiError {
+    ApiError::new(
+        ErrorCode::BadRequest,
+        "A single record type has one record and no list: subscribe to the record type.",
+    )
+}
+
+/// A list's filters refused.
+pub(crate) fn bad_filter(bad: BadFilter) -> ApiError {
+    ApiError::new(ErrorCode::BadRequest, bad.message())
 }
 
 /// The feed has no position yet (its database away since the server started).

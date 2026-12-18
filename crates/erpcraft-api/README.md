@@ -25,7 +25,8 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 |---|---|
 | `src/lib.rs` | Crate root: `Record`, the header names, re-exports |
 | `src/attachments.rs` | The attachment routes' shapes: `AttachmentInfo` (a file's metadata), `UploadQuery` (`?file_name=`), `ATTACHMENTS_SEGMENT`, `FILES_PATH` and `CONTENT_SEGMENT` |
-| `src/changes.rs` | The change feed's WebSocket messages: `ClientMessage`, `ServerMessage`, `Target`, `Change`, `Operation`, `FeedCursor` |
+| `src/changes.rs` | The change feed's WebSocket messages: `ClientMessage`, `ServerMessage`, `Target` (a record type, one record, or a list with filters), `Change` (with `left`, for a list), `Operation`, `FeedCursor` |
+| `src/feed_filter.rs` | A change-feed list's filters: `FieldFilter` (a field, `FilterOp` `eq`, `ne` or `in`, and a JSON value), `MAX_FILTERS`, `MAX_FILTER_VALUES` |
 | `src/envelope.rs` | `Envelope`, `Meta` |
 | `src/error.rs` | `ApiError`, `ErrorDetail`, `ErrorCode` (with the three second-factor codes) and its HTTP status |
 | `src/links.rs` | `LINKS_KEY`, the key of a record's and a row's link ids, and the rules a write follows for them |

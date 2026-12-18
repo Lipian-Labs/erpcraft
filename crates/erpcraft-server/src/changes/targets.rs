@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What a subscription watches: [`FeedRoutes`] turns the route path a client names
 //! (`companies`) into the record type the audit log names (`company`), from the same
-//! `erpcraft_meta::routes` the record routes are mounted from; [`Watch`] is a resolved target,
-//! matched against each row (and its path is the one events name).
+//! `erpcraft_meta::routes` the record routes are mounted from, with the fields a list
+//! subscription may filter on; [`Watch`] is a resolved target, matched against each row (and
+//! its path is the one events name).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use erpcraft_api::Target;
-use erpcraft_meta::{API_PREFIX, Schema, routes};
+use erpcraft_meta::{API_PREFIX, FieldKind, RecordType, Schema, routes};
 
+use super::filter::{BadFilter, Filter, check_filters};
 use super::row::FeedRow;
 use crate::app::StartError;
 
@@ -19,6 +21,9 @@ struct RouteEntry {
     record_type: String,
     /// Whether it is a single record type (one record per tenant, no id).
     single: bool,
+    /// The fields a list subscription may filter on: every field but table fields and
+    /// sensitive ones.
+    filterable: BTreeSet<String>,
 }
 
 /// Route paths to record types, for every record type with routes.
@@ -38,6 +43,8 @@ pub(crate) struct Watch {
     pub(crate) single: bool,
     /// One record only, by id; `None` for every record of the type.
     pub(crate) record_id: Option<i64>,
+    /// A list subscription's filters, checked; empty for every other.
+    pub(crate) filters: Vec<Filter>,
 }
 
 /// Why a target can't be watched.
@@ -47,6 +54,10 @@ pub(crate) enum Unwatchable {
     UnknownPath,
     /// A single record type's one record has no id; its record type is watched instead.
     SingleRecord,
+    /// A single record type has no list; its record type is watched instead.
+    SingleList,
+    /// A list's filters were refused.
+    BadFilter(BadFilter),
 }
 
 impl FeedRoutes {
@@ -63,7 +74,9 @@ impl FeedRoutes {
             let full = set.collection_path.as_deref().unwrap_or(&set.item_path);
             let path = route_path(full)
                 .ok_or_else(|| StartError::BadRoute(format!("{full}: outside {API_PREFIX}")))?;
-            let entry = RouteEntry { record_type: set.record_type.clone(), single };
+            let definition = schema.get(&set.record_type);
+            let filterable = definition.map(filterable_fields).unwrap_or_default();
+            let entry = RouteEntry { record_type: set.record_type.clone(), single, filterable };
             if table.by_path.insert(path.to_owned(), entry).is_some() {
                 return Err(StartError::BadRoute(format!("{full}: two record types")));
             }
@@ -74,21 +87,26 @@ impl FeedRoutes {
     /// The record type `target` watches.
     ///
     /// # Errors
-    /// [`Unwatchable`] for an unknown path or one record of a single record type.
+    /// [`Unwatchable`] for an unknown path, one record or a list of a single record type, or a
+    /// list's filters refused.
     pub(crate) fn resolve(&self, target: &Target) -> Result<Watch, Unwatchable> {
-        let (path, record_id) = match target {
-            Target::RecordType { path } => (path, None),
-            Target::Record { path, record_id } => (path, Some(*record_id)),
+        let entry = self.by_path.get(target.path()).ok_or(Unwatchable::UnknownPath)?;
+        let (record_id, filters) = match target {
+            Target::RecordType { .. } => (None, Vec::new()),
+            Target::Record { .. } if entry.single => return Err(Unwatchable::SingleRecord),
+            Target::Record { record_id, .. } => (Some(*record_id), Vec::new()),
+            Target::List { .. } if entry.single => return Err(Unwatchable::SingleList),
+            Target::List { filters, .. } => {
+                let checked = check_filters(filters, &entry.filterable);
+                (None, checked.map_err(Unwatchable::BadFilter)?)
+            }
         };
-        let entry = self.by_path.get(path).ok_or(Unwatchable::UnknownPath)?;
-        if entry.single && record_id.is_some() {
-            return Err(Unwatchable::SingleRecord);
-        }
         Ok(Watch {
-            path: path.clone(),
+            path: target.path().to_owned(),
             record_type: entry.record_type.clone(),
             single: entry.single,
             record_id,
+            filters,
         })
     }
 }
@@ -100,6 +118,15 @@ impl Watch {
             && row.record_type == self.record_type
             && self.record_id.is_none_or(|id| id == row.record_id)
     }
+}
+
+/// The fields of `record_type` a list may filter on: not a table field, not a sensitive one.
+fn filterable_fields(record_type: &RecordType) -> BTreeSet<String> {
+    record_type
+        .fields()
+        .filter(|field| !field.sensitive && !matches!(field.kind, FieldKind::Table { .. }))
+        .map(|field| field.name.clone())
+        .collect()
 }
 
 /// `full` without the API prefix and its slash (`/api/v1/companies` is `companies`).
@@ -149,6 +176,23 @@ mod tests {
         }
         let one = Target::Record { path: "tenant-settings".to_owned(), record_id: 1 };
         assert_eq!(routes.resolve(&one), Err(Unwatchable::SingleRecord));
+    }
+
+    #[test]
+    fn a_list_names_its_record_type_with_its_filters_checked() {
+        let routes = feed_routes();
+        let filters = vec![erpcraft_api::FieldFilter::eq("tax_id", "OPEN")];
+        let list = Target::List { path: "companies".to_owned(), filters };
+        let watch = routes.resolve(&list).unwrap();
+        assert_eq!((watch.record_type.as_str(), watch.record_id), ("company", None));
+        assert_eq!(watch.filters.len(), 1);
+        let roles = vec![erpcraft_api::FieldFilter::eq("roles", "x")];
+        let table = Target::List { path: "users".to_owned(), filters: roles };
+        assert_eq!(routes.resolve(&table), Err(Unwatchable::BadFilter(BadFilter::Field)));
+        let settings = Target::List { path: "tenant-settings".to_owned(), filters: Vec::new() };
+        assert_eq!(routes.resolve(&settings), Err(Unwatchable::SingleList));
+        let unknown = Target::List { path: "no-such-things".to_owned(), filters: Vec::new() };
+        assert_eq!(routes.resolve(&unknown), Err(Unwatchable::UnknownPath));
     }
 
     #[test]

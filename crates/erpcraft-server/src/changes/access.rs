@@ -4,21 +4,26 @@
 //! record routes read, so the feed decides exactly as they do. Under row-level security (#21) a
 //! check with no tenant set would see nothing.
 //!
-//! - Subscribing to a record type needs read on the type, as a list does (`allow_type` in
-//!   erpcraft-records: `RecordNeeded` counts as allowed, since every event is checked again).
+//! - Subscribing to a record type, or to a list of it, needs read on the type, as a list does
+//!   (`allow_type` in erpcraft-records: `RecordNeeded` counts as allowed, since every event is
+//!   checked again).
 //!   Subscribing to one record needs read on that record; a refusal reads as a missing record.
-//! - Each event is checked when it is sent: may the user read that record now? A deleted
-//!   record can't be checked, so its event goes only to users who may read every record of the
-//!   type, with no user permission narrowing it.
+//! - Each event is checked when it is sent: may the user read that record now? For a list
+//!   subscription the record is read through the record store, which decides the same and
+//!   gives the values its filters are matched against (`super::filter`).
+//! - A deleted record can't be read; `super::deleted` decides who sees its event.
 
+use erpcraft_api::{Operation, Record};
 use erpcraft_auth::Principal;
 use erpcraft_core::permissions::Refusal;
 use erpcraft_meta::PermissionType;
-use erpcraft_permissions::{PermissionError, RecordKey, Request, Subject, authorize, list_filter};
+use erpcraft_permissions::{PermissionError, RecordKey, Request, Subject, authorize};
 use erpcraft_records::{Key, RecordError, Scope};
 use sqlx::{Postgres, Transaction};
 
+use super::deleted::deleted_sight;
 use super::error::FeedError;
+use super::filter::Remains;
 use super::row::FeedRow;
 use super::targets::Watch;
 use crate::app::AppState;
@@ -73,19 +78,39 @@ pub(crate) async fn may_subscribe(
     }
 }
 
-/// May `principal` see the event of `row` now?
+/// What a user may learn of one row now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Sight {
+    /// Nothing: they may not read the record, or it is gone.
+    Hidden,
+    /// They may read the record; its values, as they would read it, when they were asked for.
+    Readable(Option<Record>),
+    /// They may see that the record was deleted; what its audit row kept, when it was asked for.
+    Deleted(Option<Remains>),
+}
+
+/// What a row's check needs to know of the subscriptions it is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Needs {
+    /// They watch a single record type.
+    pub(crate) single: bool,
+    /// One of them has filters, so the record's values are wanted.
+    pub(crate) values: bool,
+}
+
+/// What `principal` may learn of `row` now.
 ///
 /// # Errors
 /// [`FeedError`] for a check that failed (not a refusal).
-pub(crate) async fn may_see(
+pub(crate) async fn sight(
     state: &AppState,
     principal: Principal,
-    (row, single): (&FeedRow, bool),
-) -> Result<bool, FeedError> {
+    (row, needs): (&FeedRow, Needs),
+) -> Result<Sight, FeedError> {
     let mut tx = begin_for(state, principal).await?;
-    let visible = check_visible(state, &mut tx, (principal, row, single)).await;
+    let sight = check_sight(state, &mut tx, (principal, row, needs)).await;
     tx.commit().await.map_err(FeedError::Database)?;
-    visible
+    sight
 }
 
 /// A read-only transaction for `principal`'s tenant.
@@ -96,28 +121,20 @@ async fn begin_for(
     begin_read_only(state.pool(), principal.tenant_id).await.map_err(FeedError::Database)
 }
 
-/// [`may_see`]'s check, in `tx`.
-async fn check_visible(
+/// [`sight`]'s check, in `tx`.
+async fn check_sight(
     state: &AppState,
     tx: &mut Transaction<'static, Postgres>,
-    (principal, row, single): (Principal, &FeedRow, bool),
-) -> Result<bool, FeedError> {
-    let schema = state.records().schema();
-    if single {
-        let scope = Scope { principal, agent: None, record_type: &row.record_type };
-        return match state.records().read(tx, scope, Key::Single).await {
-            Ok(_) => Ok(true),
-            Err(RecordError::Refused(_) | RecordError::NotFound) => Ok(false),
-            Err(error) => Err(FeedError::Records(error)),
-        };
+    (principal, row, needs): (Principal, &FeedRow, Needs),
+) -> Result<Sight, FeedError> {
+    if needs.single {
+        return read_record(state, tx, (principal, row, Key::Single)).await;
     }
-    if row.operation == erpcraft_api::Operation::Delete {
-        let listed = list_filter(tx, schema, (principal, &row.record_type, 1)).await;
-        return match listed {
-            Ok(filter) => Ok(filter.is_whole_tenant()),
-            Err(PermissionError::Refused(_)) => Ok(false),
-            Err(error) => Err(FeedError::Permission(error)),
-        };
+    if row.operation == Operation::Delete {
+        return deleted_sight(state, tx, (principal, row, needs.values)).await;
+    }
+    if needs.values {
+        return read_record(state, tx, (principal, row, Key::Id(row.record_id))).await;
     }
     let request = Request {
         principal,
@@ -125,9 +142,24 @@ async fn check_visible(
         operation: PermissionType::Read,
         subject: Subject::Stored(RecordKey::Id(row.record_id)),
     };
-    match authorize(tx, schema, &request).await {
-        Ok(()) => Ok(true),
-        Err(PermissionError::Refused(_) | PermissionError::NotFound) => Ok(false),
+    match authorize(tx, state.records().schema(), &request).await {
+        Ok(()) => Ok(Sight::Readable(None)),
+        Err(PermissionError::Refused(_) | PermissionError::NotFound) => Ok(Sight::Hidden),
         Err(error) => Err(FeedError::Permission(error)),
+    }
+}
+
+/// The record `key` names, read through the record store as the user would read it: its values,
+/// or hidden when the store refuses it or it is gone.
+async fn read_record(
+    state: &AppState,
+    tx: &mut Transaction<'static, Postgres>,
+    (principal, row, key): (Principal, &FeedRow, Key<'_>),
+) -> Result<Sight, FeedError> {
+    let scope = Scope { principal, agent: None, record_type: &row.record_type };
+    match state.records().read(tx, scope, key).await {
+        Ok(stored) => Ok(Sight::Readable(Some(stored.record))),
+        Err(RecordError::Refused(_) | RecordError::NotFound) => Ok(Sight::Hidden),
+        Err(error) => Err(FeedError::Records(error)),
     }
 }

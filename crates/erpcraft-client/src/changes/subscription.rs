@@ -133,6 +133,7 @@ mod tests {
             operation: Operation::Change,
             fields: vec!["abbr".to_owned()],
             at: "2026-12-11T10:00:00Z".to_owned(),
+            left: false,
         })
     }
 
