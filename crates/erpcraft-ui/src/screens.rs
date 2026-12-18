@@ -108,7 +108,8 @@ impl Screens {
     }
 
     /// Enter in an input: on the sign-in form it sends the form, with the directory when the
-    /// form offers that enabled, else with the password.
+    /// form offers that enabled, else with the password; at a two-factor sign-in's code step,
+    /// the code, the way the form offers.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.model.snapshot();
         if snapshot.route == Route::SignIn {
@@ -149,11 +150,16 @@ impl Render for Screens {
 }
 
 /// What Enter does on the sign-in form: the directory's button when it is drawn enabled (the
-/// user name and password are filled), otherwise the password's, as before directories.
+/// user name and password are filled), otherwise the password's, as before directories. At the
+/// code step of a two-factor sign-in only one of the two is listed (as Continue, sending the
+/// code the way the password went): that one, enabled or not, so a code not filled yet is
+/// refused as the form's own action rather than as one it does not offer.
 fn enter_action(actions: &[ActionState]) -> Action {
+    let is_listed = |action: Action| actions.iter().any(|state| state.action == action);
     let has_directory =
         actions.iter().any(|state| state.action == Action::SignInWithDirectory && state.enabled);
-    if has_directory { Action::SignInWithDirectory } else { Action::SignIn }
+    let only_directory = is_listed(Action::SignInWithDirectory) && !is_listed(Action::SignIn);
+    if has_directory || only_directory { Action::SignInWithDirectory } else { Action::SignIn }
 }
 
 /// The value `snapshot` shows for the field `name`, if it has one.

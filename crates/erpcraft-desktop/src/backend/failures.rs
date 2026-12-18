@@ -226,6 +226,37 @@ mod tests {
         assert_eq!(sign_in_failure(&http(502)), Failure::Unreachable);
     }
 
+    /// The two refusals of a sign-in for its second factor: both `401`, as an expired session's
+    /// is, and neither ever read as one.
+    fn second_factor_refusals() -> [ClientError; 2] {
+        [
+            api_error(401, ErrorCode::SecondFactorRequired),
+            api_error(401, ErrorCode::SecondFactorInvalid),
+        ]
+    }
+
+    #[test]
+    fn a_sign_in_refused_for_its_second_factor_is_the_forms() {
+        for (cause, code) in second_factor_refusals()
+            .into_iter()
+            .zip([ErrorCode::SecondFactorRequired, ErrorCode::SecondFactorInvalid])
+        {
+            assert_eq!(sign_in_failure(&cause), refused(code), "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_factor_refusal_is_never_an_expired_session() {
+        for cause in second_factor_refusals() {
+            assert!(!needs_refresh(&cause), "{cause:?}");
+            let code = cause.code().unwrap();
+            for kind in [Kind::Read, Kind::Write] {
+                assert_eq!(call_failure(&cause, kind), refused(code), "{cause:?}");
+            }
+            assert_eq!(refresh_failure(&cause), refused(code), "{cause:?}");
+        }
+    }
+
     #[test]
     fn a_refresh_that_needs_a_new_sign_in_signs_out() {
         for cause in [

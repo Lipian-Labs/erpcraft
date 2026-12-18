@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The sign-in form: tenant, email and password. Each holds exactly what was last sent, with an
-//! error when it is not text or too long. The password is held only until the form is sent: it
-//! moves into the request, and it is never in a snapshot or in `Debug` output. The tenant's name
+//! error when it is not text or too long. The password field is emptied when the form is sent:
+//! the password moves into the request (a copy waits for the answer, in case a code is asked
+//! for, below), and it is never in a snapshot or in `Debug` output. The tenant's name
 //! is sent without white space at either end: the server names a tenant by its exact bytes, and
 //! whoever runs the shell keeps the name as sent for every later request.
 //!
@@ -18,6 +19,13 @@
 //! password" goes on using the same two fields. The password is emptied when either is sent, so
 //! it is gone whatever the answer; a refusal, "not linked", the rate limit and "unavailable" each
 //! have their own text.
+//!
+//! A person with two-factor sign-in on (#23) is asked for a code after a right password, with
+//! either button: the form then shows only the code field until the code signs them in or they
+//! cancel (`sign_in/code.rs`). For that, the form keeps a copy of what it sent until the answer
+//! comes, and past that only while it asks for the code.
+
+mod code;
 
 use erpcraft_api::FieldKind;
 use serde_json::Value;
@@ -33,6 +41,7 @@ use super::screen::{Next, Screen};
 use super::status::{Ask, Purpose, Status};
 use super::text;
 use super::value_check::{Issue, check, is_filled};
+use code::{CODE, SecondFactor, Way};
 
 /// The tenant field's name.
 pub(super) const TENANT: &str = "tenant";
@@ -64,7 +73,7 @@ const EMAIL_SPEC: Spec =
 const PASSWORD_SPEC: Spec =
     Spec { name: PASSWORD, label: text::PASSWORD_LABEL, max_length: PASSWORD_MAX_LENGTH };
 
-/// A password as typed. Its `Debug` shows nothing of it.
+/// A secret as typed: a password, or a second factor's code. Its `Debug` shows nothing of it.
 #[derive(Default)]
 struct Secret(Value);
 
@@ -103,6 +112,9 @@ pub(super) struct SignInScreen {
     known: Option<Known>,
     /// The question still out, if any; the screen is not busy for it.
     lookup: Option<Lookup>,
+    /// The password or directory sign-in out, and the code step once the server asks for a
+    /// code; `None` with the three fields shown and nothing of the kind out.
+    second: Option<SecondFactor>,
     pub(super) status: Status,
 }
 
@@ -114,22 +126,12 @@ impl SignInScreen {
         screen
     }
 
-    /// What the form shows.
+    /// What the form shows: its three fields, or the code step's one.
     pub(super) fn snapshot(&self) -> Snapshot {
-        let email_label =
-            if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
-        let password_spec = Spec { max_length: self.password_max_length(), ..PASSWORD_SPEC };
-        let password = field(&password_spec, &self.password.0);
-        let fields = vec![
-            field(&TENANT_SPEC, &self.tenant),
-            FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
-            FieldState {
-                value: Value::Null,
-                secret: true,
-                error: password.error.clone().or_else(|| self.password_bytes_error()),
-                ..password
-            },
-        ];
+        let fields = match self.code_step() {
+            Some(step) => step.fields(),
+            None => self.form_fields(),
+        };
         Snapshot {
             route: Route::SignIn,
             title: text::SIGN_IN_TITLE.to_owned(),
@@ -141,12 +143,35 @@ impl SignInScreen {
         }
     }
 
+    /// The three fields: tenant, email (or user name, for a directory) and password, whose
+    /// value is never shown.
+    fn form_fields(&self) -> Vec<FieldState> {
+        let email_label =
+            if self.has_directory() { text::EMAIL_OR_USER_NAME_LABEL } else { text::EMAIL_LABEL };
+        let password_spec = Spec { max_length: self.password_max_length(), ..PASSWORD_SPEC };
+        let password = field(&password_spec, &self.password.0);
+        vec![
+            field(&TENANT_SPEC, &self.tenant),
+            FieldState { label: email_label.to_owned(), ..field(&EMAIL_SPEC, &self.email) },
+            FieldState {
+                value: Value::Null,
+                secret: true,
+                error: password.error.clone().or_else(|| self.password_bytes_error()),
+                ..password
+            },
+        ]
+    }
+
     /// Sign in, enabled once all three fields hold text that fits. With a provider known for
     /// the tenant in the field, also "Sign in with <provider>", first when only local
     /// administrators may use a password: through the browser, always enabled, or with the
-    /// directory, enabled as the password's is. Cancel while the browser is out.
+    /// directory, enabled as the password's is. Cancel while the browser is out. At the code
+    /// step, Continue and Cancel.
     pub(super) fn actions(&self) -> Vec<ActionState> {
         let busy = self.status.busy();
+        if let Some(step) = self.code_step() {
+            return step.actions(busy);
+        }
         let is_filled = self.credentials().is_some();
         let password = offer(Action::SignIn, is_filled, busy);
         let mut actions = match self.provider() {
@@ -176,9 +201,12 @@ impl SignInScreen {
         actions
     }
 
-    /// Keeps `value` as one of the three fields, whatever it is (the shell has already refused a
-    /// value over the cap).
+    /// Keeps `value` as one of the three fields, or as the code at the code step, whatever it is
+    /// (the shell has already refused a value over the cap).
     pub(super) fn set_field(&mut self, name: &str, value: Value) -> Result<(), CommandError> {
+        if self.code_step().is_some() {
+            return self.set_code(name, value);
+        }
         let slot = match name {
             TENANT => &mut self.tenant,
             EMAIL => &mut self.email,
@@ -191,10 +219,13 @@ impl SignInScreen {
 
     /// The user left the field `name`: the tenant to ask about, when the tenant field names one,
     /// nothing is known or asked of that tenant yet, and no sign-in is out. Leaving any of the
-    /// three asks, so a question that failed is asked again as the user goes on.
+    /// three asks, so a question that failed is asked again as the user goes on. Leaving the
+    /// code field asks nothing.
     pub(super) fn leave_field(&self, name: &str) -> Result<Option<String>, CommandError> {
+        let at_code_step = self.code_step().is_some();
         match name {
-            TENANT | EMAIL | PASSWORD => {}
+            CODE if at_code_step => return Ok(None),
+            TENANT | EMAIL | PASSWORD if !at_code_step => {}
             _ => return Err(CommandError::NoSuchField(name.to_owned())),
         }
         let Some(tenant) = tenant_name(&self.tenant) else { return Ok(None) };
@@ -225,14 +256,18 @@ impl SignInScreen {
         }
     }
 
-    /// Sends the form, with the password or through the provider. The password leaves the
-    /// shell with the request, or is dropped (as the view drops it) for the provider.
+    /// Sends the form, with the password or through the provider, or the code at the code step.
+    /// The password field is emptied: for the provider the password is dropped (as the view
+    /// drops it); with the password or the directory a copy is kept until the answer says
+    /// whether a code is needed.
     pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
+        if self.code_step().is_some() {
+            return self.send_code(action).map(|ask| Next::Stay(Some(ask)));
+        }
         let ask = match action {
             Action::SignIn => {
                 let credentials = self.credentials().ok_or(CommandError::NotAvailable(action))?;
-                self.status.notice = None;
-                Ask::new(Purpose::SignIn, Request::SignIn(credentials))
+                self.send(Way::Password, credentials)
             }
             Action::SignInWithProvider => {
                 let tenant = self
@@ -241,6 +276,7 @@ impl SignInScreen {
                     .and_then(|_| tenant_name(&self.tenant))
                     .ok_or(CommandError::NotAvailable(action))?;
                 self.status.info(text::PROVIDER_WAITING);
+                self.second = None;
                 Ask::new(Purpose::ProviderSignIn, Request::ProviderSignIn { tenant })
             }
             Action::SignInWithDirectory => {
@@ -248,8 +284,7 @@ impl SignInScreen {
                     .directory_credentials()
                     .filter(|_| self.has_directory())
                     .ok_or(CommandError::NotAvailable(action))?;
-                self.status.notice = None;
-                Ask::new(Purpose::DirectorySignIn, Request::DirectorySignIn(credentials))
+                self.send(Way::Directory, credentials)
             }
             _ => return Err(CommandError::NotAvailable(action)),
         };
@@ -257,9 +292,22 @@ impl SignInScreen {
         Ok(Next::Stay(Some(ask)))
     }
 
-    /// Gives up the sign-in through the provider the form waits for: the form stops waiting, so
-    /// its answer is dropped. The number of the request given up, if one was out.
+    /// The request that signs in `way` with `credentials`, keeping a copy of them in case the
+    /// server asks for a code.
+    fn send(&mut self, way: Way, credentials: Credentials) -> Ask {
+        self.status.notice = None;
+        self.second = Some(SecondFactor::sent(way, &credentials));
+        way.ask(credentials)
+    }
+
+    /// At the code step, goes back to the three fields, dropping what was held. Otherwise gives
+    /// up the sign-in through the provider the form waits for: the form stops waiting, so its
+    /// answer is dropped. The number of the request given up, if one was out.
     pub(super) fn cancel(&mut self) -> Option<RequestId> {
+        if self.code_step().is_some() {
+            self.leave_code_step();
+            return None;
+        }
         if !self.waiting_for_browser() {
             return None;
         }
@@ -268,8 +316,12 @@ impl SignInScreen {
         Some(waiting.id)
     }
 
-    /// Reads the answer to a sign-in or the sign-out.
+    /// Reads the answer to a sign-in or the sign-out. What concerns the second factor is read
+    /// first; an answer that brings the three fields back is then read as before.
     pub(super) fn answer(&mut self, purpose: Purpose, outcome: Result<Answer, Failure>) -> Next {
+        let is_password = matches!(purpose, Purpose::SignIn | Purpose::DirectorySignIn);
+        let outcome = if is_password { self.second_factor_answer(outcome) } else { Some(outcome) };
+        let Some(outcome) = outcome else { return Next::Stay(None) };
         match (purpose, outcome) {
             (
                 Purpose::SignIn | Purpose::ProviderSignIn | Purpose::DirectorySignIn,
@@ -323,6 +375,7 @@ impl SignInScreen {
             tenant: tenant_name(&self.tenant)?,
             email: filled_text(&self.email, EMAIL_MAX_LENGTH)?,
             password: filled_text(&self.password.0, password_max_length)?,
+            code: None,
         })
     }
 

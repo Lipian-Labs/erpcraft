@@ -330,8 +330,8 @@ pub struct Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
 
-/// What the sign-in form sends. `Debug` never prints the password, and the type has no serde
-/// form, so it cannot be written anywhere by accident.
+/// What the sign-in form sends. `Debug` never prints the password or the code, and the type has
+/// no serde form, so it cannot be written anywhere by accident.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     /// The tenant's name, without white space at either end.
@@ -340,6 +340,10 @@ pub struct Credentials {
     pub email: String,
     /// The password as typed.
     pub password: String,
+    /// The second factor's code (from the authenticator app, or a recovery code), without white
+    /// space at either end: `None` until the server answers `SECOND_FACTOR_REQUIRED`, then the
+    /// same sign-in is sent again with it.
+    pub code: Option<String>,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -365,7 +369,9 @@ pub enum RecordTarget {
 /// What an [`Effect`] asks for. Every one maps to one call of `erpcraft-client`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Sign in. The password is in the request and nowhere else in the shell afterwards.
+    /// Sign in. The password is in the request; the sign-in form keeps a copy, never shown,
+    /// only until the answer comes and then while it asks for a second factor's code
+    /// (`ErrorCode::SecondFactorRequired`), which it sends in the same request again.
     SignIn(Credentials),
     /// Which ways a tenant signs in: answered with [`Answer::SignInMethods`]. Asked while the
     /// user goes on typing; the screen does not wait for it.
@@ -383,7 +389,9 @@ pub enum Request {
     /// Sign in with the tenant's directory: the form's tenant, its second field (the directory
     /// user name, or an email, as typed: the `email` field here) and its password. Answered with
     /// [`Answer::SignedIn`], or [`Failure::Refused`] with the server's code: `UNAUTHENTICATED`,
-    /// `FORBIDDEN` (the account goes with no user), `NOT_FOUND`, `RATE_LIMITED`, `UNAVAILABLE`.
+    /// `FORBIDDEN` (the account goes with no user), `NOT_FOUND`, `RATE_LIMITED`, `UNAVAILABLE`,
+    /// and for a person with two-factor sign-in on `SECOND_FACTOR_REQUIRED` and
+    /// `SECOND_FACTOR_INVALID`, as for [`Request::SignIn`].
     DirectorySignIn(Credentials),
     /// Give up the [`Request::ProviderSignIn`] numbered `sign_in`: stop waiting for the
     /// browser, exchange no code, and end a session its exchange may already have made. The

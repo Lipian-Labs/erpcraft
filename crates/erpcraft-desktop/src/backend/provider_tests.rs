@@ -462,6 +462,7 @@ fn password_sign_in(id: u64) -> Effect {
         tenant: "acme".to_owned(),
         email: "admin@acme.test".to_owned(),
         password: "secret".to_owned(),
+        code: None,
     };
     effect(id, Request::SignIn(credentials))
 }
@@ -563,6 +564,7 @@ fn a_late_cancel_leaves_a_newer_directory_session_alone() {
         tenant: "acme".to_owned(),
         email: "ana".to_owned(),
         password: "secret".to_owned(),
+        code: None,
     };
     let directory = effect(2, Request::DirectorySignIn(credentials));
     assert_eq!(harness.run(directory), Ok(Answer::SignedIn));
