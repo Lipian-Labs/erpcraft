@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Setting two-factor sign-in up over the API as a person who signs in only through the tenant's
-//! directory, against a real Postgres and the fake directory: their directory user name and
-//! password are needed, and the directory checks them. Built only with
+//! directory, against a real Postgres and the fake directory: the status names the directory's
+//! password as the proof a set-up needs, their directory user name and password are needed, and
+//! the directory checks them. Built only with
 //! `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -18,6 +19,7 @@ use common::{Reply, User};
 use directory_setup::fake::FakeEntry;
 use directory_setup::{ANA, ANA_PASSWORD, BEA, BEA_ID, DirectoryStage};
 
+const STATUS: &str = "/api/v1/two-factor";
 const SETUP: &str = "/api/v1/two-factor/setup";
 /// The server's two-factor key, 32 bytes as `openssl rand -hex 32` writes them.
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -38,6 +40,7 @@ async fn a_person_without_a_password_here_needs_their_directory_one() {
     let ana = User { api_key: token, ..ana };
     sqlx::query("DELETE FROM user_passwords").execute(&stage.fixture.db.pool).await.unwrap();
 
+    let status = stage.fixture.call(&ana, (Method::GET, STATUS), None).await;
     let alone = set_up(&stage, &ana, json!({})).await;
     let wrong = json!({ "user_name": ANA, "current_password": "not the password" });
     let wrong = set_up(&stage, &ana, wrong).await;
@@ -47,6 +50,7 @@ async fn a_person_without_a_password_here_needs_their_directory_one() {
     let right = set_up(&stage, &ana, right).await;
     stage.finish().await;
 
+    assert_eq!(status.body["data"]["setup_proof"], "directory", "{status:?}");
     assert_eq!(alone.status, StatusCode::UNPROCESSABLE_ENTITY, "{alone:?}");
     let details = &alone.body["error"]["details"];
     assert_eq!(details[0]["field"], "user_name");

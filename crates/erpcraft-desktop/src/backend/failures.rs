@@ -168,7 +168,7 @@ pub(super) fn refresh_failure(cause: &ClientError) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use erpcraft_ui_model::{OneTimeCode, SetUpProof};
+    use erpcraft_ui_model::{OneTimeCode, SetUpProof, TwoFactorConfirm};
 
     use super::*;
 
@@ -360,7 +360,7 @@ mod tests {
         let proof = SetUpProof { user_name: None, current_password: Some("pw".to_owned()) };
         [
             Request::SetUpTwoFactor(proof),
-            Request::ConfirmTwoFactor(code()),
+            Request::ConfirmTwoFactor(TwoFactorConfirm { code: code(), setup_id: None }),
             Request::NewRecoveryCodes(code()),
             Request::TurnOffTwoFactor(code()),
         ]

@@ -33,10 +33,11 @@ pub use command::{Action, Command, CommandError};
 /// Re-exported from `erpcraft-api`: how a tenant signs in, and why a sign-in through its provider
 /// came back without a code; a stored record's version, as the server sends it (`ETag`) and a
 /// write states it (`If-Match`); and the signed-in person's two-factor state (on or off, the
-/// recovery codes left, whether the server can set it up or check a code from an app).
+/// recovery codes left, whether the server can set it up or check a code from an app, and which
+/// password a set-up needs).
 pub use erpcraft_api::{
     ProviderSignInError, RecordVersion, SignInMethods, SignInProvider, SignInProviderKind,
-    TwoFactorStatus,
+    TwoFactorSetupProof, TwoFactorStatus,
 };
 pub use request::{
     Answer, ChangeKind, Credentials, Effect, Event, Failure, RecordTarget, Request, RequestId,
@@ -46,7 +47,9 @@ pub use snapshot::{
     ActionState, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState, SectionState,
     Snapshot, TableContent, TableState,
 };
-pub use two_factor::{OneTimeCode, RecoveryCodeList, SetUpProof, TwoFactorSecret};
+pub use two_factor::{
+    OneTimeCode, RecoveryCodeList, SetUpProof, TwoFactorConfirm, TwoFactorSecret,
+};
 
 /// A record's body: a JSON object, its fields as its record type defines them.
 pub type RecordBody = Map<String, Value>;

@@ -37,7 +37,7 @@ The shapes ERPCraft's HTTP API puts on the wire (#13), shared by `erpcraft-serve
 | `src/directory_sign_in.rs` | Signing in through a directory: its route's path and body, and the kind of provider the sign-in form shows (`browser` when an answer names none) |
 | `src/session.rs` | The sign-in routes' bodies, sign-in's with its optional second-factor `code` |
 | `src/tenant.rs` | `TENANT_HEADER` and the tenant name's form in it: `encode_tenant_name`, `decode_tenant_name` (percent-encoded UTF-8) and `InvalidTenantHeader`, with their tests |
-| `src/two_factor.rs` | Two-factor sign-in: the paths of its five routes and their bodies, `TwoFactorStatus`, `TwoFactorSetupRequest`, `TwoFactorSetup`, `TwoFactorCodeRequest` and `RecoveryCodes`; `Debug` shows no secret |
+| `src/two_factor.rs` | Two-factor sign-in: the paths of its five routes and their bodies, `TwoFactorStatus` (with `TwoFactorSetupProof`, left out by an older server), `TwoFactorSetupRequest`, `TwoFactorSetup` (with the set-up's id), `TwoFactorConfirmRequest` (the code and the id it confirms), `TwoFactorCodeRequest`, `RecoveryCodes` and `SETUP_ID_FIELD`, the field a replaced set-up's refusal names; `Debug` shows no secret and no set-up id |
 | `src/version.rs` | `RecordVersion` (made from a token, read from one strong entity tag or from JSON only when valid, written back as one), `InvalidVersion`, `ETAG_HEADER`, `IF_MATCH_HEADER` and `MAX_VERSION_LENGTH` |
 | `src/users.rs` | The user administration routes' bodies: `NewUserRequest`, `PasswordRequest` (the new password, and the current one a user changing their own must give), `UserType`, and the `PASSWORD_SEGMENT` and `DISABLE_SEGMENT` of their paths; `Debug` shows no password |
 

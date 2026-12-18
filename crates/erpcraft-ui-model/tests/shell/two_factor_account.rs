@@ -8,7 +8,7 @@
 use erpcraft_api::{ErrorCode, FieldKind};
 use erpcraft_ui_model::{
     Action, Answer, CommandError, Failure, FieldState, NoticeLevel, OneTimeCode, Request, Route,
-    Snapshot, TwoFactorStatus,
+    Snapshot, TwoFactorConfirm, TwoFactorStatus,
 };
 use serde_json::{Value, json};
 
@@ -246,7 +246,9 @@ fn the_first_code_turns_it_on_and_shows_the_recovery_codes_once() {
     for way in WAYS {
         let mut shell = setting_up(way);
         let sent = send_code(&mut shell, Action::ConfirmTwoFactor, TYPED_CODE);
-        assert_eq!(sent.request, Request::ConfirmTwoFactor(code()));
+        // A server that gave no set-up id is sent none, as before.
+        let confirm = TwoFactorConfirm { code: code(), setup_id: None };
+        assert_eq!(sent.request, Request::ConfirmTwoFactor(confirm));
         assert_eq!(enabled(&shell, Action::Cancel), Some(false), "not while the code is out");
         answer(&mut shell, sent.id.0, Answer::RecoveryCodes(recovery_codes()));
         let snapshot = shell.snapshot();

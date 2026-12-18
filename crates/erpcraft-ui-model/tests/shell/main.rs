@@ -21,4 +21,5 @@ mod two_factor_account;
 mod two_factor_account_moved;
 mod two_factor_account_safety;
 mod two_factor_required;
+mod two_factor_setup_proof;
 mod writes;

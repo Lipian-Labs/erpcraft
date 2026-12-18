@@ -106,7 +106,8 @@ impl Fixture {
         let code = two_factor_code(setup.secret_base32(), SystemClock.now()).expect("a code");
         let (code, key) = (code.as_str(), Some(key));
         let confirm = UseTwoFactor { principal, access_token, code, client_address, key };
-        self.auth.confirm_two_factor(confirm).await.expect("confirm the set-up");
+        let setup_id = Some(setup.setup_id());
+        self.auth.confirm_two_factor(confirm, setup_id).await.expect("confirm the set-up");
     }
 
     /// Why the access token of `tokens` is refused now.

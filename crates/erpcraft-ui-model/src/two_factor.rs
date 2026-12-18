@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The values the two-factor screen sends and is given: a code, what proves who sets the factor
-//! up, the secret for the authenticator app and the recovery codes. Each is a secret, so none
-//! has a serde form and the `Debug` of each shows nothing of it.
+//! up, the secret for the authenticator app (with its set-up's id), the code that confirms that
+//! set-up, and the recovery codes. Each holds a secret, so none has a serde form and the `Debug`
+//! of each shows nothing of it.
 
 /// A code from the authenticator app or a recovery code, as typed and without white space at
 /// either end. Its shape is the server's to judge. `Debug` shows nothing of it.
@@ -27,6 +28,19 @@ pub struct TwoFactorSecret {
     pub secret: String,
     /// The same secret as an `otpauth://totp/` address, for a QR code.
     pub otpauth_uri: String,
+    /// The set-up's id, which the confirm sends back so it finishes this set-up and no newer one;
+    /// `None` from a server that sends none.
+    pub setup_id: Option<String>,
+}
+
+/// The app's first code, and the id of the set-up it confirms (`None` when the server gave none,
+/// and then none is sent). `Debug` shows nothing of either.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TwoFactorConfirm {
+    /// The code as typed.
+    pub code: OneTimeCode,
+    /// The id of the set-up the screen shows ([`TwoFactorSecret::setup_id`]).
+    pub setup_id: Option<String>,
 }
 
 /// The recovery codes, shown once: each works once, in place of a code from the app. `Debug`
@@ -49,6 +63,12 @@ impl std::fmt::Debug for SetUpProof {
 impl std::fmt::Debug for TwoFactorSecret {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("TwoFactorSecret(..)")
+    }
+}
+
+impl std::fmt::Debug for TwoFactorConfirm {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TwoFactorConfirm(..)")
     }
 }
 
@@ -78,9 +98,17 @@ mod tests {
                 TwoFactorSecret {
                     secret: "secret-3".to_owned(),
                     otpauth_uri: "otpauth://totp/secret-4".to_owned(),
+                    setup_id: Some("secret-6".to_owned()),
                 }
             ),
             format!("{:?}", RecoveryCodeList(vec!["secret-5".to_owned()])),
+            format!(
+                "{:?}",
+                TwoFactorConfirm {
+                    code: OneTimeCode("secret-7".to_owned()),
+                    setup_id: Some("secret-8".to_owned()),
+                }
+            ),
         ];
         for text in shown {
             assert!(!text.contains("secret-"), "{text}");
