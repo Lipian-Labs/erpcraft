@@ -1,0 +1,29 @@
+---
+source: crates/erpcraft-meta/tests/alter_renames.rs
+expression: "alter_with(old, new, &options)"
+---
+ALTER TABLE "item" RENAME TO "goods";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_pkey" TO "goods_pkey";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_tenant_id_name_key" TO "goods_tenant_id_name_key";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_tenant_id_fkey" TO "goods_tenant_id_fkey";
+
+ALTER SEQUENCE "item_id_seq" RENAME TO "goods_id_seq";
+
+ALTER TABLE "goods" RENAME COLUMN "code" TO "sku";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_tenant_id_code_key" TO "goods_tenant_id_sku_key";
+
+ALTER TABLE "goods" RENAME CONSTRAINT "item_kind_check" TO "goods_kind_check";
+
+ALTER TABLE "goods" DROP CONSTRAINT "goods_kind_check";
+
+ALTER TABLE "goods" ALTER COLUMN "sku" TYPE VARCHAR(20);
+
+UPDATE "goods" SET "qty" = 0 WHERE "qty" IS NULL;
+
+ALTER TABLE "goods" ALTER COLUMN "qty" SET NOT NULL;
+
+ALTER TABLE "goods" ADD CHECK ("kind" IN ('A', 'B'));

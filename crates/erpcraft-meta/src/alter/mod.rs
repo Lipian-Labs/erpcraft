@@ -5,11 +5,18 @@
 //! newest definitions.
 
 mod columns;
+mod copy_fill;
 mod field_sql;
+mod kind_change;
+mod literal;
 mod names;
+mod option_use;
 mod options;
 mod plan;
+mod rename_sql;
+mod renames;
 mod tables;
 
-pub use options::{AlterOptions, DataLoss, Fill, FillValue, Literal};
+pub use literal::Literal;
+pub use options::{AlterOptions, DataLoss, Fill, FillValue, Rename};
 pub use plan::alter_tables;

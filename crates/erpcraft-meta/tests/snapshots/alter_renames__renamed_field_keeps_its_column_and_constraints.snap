@@ -1,0 +1,7 @@
+---
+source: crates/erpcraft-meta/tests/alter_renames.rs
+expression: "alter_with(old, new, &options)"
+---
+ALTER TABLE "item" RENAME COLUMN "code" TO "sku";
+
+ALTER TABLE "item" RENAME CONSTRAINT "item_tenant_id_code_key" TO "item_tenant_id_sku_key";

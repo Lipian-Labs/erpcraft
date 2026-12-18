@@ -1,0 +1,11 @@
+---
+source: crates/erpcraft-meta/tests/alter_renames.rs
+expression: "alter_with(old, new, &options)"
+---
+ALTER TABLE "item__rows" RENAME TO "item__lines";
+
+ALTER TABLE "item__lines" RENAME CONSTRAINT "item__rows_pkey" TO "item__lines_pkey";
+
+ALTER TABLE "item__lines" RENAME CONSTRAINT "item__rows_idx_check" TO "item__lines_idx_check";
+
+ALTER TABLE "item__lines" RENAME CONSTRAINT "item__rows_tenant_id_parent_fkey" TO "item__lines_tenant_id_parent_fkey";
