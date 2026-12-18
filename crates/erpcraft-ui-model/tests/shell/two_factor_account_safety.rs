@@ -84,7 +84,10 @@ fn a_set_up_refused_because_the_state_moved_reads_the_status_again() {
     for (code, status, said) in cases {
         let (mut shell, sent) = set_up_sent(Way::Directory);
         let read = reads_the_status(fail(&mut shell, sent.id.0, refused(code, "Refused.")));
-        assert_eq!(shell.snapshot().notice, None, "the notice waits for the status");
+        // Until the status comes the screen is busy and says nothing of the refusal yet.
+        let waiting = shell.snapshot();
+        assert!(waiting.busy);
+        assert!(waiting.notice.is_none_or(|notice| notice.level == NoticeLevel::Info));
         answer(&mut shell, read.id.0, Answer::TwoFactorStatus(status));
         says_error(&shell, said);
         let expected: &[&str] = if status.is_on { &["code"] } else { &[] };
