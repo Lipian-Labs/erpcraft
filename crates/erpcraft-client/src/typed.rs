@@ -9,7 +9,9 @@
 //! that version puts them back for each link still holding the name it was read under
 //! (`crate::links`), so a read-modify-write links to the records read even if one was renamed
 //! since. A write that states no version, or one older than the client remembers, sends names
-//! only, as before.
+//! only, as before. A link two reads at that version gave different ids for (linked records
+//! that exchanged names) refuses the write before anything is sent
+//! ([`ClientError::AmbiguousLink`], #93).
 
 use std::marker::PhantomData;
 
@@ -86,7 +88,8 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// Replaces one record with `body`, as [`Client::replace`].
     ///
     /// # Errors
-    /// As [`TypedRecords::create`] and [`Client::replace`].
+    /// As [`TypedRecords::create`] and [`Client::replace`]; [`ClientError::AmbiguousLink`],
+    /// with nothing sent, for a link the remembered reads at the stated version disagree on.
     pub async fn replace(
         &self,
         target: impl Into<WriteTarget<'_>>,
@@ -94,7 +97,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     ) -> Result<Written<T>, ClientError> {
         let target: WriteTarget<'_> = target.into();
         let mut record = to_record(body)?;
-        self.attach_links(target.expected, &mut record);
+        self.attach_links(target.expected, &mut record)?;
         self.written(self.client.replace(T::PATH, target, &record).await?)
     }
 
@@ -102,7 +105,8 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// only some fields.
     ///
     /// # Errors
-    /// As [`Client::update`]; [`ClientError::Convert`] when the answer does not read as `T`.
+    /// As [`Client::update`]; [`ClientError::Convert`] when the answer does not read as `T`;
+    /// [`ClientError::AmbiguousLink`] as for [`TypedRecords::replace`].
     pub async fn update(
         &self,
         target: impl Into<WriteTarget<'_>>,
@@ -110,7 +114,7 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     ) -> Result<Written<T>, ClientError> {
         let target: WriteTarget<'_> = target.into();
         let mut changes = changes.clone();
-        self.attach_links(target.expected, &mut changes);
+        self.attach_links(target.expected, &mut changes)?;
         self.written(self.client.update(T::PATH, target, &changes).await?)
     }
 
@@ -157,14 +161,15 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
     /// [`Client::replace_single_expecting`].
     ///
     /// # Errors
-    /// As [`TypedRecords::replace_single`].
+    /// As [`TypedRecords::replace_single`]; [`ClientError::AmbiguousLink`] as for
+    /// [`TypedRecords::replace`].
     pub async fn replace_single_expecting(
         &self,
         expected: Option<&RecordVersion>,
         body: &T,
     ) -> Result<Written<T>, ClientError> {
         let mut record = to_record(body)?;
-        self.attach_links(expected, &mut record);
+        self.attach_links(expected, &mut record)?;
         self.written(self.client.replace_single_expecting(T::PATH, expected, &record).await?)
     }
 
@@ -177,9 +182,19 @@ impl<T: ApiRecord> TypedRecords<'_, T> {
 
     /// Puts back into `record` the link ids of the record read at `expected`, when the write
     /// states a version the client remembers.
-    fn attach_links(&self, expected: Option<&RecordVersion>, record: &mut Record) {
-        if let Some(version) = expected {
-            self.client.link_memory().attach(ReadAt { path: T::PATH, version }, record);
+    ///
+    /// # Errors
+    /// [`ClientError::AmbiguousLink`] for a link with no single id at that version.
+    fn attach_links(
+        &self,
+        expected: Option<&RecordVersion>,
+        record: &mut Record,
+    ) -> Result<(), ClientError> {
+        match expected {
+            Some(version) => {
+                self.client.link_memory().attach(ReadAt { path: T::PATH, version }, record)
+            }
+            None => Ok(()),
         }
     }
 
