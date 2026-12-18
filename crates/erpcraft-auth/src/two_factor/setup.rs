@@ -17,7 +17,8 @@
 //!    screen that sent it showed a secret that is no longer the one a code would be checked
 //!    against. The id proves nothing by itself; the code is still checked. Then it confirms it
 //!    with that step taken, makes ten recovery codes, ends the user's other sessions (the one
-//!    that did it stays) and writes `two_factor_enabled`, all in one transaction. A wrong code is recorded and limited as at sign-in: somebody holding another
+//!    that did it stays) and writes `two_factor_enabled`, all in one transaction. A wrong code is
+//!    recorded and limited as at sign-in: somebody holding another
 //!    session of the user could otherwise guess at a set-up the user left open.
 
 use std::net::IpAddr;

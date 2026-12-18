@@ -191,10 +191,8 @@ fn the_confirm_sends_the_set_up_id_it_was_given() {
 
 #[test]
 fn a_replaced_set_up_reads_the_status_and_says_whether_the_factor_is_on() {
-    let cases = [
-        (off(), "still off", vec!["password"]),
-        (on(10), "now on with that one", vec!["code"]),
-    ];
+    let cases =
+        [(off(), "still off", vec!["password"]), (on(10), "now on with that one", vec!["code"])];
     for (status, said, shown) in cases {
         let mut shell = setting_up_with_id();
         let sent = send_code(&mut shell, Action::ConfirmTwoFactor, "123456");

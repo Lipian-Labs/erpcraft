@@ -47,7 +47,9 @@ pub use snapshot::{
     ActionState, ColumnState, FieldState, Notice, NoticeLevel, Route, RowState, SectionState,
     Snapshot, TableContent, TableState,
 };
-pub use two_factor::{OneTimeCode, RecoveryCodeList, SetUpProof, TwoFactorConfirm, TwoFactorSecret};
+pub use two_factor::{
+    OneTimeCode, RecoveryCodeList, SetUpProof, TwoFactorConfirm, TwoFactorSecret,
+};
 
 /// A record's body: a JSON object, its fields as its record type defines them.
 pub type RecordBody = Map<String, Value>;

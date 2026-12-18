@@ -176,9 +176,12 @@ async fn a_replaced_set_up_is_refused_as_a_conflict_and_spends_nothing() {
     let error = &refused.body["error"];
     assert_eq!(error["code"], "CONFLICT");
     assert!(error["message"].as_str().unwrap().contains("replaced"), "{error}");
-    assert_eq!(error["details"], json!([{
-        "field": "setup_id", "issue": "is not the set-up waiting to be confirmed"
-    }]));
+    assert_eq!(
+        error["details"],
+        json!([{
+            "field": "setup_id", "issue": "is not the set-up waiting to be confirmed"
+        }])
+    );
     // Nothing of the code or the secret comes back.
     assert!(!refused.body.to_string().contains(&code), "{refused:?}");
     assert_eq!(still_off, false);

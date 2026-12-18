@@ -147,10 +147,7 @@ async fn a_set_up_begun_before_set_ups_had_ids_confirms_only_without_one() {
     let session = f.sign_in_with_password(EMAIL).await.unwrap();
     let setup = f.begin_two_factor(&session, (Some(PASSWORD), &key())).await.unwrap();
     // As a row from before the migration: no id.
-    sqlx::query("UPDATE two_factor_secrets SET setup_id = NULL")
-        .execute(&f.db.pool)
-        .await
-        .unwrap();
+    sqlx::query("UPDATE two_factor_secrets SET setup_id = NULL").execute(&f.db.pool).await.unwrap();
     f.settle(setup.secret_base32());
     let code = f.code_at(setup.secret_base32(), 0);
     let named = f.confirm_setup(&session, (&code, Some(setup.setup_id()))).await;
