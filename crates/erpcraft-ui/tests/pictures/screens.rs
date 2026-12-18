@@ -148,8 +148,16 @@ fn form() -> Snapshot {
     snapshot
 }
 
+/// The two-factor set-up's address, as the server writes it.
+const OTPAUTH_URI: &str = concat!(
+    "otpauth://totp/ERPCraft:clerk%40acme.example",
+    "?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=ERPCraft",
+    "&algorithm=SHA1&digits=6&period=30",
+);
+
 /// The two-factor screen once the set-up has begun: the secret and its `otpauth://` address shown
-/// read-only, the app's first code still to type (so Turn on waits), and Cancel.
+/// read-only, the address drawn as a QR code too, the app's first code still to type (so Turn on
+/// waits), and Cancel.
 fn two_factor() -> Snapshot {
     let shown = |name: &str, label: &str, value: &str| FieldState {
         value: json!(value),
@@ -166,17 +174,20 @@ fn two_factor() -> Snapshot {
         busy: false,
         notice: Some(Notice {
             level: NoticeLevel::Info,
-            text: "Type the secret into your authenticator app, or paste the address, then enter the code it shows.".to_owned(),
+            text: "Scan the QR code with your authenticator app, or type the key into it, or give the app the address below. Then enter the six-digit code the app shows and choose Turn on.".to_owned(),
         }),
         sections: vec![SectionState {
             label: None,
             fields: vec![
-                shown("secret", "Secret", "JBSWY3DPEHPK3PXP"),
                 shown(
-                    "otpauth_uri",
-                    "Address for the app",
-                    "otpauth://totp/acme:clerk%40acme.example?secret=JBSWY3DPEHPK3PXP",
+                    "secret",
+                    "Key for your authenticator app",
+                    "JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP",
                 ),
+                FieldState {
+                    scannable: true,
+                    ..shown("otpauth_uri", "Address for your authenticator app", OTPAUTH_URI)
+                },
                 code,
             ],
         }],

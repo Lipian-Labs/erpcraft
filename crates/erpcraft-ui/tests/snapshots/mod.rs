@@ -23,6 +23,7 @@ pub fn field(name: &str, label: &str, kind: FieldKind) -> FieldState {
         read_only: false,
         secret: false,
         sensitive: false,
+        scannable: false,
         error: None,
     }
 }

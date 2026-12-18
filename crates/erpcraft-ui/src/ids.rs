@@ -30,6 +30,11 @@ pub fn field_error_id(name: &str) -> String {
     format!("field-error-{name}")
 }
 
+/// The id of the QR code drawn under the input of the `scannable` field `name`.
+pub fn field_qr_code_id(name: &str) -> String {
+    format!("field-qr-code-{name}")
+}
+
 /// The id of the toolbar button of `action`.
 pub fn action_id(action: Action) -> &'static str {
     match action {

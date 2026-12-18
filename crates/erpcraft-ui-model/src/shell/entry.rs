@@ -55,6 +55,7 @@ pub(super) fn code_field(value: &Value) -> FieldState {
         read_only: false,
         secret: false,
         sensitive: false,
+        scannable: false,
         error,
     }
 }

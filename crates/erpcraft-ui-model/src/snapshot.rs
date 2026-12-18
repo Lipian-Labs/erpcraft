@@ -115,6 +115,10 @@ pub struct FieldState {
     /// address, the recovery codes).
     #[serde(default)]
     pub sensitive: bool,
+    /// Whether the value is also drawn as a QR code for an authenticator app to scan (the
+    /// two-factor set-up's `otpauth://` address).
+    #[serde(default)]
+    pub scannable: bool,
     /// What is wrong with its value, if the form or the server said so. A form is not saved
     /// while a value it holds fails its field's type.
     pub error: Option<String>,
@@ -134,6 +138,7 @@ impl fmt::Debug for FieldState {
             .field("read_only", &self.read_only)
             .field("secret", &self.secret)
             .field("sensitive", &self.sensitive)
+            .field("scannable", &self.scannable)
             .field("error", &self.error)
             .finish()
     }
