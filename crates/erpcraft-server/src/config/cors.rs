@@ -113,15 +113,25 @@ fn checked_origin(text: &str) -> Result<String, InvalidOrigin> {
         return Err(invalid());
     }
     let authority = Authority::from_str(host_and_port).map_err(|_| invalid())?;
-    // The port is read here, not with `port_u16`: `Authority` takes digits past 65535.
-    let port = match authority.port() {
-        Some(port) => Some(port_number(port.as_str()).ok_or_else(invalid)?),
+    // The port is read from the text, not from `Authority`: it takes digits past 65535 and then
+    // answers that there is no port.
+    let port = match port_text(host_and_port) {
+        Some(digits) => Some(port_number(digits).ok_or_else(invalid)?),
         None => None,
     };
     if authority.host().is_empty() || port == Some(default_port) {
         return Err(invalid());
     }
     Ok(origin.to_owned())
+}
+
+/// What follows the host's last colon in `host_and_port`, if it has one: after the closing bracket
+/// of an IPv6 address, or after the last colon of a name or an IPv4 address.
+fn port_text(host_and_port: &str) -> Option<&str> {
+    match host_and_port.rsplit_once(']') {
+        Some((_, after)) => after.strip_prefix(':'),
+        None => host_and_port.rsplit_once(':').map(|(_, port)| port),
+    }
 }
 
 /// `digits` as a port: ASCII digits only (no sign, not empty), from 1 to 65535.
