@@ -11,12 +11,12 @@ use erpcraft_ui_model::{
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, Textarea, TextareaState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, Role, Stateful,
+    AnyElement, ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent, Role, Stateful,
     TestSupportExt as _, div,
 };
 use serde_json::Value;
@@ -115,18 +115,26 @@ impl<'frame> Painter<'frame> {
             })
     }
 
-    /// A field's input, picked by its type: a checkbox, a select, or a text input.
+    /// A field's input, picked by its type: a checkbox, a select, a text input, or a text area
+    /// for a read-only value of several lines. A read-only text input or area is drawn read-only,
+    /// not disabled, so its text can still be selected and copied (a secret to put in an app,
+    /// recovery codes to save); a checkbox or select that may not be changed is disabled.
     fn editor(&self, field: &FieldState, cx: &Context<Screens>) -> AnyElement {
-        let disabled = self.snapshot.busy || field.read_only || text::always_read_only(&field.kind);
+        let read_only = field.read_only || text::always_read_only(&field.kind);
+        let disabled = self.snapshot.busy || read_only;
         if text::editor_for(&field.kind) == Editor::Check {
             return checkbox(field, disabled, cx);
         }
         let id = field_id(&field.name);
         let name = text::accessible_name(&field.label, field.required);
         match self.widgets.widget(&field.name) {
-            Some(Widget::Line(input)) => {
-                Input::new(input).id(id).aria_label(name).disabled(disabled).into_any_element()
-            }
+            Some(Widget::Line(input)) => Input::new(input)
+                .id(id)
+                .aria_label(name)
+                .readonly(read_only)
+                .disabled(self.snapshot.busy && !read_only)
+                .into_any_element(),
+            Some(Widget::Lines(area)) => lines_view(area, id, name),
             Some(Widget::Choice(select)) => Select::new(select)
                 .id(id)
                 .accessibility_label(name)
@@ -140,6 +148,18 @@ impl<'frame> Painter<'frame> {
             None => div().into_any_element(),
         }
     }
+}
+
+/// A read-only value of several lines: a read-only text area, inside a frame that carries the
+/// field's id and accessible name (a text area takes no element id of its own).
+fn lines_view(area: &Entity<TextareaState>, id: String, name: String) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .test_support()
+        .aria_label(name.clone())
+        .child(Textarea::new(area).aria_label(name).readonly(true))
+        .into_any_element()
 }
 
 /// The screen's title.
@@ -293,13 +313,21 @@ fn cell(text: String) -> Div {
 
 /// The actions, in the snapshot's order; one that is not enabled is drawn disabled. Save is the
 /// primary button, and so is the first way of signing in the screen lists (the password, or the
-/// provider when the tenant puts it first).
+/// provider when the tenant puts it first), and the two-factor screen's sending actions.
 fn toolbar(actions: &[ActionState], cx: &Context<Screens>) -> Div {
     let first_sign_in = actions.iter().map(|state| state.action).find(|action| is_sign_in(*action));
     div().flex().gap_2().children(actions.iter().map(|state| {
-        let primary = state.action == Action::Save || Some(state.action) == first_sign_in;
+        let primary = state.action == Action::Save
+            || Some(state.action) == first_sign_in
+            || sends_two_factor(state.action);
         action_button(state, primary, cx)
     }))
+}
+
+/// Whether `action` sends the two-factor screen's form to set the factor up, confirm it or get
+/// new recovery codes. Turning it off is drawn as a danger, as Delete is.
+fn sends_two_factor(action: Action) -> bool {
+    matches!(action, Action::SetUpTwoFactor | Action::ConfirmTwoFactor | Action::NewRecoveryCodes)
 }
 
 /// Whether `action` signs in.
@@ -314,7 +342,7 @@ fn action_button(state: &ActionState, primary: bool, cx: &Context<Screens>) -> B
         .label(state.label.clone())
         .disabled(!state.enabled)
         .when(primary, |button| button.primary())
-        .when(action == Action::Delete, |button| button.danger())
+        .when(matches!(action, Action::Delete | Action::TurnOffTwoFactor), |button| button.danger())
         .on_click(cx.listener(move |screens, _: &ClickEvent, _, cx| {
             screens.dispatch(Command::Invoke { action }, cx);
         }))

@@ -46,5 +46,10 @@ pub fn action_id(action: Action) -> &'static str {
         Action::SignInWithProvider => "action-sign-in-with-provider",
         Action::Cancel => "action-cancel",
         Action::SignInWithDirectory => "action-sign-in-with-directory",
+        Action::TwoFactor => "action-two-factor",
+        Action::SetUpTwoFactor => "action-set-up-two-factor",
+        Action::ConfirmTwoFactor => "action-confirm-two-factor",
+        Action::NewRecoveryCodes => "action-new-recovery-codes",
+        Action::TurnOffTwoFactor => "action-turn-off-two-factor",
     }
 }

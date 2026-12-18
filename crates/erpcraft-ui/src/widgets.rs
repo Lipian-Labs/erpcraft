@@ -7,7 +7,9 @@
 //! A widget is made when its field first appears, made again when its field's kind or `secret`
 //! flag changes (a text input's masking is set when it is made), and all are dropped when the
 //! screen changes. When every field of the open screen gives way to others on the same screen
-//! (the sign-in form's code step, and Cancel back from it), the first new text input is focused.
+//! (the sign-in form's code step, and Cancel back from it, the two-factor screen's steps), the
+//! first new text input the user may type into is focused. A read-only value of several lines
+//! (the recovery codes) gets a read-only text area, made again when the field stops being one.
 //! Each widget remembers the value the model is known to hold for its field: the snapshot's
 //! value when the widget was made or last filled, and the snapshot's value right after each of
 //! the user's edits the model took. The snapshot's value is put into the widget whenever it
@@ -26,7 +28,7 @@ use std::collections::HashMap;
 use erpcraft_api::FieldKind;
 use erpcraft_ui_model::{FieldState, Route, Snapshot};
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::{InputEditsEvent, InputEvent, InputState};
+use gpui_kit::component::input::{InputEditsEvent, InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Subscription, Window};
@@ -38,10 +40,17 @@ use crate::text::{self, Editor, TextForm};
 /// The values of a choice, as the select widget holds them.
 pub(crate) type Choices = Vec<String>;
 
+/// The fewest and the most lines a read-only text area of several lines shows at once; past the
+/// most it scrolls. Ten recovery codes fit.
+const LINES_MIN_ROWS: usize = 2;
+const LINES_MAX_ROWS: usize = 12;
+
 /// A field's widget.
 pub(crate) enum Widget {
     /// A one-line text input.
     Line(Entity<InputState>),
+    /// A read-only text area for a value of several lines, its text selectable and copyable.
+    Lines(Entity<TextareaState>),
     /// A select among fixed values.
     Choice(Entity<SelectState<Choices>>),
 }
@@ -90,7 +99,8 @@ impl FieldWidgets {
     /// Makes, keeps or drops widgets so there is one for each field of `snapshot` that needs
     /// one, holding the snapshot's value. When the open screen's fields were all replaced by
     /// others (the sign-in form turning to its code step, and back), the first new text input
-    /// takes the focus, so the user types on without reaching for the mouse.
+    /// the user may type into takes the focus, so the user types on without reaching for the
+    /// mouse.
     pub(crate) fn sync(
         &mut self,
         snapshot: &Snapshot,
@@ -115,7 +125,10 @@ impl FieldWidgets {
             if let Some(held) = self.held.get_mut(&field.name) {
                 held.show(&field.value, window, cx);
             } else if let Some(held) = Held::new(field, window, cx) {
-                if should_focus && let Widget::Line(input) = &held.widget {
+                if should_focus
+                    && !field.read_only
+                    && let Widget::Line(input) = &held.widget
+                {
                     input.update(cx, |input, cx| input.focus(window, cx));
                     should_focus = false;
                 }
@@ -127,21 +140,24 @@ impl FieldWidgets {
 
 impl Held {
     /// Whether this widget, kept for the field `name`, still fits `field`: the same name, kind
-    /// and `secret` flag. A field that turns secret, or stops being one, needs a widget made
-    /// with the other masking. Another greatest length changes nothing of the widget, and must
+    /// and `secret` flag, and several lines or one. A field that turns secret, or stops being
+    /// one, needs a widget made with the other masking. Another greatest length changes nothing of the widget, and must
     /// not empty it: the password field's grows once the tenant is known to have a directory.
     fn is_for(&self, name: &str, field: &FieldState) -> bool {
         let is_same_kind = match (&field.kind, &self.kind) {
             (FieldKind::Data { .. }, FieldKind::Data { .. }) => true,
             (new, held) => new == held,
         };
-        field.name == name && is_same_kind && field.secret == self.secret
+        let is_lines = matches!(self.widget, Widget::Lines(_));
+        let is_same_shape = text::is_multi_line(field) == is_lines;
+        field.name == name && is_same_kind && field.secret == self.secret && is_same_shape
     }
 
     /// The widget for `field`, holding its value; `None` when its input is a checkbox.
     fn new(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> Option<Self> {
         match text::editor_for(&field.kind) {
             Editor::Check => None,
+            Editor::Line(_) if text::is_multi_line(field) => Some(lines(field, window, cx)),
             Editor::Line(_) => Some(line(field, window, cx)),
             Editor::Choice(_) => Some(choice(field, window, cx)),
         }
@@ -160,6 +176,10 @@ impl Held {
                     let text = text::shown_text(value);
                     input.update(cx, |input, cx| input.set_value(text.as_str(), window, cx));
                 }
+            }
+            Widget::Lines(area) => {
+                let text = text::lines_text(value);
+                area.update(cx, |area, cx| area.set_value(text.as_str(), window, cx));
             }
             Widget::Choice(select) => {
                 let index = match &self.kind {
@@ -221,6 +241,25 @@ fn line(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> H
         secret,
         known: field.value.clone(),
         _subscriptions: vec![edits, enter],
+    }
+}
+
+/// A read-only text area for `field`, a value of several lines: nothing typed into it is
+/// taken, so it sends nothing, but its text can be selected and copied (the recovery codes, to
+/// be saved).
+fn lines(field: &FieldState, window: &mut Window, cx: &mut Context<Screens>) -> Held {
+    let initial = text::lines_text(&field.value);
+    let area = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(LINES_MIN_ROWS, LINES_MAX_ROWS)
+            .default_value(initial)
+    });
+    Held {
+        widget: Widget::Lines(area),
+        kind: field.kind.clone(),
+        secret: false,
+        known: field.value.clone(),
+        _subscriptions: Vec::new(),
     }
 }
 
