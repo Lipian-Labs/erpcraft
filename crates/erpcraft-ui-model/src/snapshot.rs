@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What a drawing layer paints: the open screen's [`Snapshot`], its fields, rows and actions.
 
+use std::fmt;
+
 use erpcraft_api::FieldKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Action;
+
+/// What `Debug` prints in place of a value that must not be logged.
+const REDACTED: &str = "[redacted]";
 
 /// Which screen is open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,8 +85,9 @@ pub struct SectionState {
     pub fields: Vec<FieldState>,
 }
 
-/// One input and what it holds now.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One input and what it holds now. Its `Debug` output leaves the value out when the field is
+/// `secret` or `sensitive`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldState {
     /// The field's name: what [`Command::SetField`](crate::Command::SetField) names.
     pub name: String,
@@ -97,6 +103,7 @@ pub struct FieldState {
     /// set-up waits for its first code, and the recovery codes in the one state that shows them:
     /// they must be drawn to be copied. The screen drops them the moment that state is left
     /// (another state, Back, Sign out, a session that ended), and so does every later snapshot.
+    /// Those fields are `sensitive`.
     pub value: Value,
     /// Whether it must be filled before the form can be saved.
     pub required: bool,
@@ -104,9 +111,32 @@ pub struct FieldState {
     pub read_only: bool,
     /// Whether its text must not be shown as typed (a password).
     pub secret: bool,
+    /// Whether its value, though shown, must not be logged or printed (the two-factor secret, its
+    /// address, the recovery codes).
+    #[serde(default)]
+    pub sensitive: bool,
     /// What is wrong with its value, if the form or the server said so. A form is not saved
     /// while a value it holds fails its field's type.
     pub error: Option<String>,
+}
+
+impl fmt::Debug for FieldState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let is_hidden = self.secret || self.sensitive;
+        let value: &dyn fmt::Debug = if is_hidden { &REDACTED } else { &self.value };
+        formatter
+            .debug_struct("FieldState")
+            .field("name", &self.name)
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("value", value)
+            .field("required", &self.required)
+            .field("read_only", &self.read_only)
+            .field("secret", &self.secret)
+            .field("sensitive", &self.sensitive)
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 /// The rows of a list.

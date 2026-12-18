@@ -50,6 +50,8 @@ pub struct Shell {
     /// How the person signed in, from a successful sign-in until sign-out or the session's end:
     /// the two-factor screen sends what a set-up needs by it. No password.
     signed_in: Option<SignInWay>,
+    /// The sign-in request that began this session: a later request is this session's.
+    session_from: RequestId,
 }
 
 /// A save or delete whose form was left before its answer came.
@@ -82,6 +84,7 @@ impl Shell {
             history: Vec::new(),
             abandoned: VecDeque::new(),
             signed_in: None,
+            session_from: RequestId(0),
         }
     }
 
@@ -156,18 +159,24 @@ impl Shell {
         };
         let on_sign_in = matches!(self.screen, Screen::SignIn(_));
         if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
-            self.screen = Screen::SignIn(Box::new(SignInScreen::with_error(text::SESSION_ENDED)));
-            self.history.clear();
-            self.abandoned.clear();
-            self.signed_in = None;
-            return Vec::new();
+            return self.session_ended();
         }
         let way = self.sign_in_way(purpose, &outcome);
         let next = self.screen.answer(purpose, outcome);
         if way.is_some() {
             self.signed_in = way;
+            self.session_from = id;
         }
         self.follow(next)
+    }
+
+    /// The session ended: the sign-in form, saying so, and nothing kept of the session.
+    fn session_ended(&mut self) -> Vec<Effect> {
+        self.screen = Screen::SignIn(Box::new(SignInScreen::with_error(text::SESSION_ENDED)));
+        self.history.clear();
+        self.abandoned.clear();
+        self.signed_in = None;
+        Vec::new()
     }
 
     /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
@@ -179,7 +188,16 @@ impl Shell {
     /// every list of its record type is stale and the open one loads its first page again, and
     /// an open form of the same record (the same id, else the same name, or the single record)
     /// goes stale as for a change the feed announced. A late read changes nothing.
+    ///
+    /// One late answer always counts: [`Failure::SignedOut`] to a request this session made (a
+    /// read whose screen was left with Back) ends the session. One made before this session's
+    /// sign-in belongs to a session already over, and is dropped.
     fn late_answer(&mut self, id: RequestId, outcome: &Result<Answer, Failure>) -> Vec<Effect> {
+        let was_made = id.0 > self.session_from.0 && id.0 <= self.last_request;
+        let of_this_session = self.signed_in.is_some() && was_made;
+        if of_this_session && matches!(outcome, Err(Failure::SignedOut)) {
+            return self.session_ended();
+        }
         let Some(position) = self.abandoned.iter().position(|write| write.id == id) else {
             return Vec::new();
         };

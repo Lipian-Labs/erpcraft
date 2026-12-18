@@ -222,6 +222,7 @@ mod tests {
             required: false,
             read_only: true,
             secret: false,
+            sensitive: false,
             error: None,
         }
     }

@@ -36,7 +36,8 @@ fn code_field() -> FieldState {
 
 /// A read-only text field showing `value`.
 fn shown(name: &str, label: &str, value: &str) -> FieldState {
-    FieldState { value: json!(value), read_only: true, ..field(name, label, FieldKind::Text) }
+    let plain = field(name, label, FieldKind::Text);
+    FieldState { value: json!(value), read_only: true, sensitive: true, ..plain }
 }
 
 /// Signed in `way`, the factor on with `left` codes and the code typed.
@@ -352,7 +353,9 @@ fn turning_it_off_goes_to_off_with_a_notice() {
         let mut shell = at_two_factor(way, on(9));
         let sent = send_code(&mut shell, Action::TurnOffTwoFactor, TYPED_CODE);
         assert_eq!(sent.request, Request::TurnOffTwoFactor(code()));
-        assert_eq!(answer(&mut shell, sent.id.0, Answer::Done), vec![]);
+        let read = only(answer(&mut shell, sent.id.0, Answer::Done));
+        assert_eq!(read.request, Request::TwoFactorStatus);
+        assert_eq!(answer(&mut shell, read.id.0, Answer::TwoFactorStatus(off())), vec![]);
         let notice = notice_of(&shell);
         assert_eq!(notice.level, NoticeLevel::Info);
         assert!(notice.text.contains("now off"), "{}", notice.text);

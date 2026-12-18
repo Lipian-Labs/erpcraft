@@ -4,8 +4,10 @@
 //!
 //! It reads the person's status as it opens. Off, and with a server that can set it up, it asks
 //! for the password the person signs in with (the directory's, with the user name the sign-in
-//! sent, for a directory sign-in; nothing for a browser sign-in) and starts a set-up; the
-//! password moves into the request at once. The set-up shows the secret for the authenticator
+//! sent, for a directory sign-in; nothing for a browser sign-in) and starts a set-up. The server
+//! decides which password it needs from the account, not from how the person came in: when it
+//! asks for one the screen did not offer, the screen offers it and says so. The password
+//! moves into the request at once. The set-up shows the secret for the authenticator
 //! app (grouped in fours) and its `otpauth://` address, and the app's first code turns the
 //! factor on and gives the ten recovery codes, shown in that one state until the person says
 //! they saved them. On, a code (from the app or a recovery code) gets new recovery codes or turns
@@ -78,8 +80,14 @@ enum State {
 enum Follow {
     /// Say this, whatever the status (as an error).
     Say(&'static str),
+    /// A set-up whose outcome is not known: what to say depends on the status.
+    SetUpUnknown,
     /// A confirm whose outcome is not known: what to say depends on the status.
     ConfirmUnknown,
+    /// New recovery codes whose outcome is not known: what to say depends on the status.
+    NewCodesUnknown,
+    /// The factor was turned off: the status says what the server can do now.
+    TurnedOff,
 }
 
 /// The two-factor screen's state.
@@ -93,6 +101,9 @@ pub(super) struct TwoFactorScreen {
     password: Secret,
     /// The code field, in the set-up and while the factor is on.
     code: Secret,
+    /// Whether the server asked for a password the screen did not offer: someone who signed in
+    /// through the browser but also has a password the tenant takes.
+    asks_password: bool,
     /// What the status read out, or the next one, is for.
     follow: Option<Follow>,
     pub(super) status: Status,
@@ -105,6 +116,7 @@ pub(super) fn open(way: SignInWay) -> Next {
         state: State::Loading,
         password: Secret::default(),
         code: Secret::default(),
+        asks_password: false,
         follow: None,
         status: Status::default(),
     };
@@ -195,8 +207,10 @@ impl TwoFactorScreen {
             return None;
         }
         match &self.way {
-            SignInWay::Browser => Some(SetUpProof { user_name: None, current_password: None }),
-            SignInWay::Password => {
+            SignInWay::Browser if !self.asks_password => {
+                Some(SetUpProof { user_name: None, current_password: None })
+            }
+            SignInWay::Password | SignInWay::Browser => {
                 let password = filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?;
                 Some(SetUpProof { user_name: None, current_password: Some(password) })
             }
@@ -216,10 +230,10 @@ impl TwoFactorScreen {
     }
 
     /// Whether the password field is shown: off, the server can set it up, and the person did
-    /// not sign in through the browser.
+    /// not sign in through the browser, or did and the server asked for a password all the same.
     fn shows_password(&self) -> bool {
         let can_set_up = matches!(self.state, State::Off(status) if status.is_available);
-        can_set_up && self.way != SignInWay::Browser
+        can_set_up && (self.way != SignInWay::Browser || self.asks_password)
     }
 
     /// Whether the code field is shown: in the set-up and while the factor is on.

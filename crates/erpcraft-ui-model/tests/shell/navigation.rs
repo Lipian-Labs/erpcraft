@@ -113,7 +113,7 @@ fn back_follows_the_history_and_keeps_what_was_loaded() {
 }
 
 #[test]
-fn an_answer_the_shell_no_longer_waits_for_changes_nothing() {
+fn an_answer_the_shell_no_longer_waits_for_changes_nothing_but_a_session_that_ended() {
     let mut shell = at_home(all_rights());
     open(&mut shell, "company").unwrap();
     assert_eq!(invoke(&mut shell, Action::Back).unwrap(), vec![]);
@@ -121,8 +121,12 @@ fn an_answer_the_shell_no_longer_waits_for_changes_nothing() {
     assert!(!home.busy);
     let late = Answer::Described(Box::new(crate::support::company_description(all_rights())));
     assert_eq!(answer(&mut shell, 3, late), vec![]);
+    // A request never made is not this session's.
     assert_eq!(fail(&mut shell, 99, Failure::SignedOut), vec![]);
     assert_eq!(shell.snapshot(), home);
+    // One this session made and left with Back is: its session ended, so this one did.
+    assert_eq!(fail(&mut shell, 3, Failure::SignedOut), vec![]);
+    assert_eq!(shell.snapshot().route, Route::SignIn);
 }
 
 #[test]

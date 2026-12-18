@@ -132,6 +132,7 @@ impl TwoFactorScreen {
             required: true,
             read_only: false,
             secret: true,
+            sensitive: false,
             error,
         }
     }
@@ -144,6 +145,7 @@ impl TwoFactorScreen {
             State::Off(_) => match self.way {
                 SignInWay::Password => text::OFF_WITH_PASSWORD,
                 SignInWay::Directory { .. } => text::OFF_WITH_DIRECTORY,
+                SignInWay::Browser if self.asks_password => text::OFF_WITH_PASSWORD,
                 SignInWay::Browser => text::OFF_WITH_BROWSER,
             },
             State::SettingUp { .. } => text::SET_UP_BEGUN,
@@ -173,6 +175,7 @@ fn shown(name: &str, label: &str, value: String) -> FieldState {
         required: false,
         read_only: true,
         secret: false,
+        sensitive: true,
         error: None,
     }
 }

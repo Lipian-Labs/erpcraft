@@ -74,6 +74,7 @@ fn home() -> Snapshot {
         }),
         actions: vec![
             action(Action::Reload, "Reload", true),
+            action(Action::TwoFactor, "Two-factor sign-in", true),
             action(Action::SignOut, "Sign out", true),
         ],
     }

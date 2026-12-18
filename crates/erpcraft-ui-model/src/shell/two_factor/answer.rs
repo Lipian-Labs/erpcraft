@@ -13,7 +13,7 @@ use super::super::entry::Secret;
 use super::super::screen::Next;
 use super::super::status::Purpose;
 use super::super::text;
-use super::{Follow, State, TwoFactorScreen, status_ask};
+use super::{Follow, SignInWay, State, TwoFactorScreen, status_ask};
 
 /// What an answer gives: a success, or why not.
 type Outcome = Result<Answer, Failure>;
@@ -42,7 +42,7 @@ const NEW_CODES: CodeTexts = CodeTexts {
     wrong: text::CODE_REFUSED,
     conflict: text::ALREADY_OFF,
     unavailable: text::UNAVAILABLE_CODE,
-    unknown: Follow::Say(text::NEW_CODES_UNKNOWN),
+    unknown: Follow::NewCodesUnknown,
 };
 /// The texts of turning the factor off.
 const TURN_OFF: CodeTexts = CodeTexts {
@@ -79,8 +79,10 @@ impl TwoFactorScreen {
             (Purpose::ConfirmTwoFactor, Err(failure)) => self.code_failed(failure, &CONFIRM),
             (Purpose::NewRecoveryCodes, Err(failure)) => self.code_failed(failure, &NEW_CODES),
             (Purpose::TurnOffTwoFactor, Ok(Answer::Done)) => {
-                self.turned_off();
-                Next::Stay(None)
+                // What the server can do now is read, not copied from before: with another key
+                // on the server, a factor that could not be checked can be set up again.
+                self.state = State::Loading;
+                self.read_again(Follow::TurnedOff)
             }
             (Purpose::TurnOffTwoFactor, Err(failure)) => self.code_failed(failure, &TURN_OFF),
             (_, outcome) => {
@@ -102,9 +104,16 @@ impl TwoFactorScreen {
             _ => State::Off(status),
         };
         self.code = Secret::default();
+        let is_on = matches!(self.state, State::On(_));
         let said = match follow {
             Some(Follow::Say(said)) => said,
             Some(Follow::ConfirmUnknown) => self.confirm_unknown_text(),
+            Some(Follow::SetUpUnknown) if is_on => text::SET_UP_UNKNOWN_ON,
+            Some(Follow::SetUpUnknown) => text::SET_UP_UNKNOWN,
+            Some(Follow::NewCodesUnknown) if is_on => text::NEW_CODES_UNKNOWN,
+            Some(Follow::NewCodesUnknown) => text::NEW_CODES_UNKNOWN_OFF,
+            Some(Follow::TurnedOff) if is_on => text::TURNED_ON_AGAIN,
+            Some(Follow::TurnedOff) => return self.status.info(text::TURNED_OFF),
             None => return,
         };
         self.status.error(said);
@@ -131,13 +140,17 @@ impl TwoFactorScreen {
                 Next::Stay(None)
             }
             Err(Failure::Refused(error)) => match error.code {
-                ErrorCode::Unauthenticated => self.say(text::PASSWORD_REFUSED),
-                ErrorCode::ValidationFailed => self.say(text::PASSWORD_MISSING),
+                ErrorCode::Unauthenticated => self.say(self.password_refused_text()),
+                ErrorCode::ValidationFailed => {
+                    // The account has a password the server wants, whatever way the person came.
+                    self.asks_password = true;
+                    self.say(text::PASSWORD_MISSING)
+                }
                 ErrorCode::Conflict => self.read_again(Follow::Say(text::ALREADY_ON)),
                 ErrorCode::Unavailable => self.read_again(Follow::Say(text::UNAVAILABLE_SET_UP)),
                 _ => self.say_message(&error),
             },
-            Err(Failure::OutcomeUnknown) => self.read_again(Follow::Say(text::SET_UP_UNKNOWN)),
+            Err(Failure::OutcomeUnknown) => self.read_again(Follow::SetUpUnknown),
             outcome => {
                 self.status.unexpected(&outcome);
                 Next::Stay(None)
@@ -167,16 +180,13 @@ impl TwoFactorScreen {
         }
     }
 
-    /// The factor was turned off: off, with what the server could do before, and an info notice.
-    fn turned_off(&mut self) {
-        let is_available = match self.state {
-            State::On(status) => status.is_available,
-            _ => true,
-        };
-        let status = TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available };
-        self.state = State::Off(status);
-        self.code = Secret::default();
-        self.status.info(text::TURNED_OFF);
+    /// What a refused password says: someone who signs in through a directory may have a
+    /// password of ERPCraft's too, and then the server asks for that one.
+    fn password_refused_text(&self) -> &'static str {
+        match self.way {
+            SignInWay::Directory { .. } => text::DIRECTORY_PASSWORD_REFUSED,
+            SignInWay::Password | SignInWay::Browser => text::PASSWORD_REFUSED,
+        }
     }
 
     /// Reads the status again, for `follow`; the code goes, and the notice waits for the answer.

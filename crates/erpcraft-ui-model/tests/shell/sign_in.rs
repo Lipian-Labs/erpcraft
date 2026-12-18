@@ -80,6 +80,7 @@ fn a_sign_in_field_keeps_what_was_sent_and_says_what_is_wrong_with_it() {
     let password = FieldState {
         required: true,
         secret: true,
+        sensitive: false,
         error: Some("Enter at most 128 characters.".to_owned()),
         ..field("password", "Password", data(128))
     };

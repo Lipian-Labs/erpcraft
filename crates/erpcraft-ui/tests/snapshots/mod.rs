@@ -22,6 +22,7 @@ pub fn field(name: &str, label: &str, kind: FieldKind) -> FieldState {
         required: false,
         read_only: false,
         secret: false,
+        sensitive: false,
         error: None,
     }
 }

@@ -34,6 +34,8 @@ pub(in super::super) const TURNED_OFF: &str =
 /// A set-up refused for a wrong password (`UNAUTHENTICATED`; the session is fine).
 pub(in super::super) const PASSWORD_REFUSED: &str =
     "That password is wrong. Enter the password you sign in with and try again.";
+/// A set-up refused for a wrong password, for a person who signed in through a directory.
+pub(in super::super) const DIRECTORY_PASSWORD_REFUSED: &str = "That password was refused. Enter your directory password, or your ERPCraft password if you have one, and try again.";
 /// A set-up refused for want of the password (`VALIDATION_FAILED`).
 pub(in super::super) const PASSWORD_MISSING: &str =
     "The server needs the password you sign in with to set this up. Enter it and try again.";
@@ -55,6 +57,12 @@ pub(in super::super) const UNAVAILABLE_CODE: &str = "This server cannot check co
 
 /// A set-up whose answer was lost.
 pub(in super::super) const SET_UP_UNKNOWN: &str = "The answer to the set-up was lost, so its key was not shown. Start the set-up again: a new one replaces it.";
+/// A set-up whose answer was lost, and the factor is on now.
+pub(in super::super) const SET_UP_UNKNOWN_ON: &str = "The answer to the set-up was lost, and two-factor sign-in is now on for your account: it was turned on somewhere else meanwhile.";
+/// New recovery codes whose answer was lost, and the factor is off now.
+pub(in super::super) const NEW_CODES_UNKNOWN_OFF: &str = "The answer was lost, and two-factor sign-in is now off for your account, so there are no recovery codes to get.";
+/// The factor was turned off, and is on again by the time the status was read.
+pub(in super::super) const TURNED_ON_AGAIN: &str = "Two-factor sign-in was turned off, and is on again: it was set up again somewhere else meanwhile.";
 /// A confirm whose answer was lost, and the factor is on now.
 pub(in super::super) const CONFIRM_UNKNOWN_ON: &str = "Two-factor sign-in is now on, but the answer was lost, so your recovery codes were not shown. Get new ones now: enter a fresh code from your authenticator app and choose New recovery codes.";
 /// A confirm whose answer was lost, the factor still off, and the set-up still shown.

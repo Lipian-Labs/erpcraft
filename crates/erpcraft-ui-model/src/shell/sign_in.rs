@@ -148,6 +148,7 @@ impl SignInScreen {
             FieldState {
                 value: Value::Null,
                 secret: true,
+                sensitive: false,
                 error: password.error.clone().or_else(|| self.password_bytes_error()),
                 ..password
             },
@@ -239,12 +240,22 @@ impl SignInScreen {
     }
 
     /// Takes the answer to the question still out. It counts only while the tenant field names
-    /// the tenant asked about; a failure, or an answer of another kind, changes nothing.
+    /// the tenant asked about. A refusal with a code this build does not know shows the server's
+    /// message, unless a sign-in is out (its answer has the notice); any other failure, or an
+    /// answer of another kind, changes nothing.
     pub(super) fn methods_answer(&mut self, outcome: Result<Answer, Failure>) {
         let Some(lookup) = self.lookup.take() else { return };
-        let Ok(Answer::SignInMethods(methods)) = outcome else { return };
-        if tenant_name(&self.tenant).as_deref() == Some(lookup.tenant.as_str()) {
-            self.known = Some(Known { tenant: lookup.tenant, methods });
+        if tenant_name(&self.tenant).as_deref() != Some(lookup.tenant.as_str()) {
+            return;
+        }
+        match outcome {
+            Ok(Answer::SignInMethods(methods)) => {
+                self.known = Some(Known { tenant: lookup.tenant, methods });
+            }
+            Err(Failure::RefusedUnknown(message)) if !self.status.busy() => {
+                self.status.error(message);
+            }
+            _ => {}
         }
     }
 
@@ -448,6 +459,7 @@ fn field(spec: &Spec, value: &Value) -> FieldState {
         required: true,
         read_only: false,
         secret: false,
+        sensitive: false,
         error: checked(value, spec.max_length).err().map(text::issue_text),
     }
 }
