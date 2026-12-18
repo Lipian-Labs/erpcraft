@@ -170,6 +170,10 @@ name = "changes_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "changes_filters"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "client_feed"
 required-features = ["postgres-tests"]
 

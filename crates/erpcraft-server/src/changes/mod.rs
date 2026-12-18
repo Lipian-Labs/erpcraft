@@ -6,8 +6,10 @@
 
 mod access;
 mod cursor;
+mod deleted;
 mod deliver;
 mod error;
+mod filter;
 mod hub;
 mod protocol;
 mod reader;

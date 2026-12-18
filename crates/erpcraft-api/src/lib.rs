@@ -11,6 +11,7 @@ mod changes;
 mod directory_sign_in;
 mod envelope;
 mod error;
+mod feed_filter;
 mod history;
 mod links;
 mod list;
@@ -33,6 +34,7 @@ pub use changes::{
 pub use directory_sign_in::{DIRECTORY_SIGN_IN_PATH, DirectorySignInRequest, SignInProviderKind};
 pub use envelope::{Envelope, Meta};
 pub use error::{ApiError, ErrorCode, ErrorDetail};
+pub use feed_filter::{FieldFilter, FilterOp, MAX_FILTER_VALUES, MAX_FILTERS};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
 pub use links::LINKS_KEY;
 pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};

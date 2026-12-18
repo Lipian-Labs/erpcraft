@@ -12,6 +12,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::ApiError;
+use crate::feed_filter::FieldFilter;
 
 /// The path of the change feed's WebSocket.
 pub const CHANGES_PATH: &str = "/api/v1/changes";
@@ -42,6 +43,27 @@ pub enum Target {
         /// The record's id.
         record_id: i64,
     },
+    /// The records of one record type that match `filters` (all of them), as a list screen
+    /// shows them. An event is sent for a record that matches after the change, and for one
+    /// that no longer does, marked [`Change::left`]; see [`Change::left`] for what a screen does
+    /// with each. No filters watch every record, as [`Target::RecordType`] does. A single
+    /// record type has no list.
+    List {
+        /// The record type's route path, as in `/api/v1/<path>`.
+        path: String,
+        /// The conditions, at most [`crate::MAX_FILTERS`].
+        #[serde(default)]
+        filters: Vec<FieldFilter>,
+    },
+}
+
+impl Target {
+    /// The record type's route path the target names.
+    pub fn path(&self) -> &str {
+        match self {
+            Self::RecordType { path } | Self::Record { path, .. } | Self::List { path, .. } => path,
+        }
+    }
 }
 
 /// What a client sends.
@@ -153,6 +175,19 @@ pub struct Change {
     pub fields: Vec<String>,
     /// When, ISO 8601 in UTC (`2026-01-15T09:30:00Z`).
     pub at: String,
+    /// For a [`Target::List`] subscription only: `true` when the record does not match the
+    /// list's filters after this change, so a screen showing the list drops it (it may never
+    /// have shown it: a change to a filtered field of a record outside the list is sent this way
+    /// too). `false` when it matches: a screen adds it if it does not show it yet, and reads it
+    /// again otherwise. A delete is always `false`: the record is gone, drop it. Left out of the
+    /// JSON when `false`, so other subscriptions' events read as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left: bool,
+}
+
+/// `true` for `false`: [`Change::left`] is written only when it is set.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What happened to a record.
@@ -206,6 +241,39 @@ mod tests {
     }
 
     #[test]
+    fn a_list_target_carries_its_filters_and_reads_without_them() {
+        let list: Target = serde_json::from_value(json!({
+            "kind": "list",
+            "path": "companies",
+            "filters": [{"field": "country", "op": "eq", "value": "Spain"}]
+        }))
+        .unwrap();
+        let filters = vec![FieldFilter::eq("country", "Spain")];
+        assert_eq!(list, Target::List { path: "companies".to_owned(), filters });
+        assert_eq!(list.path(), "companies");
+        let bare: Target =
+            serde_json::from_value(json!({"kind": "list", "path": "companies"})).unwrap();
+        assert_eq!(bare, Target::List { path: "companies".to_owned(), filters: Vec::new() });
+    }
+
+    #[test]
+    fn left_is_written_only_when_set_and_reads_as_false_when_absent() {
+        let mut change = Change {
+            path: "companies".to_owned(),
+            record_id: 3,
+            operation: Operation::Change,
+            fields: vec!["country".to_owned()],
+            at: "2026-12-11T10:00:00Z".to_owned(),
+            left: false,
+        };
+        let value = serde_json::to_value(&change).unwrap();
+        assert_eq!(value.get("left"), None);
+        assert_eq!(serde_json::from_value::<Change>(value).unwrap(), change);
+        change.left = true;
+        assert_eq!(serde_json::to_value(&change).unwrap().get("left"), Some(&json!(true)));
+    }
+
+    #[test]
     fn debug_never_shows_the_token() {
         let auth = ClientMessage::Auth { tenant: "acme".to_owned(), token: "secret".to_owned() };
         let shown = format!("{auth:?}");
@@ -224,6 +292,7 @@ mod tests {
                 operation: Operation::Change,
                 fields: vec!["abbr".to_owned()],
                 at: "2026-12-11T10:00:00Z".to_owned(),
+                left: false,
             },
         };
         assert_eq!(
