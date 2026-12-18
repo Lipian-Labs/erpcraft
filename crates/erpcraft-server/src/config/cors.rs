@@ -80,9 +80,10 @@ impl CorsConfig {
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<(), SettingsError> {
         if let Some(text) = lookup(CORS_ORIGINS) {
-            *self = text
-                .parse()
-                .map_err(|source| SettingsError::InvalidOrigins { variable: CORS_ORIGINS, source })?;
+            *self = text.parse().map_err(|source| SettingsError::InvalidOrigins {
+                variable: CORS_ORIGINS,
+                source,
+            })?;
         }
         Ok(())
     }
@@ -112,12 +113,21 @@ fn checked_origin(text: &str) -> Result<String, InvalidOrigin> {
         return Err(invalid());
     }
     let authority = Authority::from_str(host_and_port).map_err(|_| invalid())?;
-    let port_unreadable = authority.port().is_some() && authority.port_u16().is_none();
-    let port_is_default = authority.port_u16() == Some(default_port);
-    if authority.host().is_empty() || port_unreadable || port_is_default {
+    // The port is read here, not with `port_u16`: `Authority` takes digits past 65535.
+    let port = match authority.port() {
+        Some(port) => Some(port_number(port.as_str()).ok_or_else(invalid)?),
+        None => None,
+    };
+    if authority.host().is_empty() || port == Some(default_port) {
         return Err(invalid());
     }
     Ok(origin.to_owned())
+}
+
+/// `digits` as a port: ASCII digits only (no sign, not empty), from 1 to 65535.
+fn port_number(digits: &str) -> Option<u16> {
+    let digits_only = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    digits.parse::<u16>().ok().filter(|port| digits_only && *port != 0)
 }
 
 /// Whether `text` could be a browser's host and port: visible ASCII in lower case, none of the
@@ -169,6 +179,8 @@ mod tests {
             "https://erp.example.com:443",
             "http://erp.example.com:80",
             "http://erp.example.com:99999",
+            "http://erp.example.com:0",
+            "http://erp.example.com:+8080",
             "https://",
             "https://exa mple.com",
             "https://société.example",

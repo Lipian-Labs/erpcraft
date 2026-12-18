@@ -62,8 +62,7 @@ pub use cleanup::{CleanupError, CleanupReport, run_cleanup};
 pub use config::{
     CleanupConfig, Config, ContentStoreConfig, CorsConfig, DEFAULT_LISTEN, DEFAULT_S3_REGION,
     FeedConfig, FilesConfig, InvalidOrigin, InvalidRange, IpRange, McpConfig, PoolSettings,
-    RateLimits, RetryPolicy, S3StoreConfig, Settings, SettingsError, SignInConfig,
-    TrustedProxies,
+    RateLimits, RetryPolicy, S3StoreConfig, Settings, SettingsError, SignInConfig, TrustedProxies,
 };
 pub use db::{DatabaseUrlError, connect_lazy, database_options};
 pub use idempotency::REPLAYED_HEADER;

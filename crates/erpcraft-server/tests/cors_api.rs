@@ -109,8 +109,14 @@ async fn a_preflight_from_a_listed_origin_allows_what_the_client_sends() {
     let methods = entries(&headers, "access-control-allow-methods");
     assert_eq!(methods, ["get", "post", "put", "patch", "delete"]);
     let allowed = entries(&headers, "access-control-allow-headers");
-    let expected =
-        ["authorization", "content-type", "if-match", "x-tenant", "idempotency-key", "x-request-id"];
+    let expected = [
+        "authorization",
+        "content-type",
+        "if-match",
+        "x-tenant",
+        "idempotency-key",
+        "x-request-id",
+    ];
     assert_eq!(allowed, expected);
     assert_eq!(entries(&headers, "access-control-max-age"), ["600"]);
     // A bearer token, never a cookie: no credentials mode.
@@ -146,10 +152,13 @@ async fn an_origin_not_listed_is_served_but_given_nothing_a_page_could_read() {
     let router = router(listed());
     let (status, headers) = send(&router, health_from(UNLISTED)).await;
     assert_eq!(status, StatusCode::OK);
+    // tower-http writes the expose list on every answer once the layer is on; without
+    // `access-control-allow-origin` a page of this origin reads nothing, the list included.
     assert!(headers.get("access-control-allow-origin").is_none(), "{headers:?}");
-    assert!(headers.get("access-control-expose-headers").is_none(), "{headers:?}");
+    assert!(headers.get("access-control-allow-credentials").is_none(), "{headers:?}");
     let (_, headers) = send(&router, preflight(UNLISTED)).await;
     assert!(headers.get("access-control-allow-origin").is_none(), "{headers:?}");
+    assert!(headers.get("access-control-allow-credentials").is_none(), "{headers:?}");
     // A listed origin's name inside another origin is not that origin.
     let (_, headers) = send(&router, preflight("http://127.0.0.1:8000.elsewhere.example")).await;
     assert!(headers.get("access-control-allow-origin").is_none(), "{headers:?}");

@@ -17,8 +17,10 @@
 //! browser send cookies here. The layer answers a preflight itself (`OPTIONS` with the allowed
 //! methods and headers, and the origin only when it is listed), so a preflight never reaches the
 //! gates, is never counted against a rate limit and needs no credentials. An origin not listed
-//! still gets its request served, as any client without a browser would: CORS only decides
-//! what a browser lets a page read, never who may call the API.
+//! still gets its request served, as any client without a browser would, without
+//! `Access-Control-Allow-Origin` (the expose list and `Vary` are written on every answer, and
+//! are of no use to a page without it): CORS only decides what a browser lets a page read,
+//! never who may call the API.
 
 use std::time::Duration;
 
