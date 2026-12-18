@@ -243,7 +243,8 @@ async fn a_delete_row_without_link_ids_still_reaches_only_unrestricted_users() {
     .expect("write the delete row");
     patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "AFTER" })), "n-1").await;
     assert_eq!(what(&manager_feed.change().await), (COMPANY, Operation::Delete, vec![], false));
-    let seen = what(&held_feed.change().await);
+    let change = held_feed.change().await;
+    let seen = what(&change);
     assert_eq!(seen, (COMPANY, Operation::Change, vec!["tax_id"], false));
     held_feed.close().await;
     manager_feed.close().await;
