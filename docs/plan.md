@@ -62,6 +62,8 @@ A separate private repository on GitHub (a Cargo workspace), not part of the Das
 
 Desktop UI: GPUI with GPUI Kit (the user, 2026-12-09), its licence checked by `cargo deny` like any dependency. GPUI pages in the Dashboard (an "ERP" environment), generic list/form screens drawn from `erpcraft-meta` descriptions, hand-built screens where it matters (job entry, nest view, bank reconciliation).
 
+**Link ids in the typed client** (2026-12-18, #93): a typed struct has no field for its links' ids, so `erpcraft-client` remembers them by record type and version and puts them back on a typed write that states that version. When two typed reads of one record at one version disagree on a link's id (linked records exchanged names in between), the client cannot tell which read a body came from, so the typed write that would send that link is refused before anything is sent (`ClientError::AmbiguousLink`, naming the field) rather than linking by name, which could silently change the target; the desktop treats it as a stale record and reads it again. A typed read handing back a handle with its own ids would remove the case altogether, but changes the typed API; it stays open for when the typed layer is next reworked. An untyped `Record` carries its own ids and is not affected.
+
 ### The browser UI (the user, 2026-12-12)
 
 The browser UI is GPUI too, so there is one UI library and one set of screens. This replaces the earlier line, which had Leptos or Dioxus in the browser because GPUI did not run there.

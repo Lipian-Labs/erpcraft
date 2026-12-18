@@ -120,6 +120,18 @@ pub enum ClientError {
         /// sending and for a read.
         idempotency_key: Option<IdempotencyKey>,
     },
+    /// A typed write would send a link whose id the client cannot tell: two typed reads of the
+    /// record at the version the write states gave different ids for the same place and name
+    /// (linked records exchanged names in between), so the body could come from either, and
+    /// linking by the name could silently link to the other record. Nothing was sent. It holds
+    /// while the client remembers that version: read the record again untyped and write that
+    /// `Record`, which carries its own link ids, or write once the record has a new version.
+    #[error("the link at {field} has no single id: the record's links changed while it was open")]
+    AmbiguousLink {
+        /// The link's place, as the server names fields at fault: `company` on the record,
+        /// `lines[0].company` in a row.
+        field: String,
+    },
     /// A refresh whose answer was lost may have spent the session's refresh token, so it is not
     /// presented again (the server would take it for a stolen token and end the session). The
     /// access token stays in use until it expires; sign in again for a new session.
