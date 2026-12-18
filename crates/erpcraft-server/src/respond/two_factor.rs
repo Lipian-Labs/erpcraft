@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the client sees for erpcraft-auth's two-factor refusals: a code required, wrong or not
-//! checkable; already on, not on, not being set up; required by the organisation, so not to be
-//! turned off; a missing current password. Split from `map.rs`, which calls [`two_factor_error`]
+//! checkable; already on, not on, not being set up, a set-up replaced by a newer one; required by
+//! the organisation, so not to be turned off; a missing current password. Split from `map.rs`, which calls [`two_factor_error`]
 //! for every erpcraft-auth error it does not map itself. This server's own refusals are
 //! `crate::two_factor::TwoFactorRefusal`'s.
 
-use erpcraft_api::{ApiError, ErrorCode, ErrorDetail};
+use erpcraft_api::{ApiError, ErrorCode, ErrorDetail, SETUP_ID_FIELD};
 use erpcraft_auth::AuthError;
 
 use super::map::{INTERNAL_MESSAGE, invalid_fields};
@@ -45,6 +45,7 @@ pub(super) fn two_factor_error(error: &AuthError) -> ApiError {
             "Two-factor sign-in is not being set up. Start setting it up, then confirm with the \
              first code from your app.",
         ),
+        AuthError::TwoFactorSetupReplaced => return setup_replaced(),
         AuthError::CurrentPasswordRequired => {
             let issue = CURRENT_PASSWORD_REQUIRED.to_owned();
             return invalid_fields(ErrorDetail { field: CURRENT_PASSWORD_FIELD.to_owned(), issue });
@@ -60,6 +61,22 @@ const CURRENT_PASSWORD_FIELD: &str = "current_password";
 
 /// What a 422 for a missing current password says of the field.
 const CURRENT_PASSWORD_REQUIRED: &str = "is required to set up two-factor sign-in";
+
+/// What a confirm refused for a replaced set-up says.
+const SETUP_REPLACED: &str = "This set-up was replaced by another one, begun elsewhere, so it \
+     can no longer be finished. See whether two-factor sign-in is on, and if not, start the set-up \
+     again.";
+
+/// What the detail of that refusal says of the `setup_id` field.
+const SETUP_ID_NOT_PENDING: &str = "is not the set-up waiting to be confirmed";
+
+/// A confirm whose set-up was replaced: `CONFLICT`, with a detail on `setup_id` that tells it
+/// from a confirm's other conflicts.
+fn setup_replaced() -> ApiError {
+    let detail =
+        ErrorDetail { field: SETUP_ID_FIELD.to_owned(), issue: SETUP_ID_NOT_PENDING.to_owned() };
+    ApiError::new(ErrorCode::Conflict, SETUP_REPLACED).with_details(vec![detail])
+}
 
 /// The set-up body's field that holds the directory user name.
 const USER_NAME_FIELD: &str = "user_name";
@@ -91,6 +108,7 @@ mod tests {
             (AuthError::TwoFactorAlreadyOn, ErrorCode::Conflict, 409),
             (AuthError::TwoFactorNotOn, ErrorCode::Conflict, 409),
             (AuthError::TwoFactorNotStarted, ErrorCode::Conflict, 409),
+            (AuthError::TwoFactorSetupReplaced, ErrorCode::Conflict, 409),
             (AuthError::TwoFactorRequiredByTenant, ErrorCode::Conflict, 409),
             (AuthError::CurrentPasswordRequired, ErrorCode::ValidationFailed, 422),
             (AuthError::DirectoryPasswordRequired, ErrorCode::ValidationFailed, 422),
@@ -107,5 +125,12 @@ mod tests {
         let wrong = AuthError::InvalidCredentials(CredentialRefusal::WrongPassword);
         let refused = api_error(&ServerError::Auth(AuthError::SecondFactorRefused));
         assert_ne!(refused, api_error(&ServerError::Auth(wrong)));
+        // Only a replaced set-up names the set-up's id, so a client can tell it apart.
+        let replaced = api_error(&ServerError::Auth(AuthError::TwoFactorSetupReplaced));
+        let fields: Vec<&str> =
+            replaced.details.iter().map(|detail| detail.field.as_str()).collect();
+        assert_eq!(fields, [SETUP_ID_FIELD]);
+        let not_started = api_error(&ServerError::Auth(AuthError::TwoFactorNotStarted));
+        assert!(not_started.details.is_empty());
     }
 }
