@@ -12,8 +12,12 @@
 //! keeps what the earlier read gave as well: a linked record renamed in between shows a new
 //! name, and a body from the earlier read still holds the old one. Where two reads at one
 //! version gave different ids for the same place and name (linked records that exchanged
-//! names), the client cannot tell which read a body came from, so that link gets no id from
-//! either and is looked up by its name, as before.
+//! names), the client cannot tell which read a body came from, and looking the link up by its
+//! name could silently link to the other record (#93). So the place and name stay remembered
+//! without an id, and a typed write that would send that link is refused before anything is
+//! sent ([`ClientError::AmbiguousLink`], naming the field). That holds while the client
+//! remembers the version: the record changing (a new version) or an untyped write, whose
+//! [`erpcraft_api::Record`] carries its own `_links`, is the way on.
 //!
 //! A link gets an id only where the body still holds the name it was read under, the record's
 //! own link by field and a row's by table field, field and name (rows may be added, removed or
@@ -27,6 +31,8 @@ use std::sync::{Mutex, PoisonError};
 use erpcraft_api::{LINKS_KEY, Record, RecordVersion};
 use serde_json::{Value, json};
 
+use crate::error::ClientError;
+
 /// How many records' link ids the memory keeps, the oldest forgotten first.
 const REMEMBERED: usize = 64;
 
@@ -38,7 +44,7 @@ const NAME: &str = "name";
 
 /// One link as read: the table field of its row (`None` for the record's own), its field, the
 /// name it showed and the linked record's id; no id once two reads at one version gave
-/// different ones for this place and name.
+/// different ones for this place and name, which then refuses a typed write sending it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReadLink {
     table: Option<String>,
@@ -72,60 +78,111 @@ impl LinkIds {
 
     /// Adds the links of `later`, a read of the same record at the same version, keeping the
     /// ones already here. A place and name both reads gave different ids for loses its id: a
-    /// body could be from either read.
+    /// body could be from either read, so a write sending it is refused ([`LinkIds::attach`]).
     fn merge(&mut self, later: Self) {
         for link in later.0 {
-            let known = self.0.iter_mut().find(|known| {
-                known.table == link.table && known.field == link.field && known.name == link.name
-            });
-            match known {
-                Some(known) if known.id != link.id => known.id = None,
-                Some(_) => {}
-                None => self.0.push(link),
+            let mut is_known = false;
+            for known in self.0.iter_mut().filter(|known| known.is_at(&link)) {
+                is_known = true;
+                if known.id != link.id {
+                    known.id = None;
+                }
+            }
+            if !is_known {
+                self.0.push(link);
             }
         }
     }
 
     /// Adds to `body`, and to each row in it, the entry of every link that still holds the
     /// name it was read under and has no entry yet.
-    pub(crate) fn attach(&self, body: &mut Record) {
-        self.attach_to(body, None);
+    ///
+    /// # Errors
+    /// [`ClientError::AmbiguousLink`] for the first such link that has no single id (two reads
+    /// at the version gave different ones); `body` may then hold some entries already, and is
+    /// not to be sent.
+    pub(crate) fn attach(&self, body: &mut Record) -> Result<(), ClientError> {
+        self.attach_to(body, None)?;
         for (table, value) in body.iter_mut() {
             let Value::Array(rows) = value else { continue };
-            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-                self.attach_to(row, Some(table));
+            for (index, row) in rows.iter_mut().enumerate() {
+                if let Some(row) = row.as_object_mut() {
+                    self.attach_to(row, Some(RowAt { table: table.as_str(), index }))?;
+                }
             }
         }
+        Ok(())
     }
 
-    /// Adds the entries of `values` (the record, or a row of table field `table`).
-    fn attach_to(&self, values: &mut Record, table: Option<&str>) {
-        let sent = values.get(LINKS_KEY).and_then(Value::as_object);
-        let has_entry = |field: &str| {
-            sent.and_then(|links| links.get(field)).is_some_and(|entry| !entry.is_null())
-        };
-        let found: Vec<(String, Value)> = values
-            .iter()
-            .filter(|(field, _)| field.as_str() != LINKS_KEY && !has_entry(field.as_str()))
-            .filter_map(|(field, value)| {
-                let name = value.as_str()?;
-                let link = self.0.iter().find(|link| {
-                    link.table.as_deref() == table && link.field == *field && link.name == name
-                })?;
-                Some((field.clone(), json!({ID: link.id?, NAME: link.name})))
-            })
-            .collect();
-        if found.is_empty() {
-            return;
+    /// Adds the entries of `values`: the record (`row` is `None`), or the row `row`.
+    fn attach_to(&self, values: &mut Record, row: Option<RowAt<'_>>) -> Result<(), ClientError> {
+        let table = row.map(|row| row.table);
+        let mut found = Vec::new();
+        for (field, value) in values.iter() {
+            if field == LINKS_KEY || has_entry(values, field) {
+                continue;
+            }
+            let Some(name) = value.as_str() else { continue };
+            let Some(link) = self.0.iter().find(|link| link.matches(table, field, name)) else {
+                continue;
+            };
+            let Some(id) = link.id else {
+                return Err(ClientError::AmbiguousLink { field: field_path(row, field) });
+            };
+            found.push((field.clone(), json!({ID: id, NAME: link.name})));
         }
-        // A `_links` the caller sent that is no object is left as it is, for the server to refuse.
-        let slot = values.entry(LINKS_KEY).or_insert(Value::Null);
-        if slot.is_null() {
-            *slot = Value::Object(Record::new());
-        }
-        if let Value::Object(links) = slot {
-            links.extend(found);
-        }
+        add_entries(values, found);
+        Ok(())
+    }
+}
+
+impl ReadLink {
+    /// Whether `other` is a link at the same place under the same name.
+    fn is_at(&self, other: &Self) -> bool {
+        self.table == other.table && self.field == other.field && self.name == other.name
+    }
+
+    /// Whether this link is at `field` of the record (`table` is `None`) or of a row of table
+    /// field `table`, under `name`.
+    fn matches(&self, table: Option<&str>, field: &str, name: &str) -> bool {
+        self.table.as_deref() == table && self.field == field && self.name == name
+    }
+}
+
+/// A row of a body: its table field and its index there.
+#[derive(Debug, Clone, Copy)]
+struct RowAt<'a> {
+    table: &'a str,
+    index: usize,
+}
+
+/// `field`'s path as the server names fields at fault: `company` on the record, `lines[0].company`
+/// in a row.
+fn field_path(row: Option<RowAt<'_>>, field: &str) -> String {
+    match row {
+        Some(RowAt { table, index }) => format!("{table}[{index}].{field}"),
+        None => field.to_owned(),
+    }
+}
+
+/// Whether `values` already carries a `_links` entry for `field`.
+fn has_entry(values: &Record, field: &str) -> bool {
+    let sent = values.get(LINKS_KEY).and_then(Value::as_object);
+    sent.and_then(|links| links.get(field)).is_some_and(|entry| !entry.is_null())
+}
+
+/// Adds `found`, each field's `_links` entry, to `values`' `_links`.
+fn add_entries(values: &mut Record, found: Vec<(String, Value)>) {
+    if found.is_empty() {
+        return;
+    }
+    // A `_links` the caller sent that is no object is left as it is, for the server to refuse.
+    let slot = values.entry(LINKS_KEY).or_insert(Value::Null);
+    if slot.is_null() {
+        *slot = Value::Object(Record::new());
+    }
+    if let Value::Object(links) = slot {
+        links.extend(found);
     }
 }
 
@@ -197,10 +254,15 @@ impl LinkMemory {
     }
 
     /// Adds to `body` the link ids of the record read at `read`, if they are kept.
-    pub(crate) fn attach(&self, read: ReadAt<'_>, body: &mut Record) {
+    ///
+    /// # Errors
+    /// [`ClientError::AmbiguousLink`] when a link `body` would send has no single id: the
+    /// write is not to be sent.
+    pub(crate) fn attach(&self, read: ReadAt<'_>, body: &mut Record) -> Result<(), ClientError> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = kept.iter().find(|known| known.is_at(read)) {
-            known.ids.attach(body);
+        match kept.iter().find(|known| known.is_at(read)) {
+            Some(known) => known.ids.attach(body),
+            None => Ok(()),
         }
     }
 }
@@ -238,7 +300,7 @@ mod tests {
             "name": "Brackets", "company": "Test Co", "currency": null,
             "lines": [{"company": "Other Co", "qty": 1}]
         }));
-        LinkIds::of(&read_job()).attach(&mut sent);
+        LinkIds::of(&read_job()).attach(&mut sent).unwrap();
         assert_eq!(sent["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
         assert_eq!(sent["lines"][0]["_links"], json!({"company": {"id": 2, "name": "Other Co"}}));
     }
@@ -246,7 +308,7 @@ mod tests {
     #[test]
     fn a_link_changed_since_the_read_gets_no_id() {
         let mut sent = record(json!({"company": "Someone Else"}));
-        LinkIds::of(&read_job()).attach(&mut sent);
+        LinkIds::of(&read_job()).attach(&mut sent).unwrap();
         assert_eq!(sent.get(LINKS_KEY), None);
     }
 
@@ -255,7 +317,7 @@ mod tests {
         let mut sent = record(json!({"lines": [
             {"company": "Test Co", "qty": 5}, {"company": "Other Co", "qty": 1}
         ]}));
-        LinkIds::of(&read_job()).attach(&mut sent);
+        LinkIds::of(&read_job()).attach(&mut sent).unwrap();
         // Test Co was read on the record, not in a row: a row naming it gets no id.
         assert_eq!(sent["lines"][0].get(LINKS_KEY), None);
         assert_eq!(sent["lines"][1]["_links"], json!({"company": {"id": 2, "name": "Other Co"}}));
@@ -264,7 +326,7 @@ mod tests {
     #[test]
     fn an_entry_the_body_carries_is_left_as_it_is() {
         let mut sent = record(json!({"company": "Test Co", "_links": {"company": {"id": 9}}}));
-        LinkIds::of(&read_job()).attach(&mut sent);
+        LinkIds::of(&read_job()).attach(&mut sent).unwrap();
         assert_eq!(sent["_links"], json!({"company": {"id": 9}}));
     }
 
@@ -273,10 +335,10 @@ mod tests {
         let memory = LinkMemory::default();
         memory.remember(job_at(&version("7.1")), &read_job());
         let mut other = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&version("7.2")), &mut other);
+        memory.attach(job_at(&version("7.2")), &mut other).unwrap();
         assert_eq!(other.get(LINKS_KEY), None);
         let mut same = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&version("7.1")), &mut same);
+        memory.attach(job_at(&version("7.1")), &mut same).unwrap();
         assert_eq!(same["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
     }
 
@@ -286,7 +348,7 @@ mod tests {
         let shared = version("7.1");
         memory.remember(job_at(&shared), &read_job());
         let mut other = record(json!({"company": "Test Co"}));
-        memory.attach(ReadAt { path: "orders", version: &shared }, &mut other);
+        memory.attach(ReadAt { path: "orders", version: &shared }, &mut other).unwrap();
         assert_eq!(other.get(LINKS_KEY), None);
     }
 
@@ -300,7 +362,7 @@ mod tests {
         }));
         memory.remember(ReadAt { path: "orders", version: &shared }, &order);
         let mut job = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&shared), &mut job);
+        memory.attach(job_at(&shared), &mut job).unwrap();
         assert_eq!(job["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
     }
 
@@ -316,10 +378,10 @@ mod tests {
         }));
         memory.remember(job_at(&unchanged), &renamed);
         let mut earlier = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&unchanged), &mut earlier);
+        memory.attach(job_at(&unchanged), &mut earlier).unwrap();
         assert_eq!(earlier["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
         let mut later = record(json!({"company": "Renamed Co"}));
-        memory.attach(job_at(&unchanged), &mut later);
+        memory.attach(job_at(&unchanged), &mut later).unwrap();
         assert_eq!(later["_links"], json!({"company": {"id": 1, "name": "Renamed Co"}}));
     }
 
@@ -339,15 +401,31 @@ mod tests {
         memory.remember(job_at(&unchanged), &first);
         memory.remember(job_at(&unchanged), &second);
         let mut sent = record(json!({"lines": [{"company": "B"}, {"company": "A"}]}));
-        memory.attach(job_at(&unchanged), &mut sent);
-        assert_eq!(sent["lines"][0].get(LINKS_KEY), None);
-        assert_eq!(sent["lines"][1].get(LINKS_KEY), None);
+        let refused = memory.attach(job_at(&unchanged), &mut sent).unwrap_err();
+        let ClientError::AmbiguousLink { field } = &refused else { panic!("{refused:?}") };
+        assert_eq!(field, "lines[0].company");
+    }
+
+    #[test]
+    fn a_link_changed_away_from_an_ambiguous_name_is_still_sent_by_name() {
+        let memory = LinkMemory::default();
+        let unchanged = version("7.1");
+        let first = record(json!({"company": "A", "_links": {"company": {"id": 1, "name": "A"}}}));
+        let second = record(json!({"company": "A", "_links": {"company": {"id": 2, "name": "A"}}}));
+        memory.remember(job_at(&unchanged), &first);
+        memory.remember(job_at(&unchanged), &second);
+        let mut sent = record(json!({"company": "C"}));
+        memory.attach(job_at(&unchanged), &mut sent).unwrap();
+        assert_eq!(sent.get(LINKS_KEY), None);
+        let mut carried = record(json!({"company": "A", "_links": {"company": {"id": 1}}}));
+        memory.attach(job_at(&unchanged), &mut carried).unwrap();
+        assert_eq!(carried["_links"], json!({"company": {"id": 1}}));
     }
 
     #[test]
     fn a_links_value_that_is_no_object_is_sent_as_it_is() {
         let mut sent = record(json!({"company": "Test Co", "_links": "nonsense"}));
-        LinkIds::of(&read_job()).attach(&mut sent);
+        LinkIds::of(&read_job()).attach(&mut sent).unwrap();
         assert_eq!(sent["_links"], json!("nonsense"));
     }
 
@@ -358,10 +436,10 @@ mod tests {
             memory.remember(job_at(&version(&format!("7.{token}"))), &read_job());
         }
         let mut oldest = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&version("7.0")), &mut oldest);
+        memory.attach(job_at(&version("7.0")), &mut oldest).unwrap();
         assert_eq!(oldest.get(LINKS_KEY), None);
         let mut newest = record(json!({"company": "Test Co"}));
-        memory.attach(job_at(&version(&format!("7.{REMEMBERED}"))), &mut newest);
+        memory.attach(job_at(&version(&format!("7.{REMEMBERED}"))), &mut newest).unwrap();
         assert!(newest.contains_key(LINKS_KEY));
     }
 }

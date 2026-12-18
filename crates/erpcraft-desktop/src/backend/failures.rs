@@ -15,6 +15,11 @@ use erpcraft_ui_model::{Failure, Request};
 /// What the user is told when a record's name cannot be put in a URL (empty, `.` or `..`).
 const UNADDRESSABLE_NAME: &str = "This record cannot be opened by its name.";
 
+/// What the user is told when a write was refused before sending because a link it would send
+/// has no single id ([`ClientError::AmbiguousLink`]).
+const LINKS_CHANGED: &str =
+    "This record's links changed while it was open, so it was not saved. Read it again.";
+
 /// The statuses of a successful answer.
 const SUCCESS: Range<u16> = 200..300;
 
@@ -93,6 +98,10 @@ pub(super) fn call_failure(cause: &ClientError, kind: Kind) -> Failure {
         | ClientError::SessionChanged => Failure::SignedOut,
         ClientError::InvalidPath(_) => {
             Failure::Refused(ApiError::new(ErrorCode::BadRequest, UNADDRESSABLE_NAME))
+        }
+        // The record is stale as far as its links go: the form reads it again, as after a `412`.
+        ClientError::AmbiguousLink { .. } => {
+            Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
         }
         _ => refused_unknown(cause).unwrap_or(Failure::Unreachable),
     }
@@ -260,6 +269,15 @@ mod tests {
         assert_eq!(
             failed,
             Failure::Refused(ApiError::new(ErrorCode::BadRequest, UNADDRESSABLE_NAME))
+        );
+    }
+
+    #[test]
+    fn a_write_whose_links_have_no_single_id_is_refused_as_stale() {
+        let ambiguous = ClientError::AmbiguousLink { field: "lines[0].company".to_owned() };
+        assert_eq!(
+            call_failure(&ambiguous, Kind::Write),
+            Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
         );
     }
 

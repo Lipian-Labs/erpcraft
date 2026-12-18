@@ -4,7 +4,8 @@
 //! a stale version comes back as `PRECONDITION_FAILED` with the write's key, and a write whose
 //! answer was lost is an unknown outcome that keeps its key, as is one whose retry found no
 //! server after a `503`; and a typed write that states the version read sends back the link ids
-//! read with it (`crate::links`), one that states none does not.
+//! read with it (`crate::links`), one that states none does not, and one after two reads at
+//! that version that disagree on a link's id is refused with nothing sent (#93).
 
 use std::time::Duration;
 
@@ -247,4 +248,74 @@ async fn a_typed_write_stating_the_version_read_sends_the_links_ids_back() {
     assert_eq!(with_version["_links"], json!({"company": {"id": 1, "name": "Test Co"}}));
     let without: serde_json::Value = serde_json::from_str(&sent[2].body).unwrap();
     assert_eq!(without.get("_links"), None);
+}
+
+/// A job's line as a struct with no field for link ids.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Line {
+    company: String,
+}
+
+/// A record type with rows, for the typed layer's link memory across an exchange of names.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Job {
+    name: String,
+    lines: Vec<Line>,
+}
+
+impl crate::ApiRecord for Job {
+    const PATH: &'static str = "jobs";
+}
+
+/// A job as the server reads it, its lines linking to companies 1 and 2 under `names`.
+fn read_job(names: [&str; 2]) -> serde_json::Value {
+    let [first, second] = names;
+    json!({"name": "Brackets", "lines": [
+        {"company": first, "_links": {"company": {"id": 1, "name": first}}},
+        {"company": second, "_links": {"company": {"id": 2, "name": second}}}
+    ]})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_typed_write_after_reads_that_disagree_on_a_links_id_is_refused_unsent() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    // Companies 1 and 2 exchanged names between the reads; the job's version did not move.
+    let answers = vec![
+        Canned::ok(ETAG_V1, envelope(&read_job(["A", "B"]))),
+        Canned::ok(ETAG_V1, envelope(&read_job(["B", "A"]))),
+    ];
+    let server = serve(listener, answers);
+    let jobs = client.records::<Job>();
+    let first = jobs.read_versioned(RecordRef::Name("Brackets")).await.unwrap();
+    jobs.read_versioned(RecordRef::Name("Brackets")).await.unwrap();
+    let target = RecordRef::Name("Brackets").expecting(first.version.as_ref());
+    let refused = jobs.replace(target, &first.data).await.unwrap_err();
+    let ClientError::AmbiguousLink { field } = &refused else { panic!("{refused:?}") };
+    assert_eq!(field, "lines[0].company");
+    assert!(!refused.outcome_unknown());
+    assert_eq!(refused.idempotency_key(), None);
+    // Only the two reads reached the server.
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_typed_write_after_reads_that_agree_sends_the_links_ids() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    let answers = vec![
+        Canned::ok(ETAG_V1, envelope(&read_job(["A", "B"]))),
+        Canned::ok(ETAG_V1, envelope(&read_job(["A", "B"]))),
+        Canned::ok(ETAG_V2, envelope(&read_job(["A", "B"]))),
+    ];
+    let server = serve(listener, answers);
+    let jobs = client.records::<Job>();
+    let first = jobs.read_versioned(RecordRef::Name("Brackets")).await.unwrap();
+    jobs.read_versioned(RecordRef::Name("Brackets")).await.unwrap();
+    let target = RecordRef::Name("Brackets").expecting(first.version.as_ref());
+    jobs.replace(target, &first.data).await.unwrap();
+    let sent = server.join().unwrap();
+    let written: serde_json::Value = serde_json::from_str(&sent[2].body).unwrap();
+    assert_eq!(written["lines"][0]["_links"], json!({"company": {"id": 1, "name": "A"}}));
+    assert_eq!(written["lines"][1]["_links"], json!({"company": {"id": 2, "name": "B"}}));
 }
