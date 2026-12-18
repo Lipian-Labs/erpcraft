@@ -223,6 +223,7 @@ mod tests {
             read_only: true,
             secret: false,
             sensitive: false,
+            scannable: false,
             error: None,
         }
     }

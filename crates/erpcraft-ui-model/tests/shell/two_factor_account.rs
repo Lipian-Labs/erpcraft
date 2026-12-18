@@ -195,16 +195,20 @@ fn a_set_up_shows_the_secret_in_fours_its_address_and_asks_for_the_first_code() 
         let mut shell = setting_up(way);
         let snapshot = shell.snapshot();
         assert!(!snapshot.busy);
+        // Only the address is drawn as a QR code too.
+        let address =
+            shown("otpauth_uri", "Address for your authenticator app", &app_secret().otpauth_uri);
         let fields = vec![
             shown("secret", "Key for your authenticator app", "JBSW Y3DP EHPK 3PXP"),
-            shown("otpauth_uri", "Address for your authenticator app", &app_secret().otpauth_uri),
+            FieldState { scannable: true, ..address },
             code_field(),
         ];
         assert_eq!(snapshot.sections.len(), 1);
         assert_eq!(snapshot.sections[0].fields, fields);
         let notice = snapshot.notice.expect("a notice");
         assert_eq!(notice.level, NoticeLevel::Info);
-        assert!(notice.text.contains("Add this key to your authenticator app"), "{}", notice.text);
+        let says = "Scan the QR code with your authenticator app";
+        assert!(notice.text.contains(says), "{}", notice.text);
         let actions = vec![
             act(Action::Back, "Back", true),
             act(Action::ConfirmTwoFactor, "Turn on", false),

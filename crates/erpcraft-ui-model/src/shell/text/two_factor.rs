@@ -24,7 +24,7 @@ pub(in super::super) const OFF_WITH_BROWSER: &str = "Two-factor sign-in is off. 
 /// Off, and the server cannot set it up.
 pub(in super::super) const OFF_UNAVAILABLE: &str = "Two-factor sign-in is off, and this server cannot set it up yet: an administrator must first give the server its two-factor key.";
 /// A set-up begun: what to do with the key.
-pub(in super::super) const SET_UP_BEGUN: &str = "Add this key to your authenticator app: type it in, or give the app the address below. Then enter the six-digit code the app shows and choose Turn on. Cancel gives the set-up up.";
+pub(in super::super) const SET_UP_BEGUN: &str = "Scan the QR code with your authenticator app, or type the key into it, or give the app the address below. Then enter the six-digit code the app shows and choose Turn on. Cancel gives the set-up up.";
 /// The recovery codes, shown this once.
 pub(in super::super) const CODES_SHOWN: &str = "Two-factor sign-in is on. These are your recovery codes, shown this once: each works once, in place of a code from your authenticator app, if you lose your phone. Keep them somewhere safe, such as a password manager, then choose I have saved them.";
 /// The factor was turned off.

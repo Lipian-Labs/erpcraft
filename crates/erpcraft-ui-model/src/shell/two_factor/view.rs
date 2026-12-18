@@ -95,7 +95,10 @@ impl TwoFactorScreen {
             State::Off(_) if self.shows_password() => vec![self.password_field()],
             State::SettingUp { secret, .. } => vec![
                 shown(SECRET, text::SECRET_LABEL, grouped(&secret.secret)),
-                shown(OTPAUTH_URI, text::OTPAUTH_LABEL, secret.otpauth_uri.clone()),
+                FieldState {
+                    scannable: true,
+                    ..shown(OTPAUTH_URI, text::OTPAUTH_LABEL, secret.otpauth_uri.clone())
+                },
                 code_field(&self.code.0),
             ],
             State::Codes(codes) => {
@@ -133,6 +136,7 @@ impl TwoFactorScreen {
             read_only: false,
             secret: true,
             sensitive: false,
+            scannable: false,
             error,
         }
     }
@@ -165,7 +169,8 @@ fn on_notice(status: TwoFactorStatus) -> Notice {
     Notice { level, text: text::on_notice(left, few, status.is_available) }
 }
 
-/// A read-only text field showing `value`: the secret, its address or the recovery codes.
+/// A read-only text field showing `value`: the secret, its address or the recovery codes. Not
+/// scannable; the address is made so where it is shown.
 fn shown(name: &str, label: &str, value: String) -> FieldState {
     FieldState {
         name: name.to_owned(),
@@ -176,6 +181,7 @@ fn shown(name: &str, label: &str, value: String) -> FieldState {
         read_only: true,
         secret: false,
         sensitive: true,
+        scannable: false,
         error: None,
     }
 }
