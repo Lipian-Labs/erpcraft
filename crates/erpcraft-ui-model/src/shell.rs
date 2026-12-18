@@ -3,8 +3,9 @@
 //! does the work of its own commands and answers (`shell/`); the shell numbers the requests,
 //! keeps the history Back follows, and does what every screen shares: Back, Sign out, a session
 //! that ended, changes announced by the feed, and writes whose form was left before they were
-//! answered.
+//! answered. It also keeps how the person signed in, which the two-factor screen needs.
 
+mod entry;
 mod form;
 mod form_layout;
 mod home;
@@ -14,6 +15,7 @@ mod screen;
 mod sign_in;
 mod status;
 mod text;
+mod two_factor;
 mod value_check;
 
 use std::collections::VecDeque;
@@ -27,12 +29,13 @@ use offer::usable_while_busy;
 use screen::{Arrival, Change, Next, Screen};
 use sign_in::SignInScreen;
 use status::{Ask, Purpose};
+use two_factor::SignInWay;
 
 /// The application's state. See the crate documentation.
 ///
 /// Its `Debug` output never holds a password or a second factor's code: the sign-in form's
 /// fields are redacted, and so is the copy of a sent password it keeps while it may ask for a
-/// code.
+/// code; so are the two-factor screen's password, code, secret and recovery codes.
 #[derive(Debug)]
 pub struct Shell {
     /// The number of the last request made; the first is 1.
@@ -44,6 +47,9 @@ pub struct Shell {
     /// Saves and deletes still out when their form was left, oldest first: their answers are
     /// dropped, but one that may have changed a record makes that record type's lists stale.
     abandoned: VecDeque<AbandonedWrite>,
+    /// How the person signed in, from a successful sign-in until sign-out or the session's end:
+    /// the two-factor screen sends what a set-up needs by it. No password.
+    signed_in: Option<SignInWay>,
 }
 
 /// A save or delete whose form was left before its answer came.
@@ -75,6 +81,7 @@ impl Shell {
             screen: Screen::SignIn(Box::default()),
             history: Vec::new(),
             abandoned: VecDeque::new(),
+            signed_in: None,
         }
     }
 
@@ -117,27 +124,7 @@ impl Shell {
     #[must_use = "the effects must be run"]
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Answered { id, outcome } => {
-                if let Screen::SignIn(form) = &mut self.screen
-                    && form.is_lookup(id)
-                {
-                    form.methods_answer(outcome);
-                    return Vec::new();
-                }
-                let Some(purpose) = self.screen.status_mut().take_answer(id) else {
-                    return self.late_answer(id, &outcome);
-                };
-                let on_sign_in = matches!(self.screen, Screen::SignIn(_));
-                if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
-                    self.screen =
-                        Screen::SignIn(Box::new(SignInScreen::with_error(text::SESSION_ENDED)));
-                    self.history.clear();
-                    self.abandoned.clear();
-                    return Vec::new();
-                }
-                let next = self.screen.answer(purpose, outcome);
-                self.follow(next)
-            }
+            Event::Answered { id, outcome } => self.answered(id, outcome),
             Event::Changed { record_type, id, name, change } => {
                 let change = Change { record_type, id, name, kind: change };
                 self.mark_lists_behind(&change.record_type);
@@ -152,6 +139,35 @@ impl Shell {
                 self.follow(next)
             }
         }
+    }
+
+    /// A request came back: the sign-in form's question about a tenant, the open screen's
+    /// request (a session that ended goes to the sign-in form, whatever the screen), or a late
+    /// answer. A sign-in that worked notes how the person signed in.
+    fn answered(&mut self, id: RequestId, outcome: Result<Answer, Failure>) -> Vec<Effect> {
+        if let Screen::SignIn(form) = &mut self.screen
+            && form.is_lookup(id)
+        {
+            form.methods_answer(outcome);
+            return Vec::new();
+        }
+        let Some(purpose) = self.screen.status_mut().take_answer(id) else {
+            return self.late_answer(id, &outcome);
+        };
+        let on_sign_in = matches!(self.screen, Screen::SignIn(_));
+        if !on_sign_in && matches!(outcome, Err(Failure::SignedOut)) {
+            self.screen = Screen::SignIn(Box::new(SignInScreen::with_error(text::SESSION_ENDED)));
+            self.history.clear();
+            self.abandoned.clear();
+            self.signed_in = None;
+            return Vec::new();
+        }
+        let way = self.sign_in_way(purpose, &outcome);
+        let next = self.screen.answer(purpose, outcome);
+        if way.is_some() {
+            self.signed_in = way;
+        }
+        self.follow(next)
     }
 
     /// An answer the open screen does not wait for: dropped, unless it is an abandoned save or
@@ -203,7 +219,11 @@ impl Shell {
         match action {
             Action::Back => Ok(self.back(Arrival::default())),
             Action::SignOut => Ok(self.sign_out()),
-            Action::Cancel => Ok(self.cancel()),
+            Action::Cancel if matches!(self.screen, Screen::SignIn(_)) => Ok(self.cancel()),
+            Action::TwoFactor => {
+                let way = self.signed_in.clone().ok_or(CommandError::NotAvailable(action))?;
+                Ok(self.follow(two_factor::open(way)))
+            }
             _ => {
                 let next = self.screen.invoke(action)?;
                 Ok(self.follow(next))
@@ -265,7 +285,22 @@ impl Shell {
         self.screen = Screen::SignIn(Box::default());
         self.history.clear();
         self.abandoned.clear();
+        self.signed_in = None;
         self.ask(Some(Ask::new(Purpose::SignOut, Request::SignOut)))
+    }
+
+    /// How a sign-in answered `outcome` signed the person in, when it did: read from the sign-in
+    /// form before it takes the answer, which drops what it sent.
+    fn sign_in_way(
+        &self,
+        purpose: Purpose,
+        outcome: &Result<Answer, Failure>,
+    ) -> Option<SignInWay> {
+        let Screen::SignIn(form) = &self.screen else { return None };
+        if !matches!(outcome, Ok(Answer::SignedIn)) {
+            return None;
+        }
+        form.sign_in_way(purpose)
     }
 
     /// The user left the field `name`. On the sign-in form that asks which ways the tenant signs

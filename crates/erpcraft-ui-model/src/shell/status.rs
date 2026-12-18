@@ -31,6 +31,16 @@ pub(super) enum Purpose {
     Save,
     /// A form's delete.
     Delete,
+    /// The two-factor screen's status.
+    TwoFactorStatus,
+    /// The two-factor screen's start of a set-up.
+    SetUpTwoFactor,
+    /// The two-factor screen's confirm with the app's first code.
+    ConfirmTwoFactor,
+    /// The two-factor screen's new recovery codes.
+    NewRecoveryCodes,
+    /// The two-factor screen's turning the factor off.
+    TurnOffTwoFactor,
 }
 
 /// A request a screen made, before the shell numbers it.
@@ -139,6 +149,7 @@ impl Status {
             Failure::CannotRetry => self.error(text::CANNOT_RETRY),
             Failure::Provider(error) => self.error(text::provider_error(*error)),
             Failure::BrowserNotOpened => self.error(text::BROWSER_NOT_OPENED),
+            Failure::RefusedUnknown(message) => self.error(message.clone()),
         }
     }
 

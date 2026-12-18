@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The two-factor screen's texts: what each state says, and what happened and what to do next
+//! after a refusal or a lost answer.
+
+/// The two-factor screen's title.
+pub(in super::super) const TWO_FACTOR_TITLE: &str = "Two-factor sign-in";
+/// The label of the action that leaves the recovery codes (`Action::Discard` on this screen).
+pub(in super::super) const CODES_SAVED: &str = "I have saved them";
+/// The password field when the person signed in through a directory.
+pub(in super::super) const DIRECTORY_PASSWORD_LABEL: &str = "Directory password";
+/// The read-only field with the secret, for typing into the authenticator app.
+pub(in super::super) const SECRET_LABEL: &str = "Key for your authenticator app";
+/// The read-only field with the secret's `otpauth://` address.
+pub(in super::super) const OTPAUTH_LABEL: &str = "Address for your authenticator app";
+/// The read-only field with the recovery codes.
+pub(in super::super) const RECOVERY_CODES_LABEL: &str = "Recovery codes";
+
+/// Off, for a person who signs in with ERPCraft's own password.
+pub(in super::super) const OFF_WITH_PASSWORD: &str = "Two-factor sign-in is off. Turn it on and signing in will also ask for a code from an authenticator app on your phone, so a stolen password is not enough. Enter your password and choose Set up.";
+/// Off, for a person who signs in through a directory.
+pub(in super::super) const OFF_WITH_DIRECTORY: &str = "Two-factor sign-in is off. Turn it on and signing in will also ask for a code from an authenticator app on your phone, so a stolen password is not enough. Enter your directory password and choose Set up.";
+/// Off, for a person who signed in through the browser.
+pub(in super::super) const OFF_WITH_BROWSER: &str = "Two-factor sign-in is off. Turn it on and signing in with a password will also ask for a code from an authenticator app on your phone. Choose Set up.";
+/// Off, and the server cannot set it up.
+pub(in super::super) const OFF_UNAVAILABLE: &str = "Two-factor sign-in is off, and this server cannot set it up yet: an administrator must first give the server its two-factor key.";
+/// A set-up begun: what to do with the key.
+pub(in super::super) const SET_UP_BEGUN: &str = "Add this key to your authenticator app: type it in, or give the app the address below. Then enter the six-digit code the app shows and choose Turn on. Cancel gives the set-up up.";
+/// The recovery codes, shown this once.
+pub(in super::super) const CODES_SHOWN: &str = "Two-factor sign-in is on. These are your recovery codes, shown this once: each works once, in place of a code from your authenticator app, if you lose your phone. Keep them somewhere safe, such as a password manager, then choose I have saved them.";
+/// The factor was turned off.
+pub(in super::super) const TURNED_OFF: &str =
+    "Two-factor sign-in is now off: signing in asks only for your password again.";
+
+/// A set-up refused for a wrong password (`UNAUTHENTICATED`; the session is fine).
+pub(in super::super) const PASSWORD_REFUSED: &str =
+    "That password is wrong. Enter the password you sign in with and try again.";
+/// A set-up refused for want of the password (`VALIDATION_FAILED`).
+pub(in super::super) const PASSWORD_MISSING: &str =
+    "The server needs the password you sign in with to set this up. Enter it and try again.";
+/// A set-up refused because the factor is already on (`CONFLICT`).
+pub(in super::super) const ALREADY_ON: &str =
+    "Two-factor sign-in is already on for your account.";
+/// A set-up refused because the server has no two-factor key (`UNAVAILABLE`).
+pub(in super::super) const UNAVAILABLE_SET_UP: &str = "This server cannot set up two-factor sign-in right now: an administrator must first give it its two-factor key.";
+/// A confirm refused for a wrong or old code.
+pub(in super::super) const CONFIRM_CODE_REFUSED: &str = "That code is wrong or too old. Enter the newest code your authenticator app shows and try again.";
+/// A confirm refused because the set-up is too old or the factor already on (`CONFLICT`).
+pub(in super::super) const SET_UP_CONFLICT: &str = "This set-up can no longer be finished: it was begun more than 15 minutes ago, or two-factor sign-in is already on. The screen now shows how things stand; if it is off, start a new set-up.";
+/// A confirm refused because the server cannot check codes from an app (`UNAVAILABLE`).
+pub(in super::super) const UNAVAILABLE_CONFIRM: &str = "This server cannot check codes from your authenticator app right now, so the set-up cannot be finished. Try again later.";
+/// New codes or turning off refused because the factor is no longer on (`CONFLICT`).
+pub(in super::super) const ALREADY_OFF: &str = "Two-factor sign-in is no longer on for your account. The screen now shows how things stand.";
+/// New codes or turning off refused because the server cannot check codes from an app.
+pub(in super::super) const UNAVAILABLE_CODE: &str = "This server cannot check codes from your authenticator app right now. Use one of your recovery codes instead.";
+
+/// A set-up whose answer was lost.
+pub(in super::super) const SET_UP_UNKNOWN: &str = "The answer to the set-up was lost, so its key was not shown. Start the set-up again: a new one replaces it.";
+/// A confirm whose answer was lost, and the factor is on now.
+pub(in super::super) const CONFIRM_UNKNOWN_ON: &str = "Two-factor sign-in is now on, but the answer was lost, so your recovery codes were not shown. Get new ones now: enter a fresh code from your authenticator app and choose New recovery codes.";
+/// A confirm whose answer was lost, the factor still off, and the set-up still shown.
+pub(in super::super) const CONFIRM_UNKNOWN_OFF: &str = "The answer was lost, and two-factor sign-in is still off. Enter a fresh code from your authenticator app and choose Turn on again.";
+/// A confirm whose answer was lost, the factor still off, and the key no longer shown.
+pub(in super::super) const CONFIRM_UNKNOWN_RESTART: &str =
+    "The answer was lost, and two-factor sign-in is still off. Start the set-up again.";
+/// New recovery codes whose answer was lost.
+pub(in super::super) const NEW_CODES_UNKNOWN: &str = "The answer was lost, so your new recovery codes were not shown, and your old ones may no longer work. Get new ones again: enter a fresh code from your authenticator app and choose New recovery codes.";
+/// Turning off whose answer was lost.
+pub(in super::super) const TURN_OFF_UNKNOWN: &str = "The answer was lost. The screen now shows whether two-factor sign-in is on or off; if it is still on, enter a fresh code and choose Turn off again.";
+
+/// On: the first sentence, before the count of recovery codes.
+const ON: &str = "Two-factor sign-in is on.";
+/// On, with no recovery codes left.
+const NO_CODES_LEFT: &str = "You have no recovery codes left: get new ones now, or losing your phone will lock you out.";
+/// On, with few recovery codes left.
+const FEW_CODES_LEFT: &str = "That is few: get new ones soon.";
+/// On, and the server cannot check codes from the app now.
+const APP_CODES_UNCHECKED: &str = "This server cannot check codes from your authenticator app right now: use a recovery code instead.";
+/// On: how to get new codes or turn it off.
+const ON_NEXT: &str = "To get new recovery codes or turn two-factor sign-in off, enter a code from your authenticator app or a recovery code, then choose.";
+
+/// What the screen says while the factor is on: the recovery codes left (`few` when they are
+/// running out), whether codes from the app can be checked, and what to do next.
+pub(in super::super) fn on_notice(left: u32, few: bool, is_available: bool) -> String {
+    let count = match left {
+        0 => NO_CODES_LEFT.to_owned(),
+        1 => "You have 1 recovery code left.".to_owned(),
+        _ => format!("You have {left} recovery codes left."),
+    };
+    let mut parts = vec![ON.to_owned(), count];
+    if few && left > 0 {
+        parts.push(FEW_CODES_LEFT.to_owned());
+    }
+    if !is_available {
+        parts.push(APP_CODES_UNCHECKED.to_owned());
+    }
+    parts.push(ON_NEXT.to_owned());
+    parts.join(" ")
+}

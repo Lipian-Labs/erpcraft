@@ -167,7 +167,11 @@ fn home_snapshot() -> Snapshot {
             has_more: false,
             content: TableContent::Rows,
         }),
-        actions: vec![act(Action::Reload, "Reload", true), act(Action::SignOut, "Sign out", true)],
+        actions: vec![
+            act(Action::Reload, "Reload", true),
+            act(Action::TwoFactor, "Two-factor sign-in", true),
+            act(Action::SignOut, "Sign out", true),
+        ],
     }
 }
 

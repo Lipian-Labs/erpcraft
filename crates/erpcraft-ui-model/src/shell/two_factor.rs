@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The two-factor screen (#23): a signed-in person turns two-factor sign-in on, gets new recovery
+//! codes and turns it off. Home opens it; Back returns to Home.
+//!
+//! It reads the person's status as it opens. Off, and with a server that can set it up, it asks
+//! for the password the person signs in with (the directory's, with the user name the sign-in
+//! sent, for a directory sign-in; nothing for a browser sign-in) and starts a set-up; the
+//! password moves into the request at once. The set-up shows the secret for the authenticator
+//! app (grouped in fours) and its `otpauth://` address, and the app's first code turns the
+//! factor on and gives the ten recovery codes, shown in that one state until the person says
+//! they saved them. On, a code (from the app or a recovery code) gets new recovery codes or turns
+//! the factor off.
+//!
+//! The secret and the recovery codes are in the snapshot while their state lasts, since the
+//! snapshot is what is drawn, and are dropped the moment it is left: another state, Back, Sign
+//! out, a session that ended. Neither, nor a code or the password, is ever in `Debug` output.
+//!
+//! None of the four changes is ever sent again by the screen. When one's outcome is not known
+//! (`Failure::OutcomeUnknown`), the screen reads the status again and says what follows from it
+//! (`answer.rs`). What the screen shows is in `view.rs`.
+
+mod answer;
+mod view;
+
+use serde_json::Value;
+
+use crate::{
+    Action, CommandError, OneTimeCode, RecoveryCodeList, Request, SetUpProof, TwoFactorSecret,
+    TwoFactorStatus,
+};
+
+use super::entry::{CODE, Secret, filled_text, typed_code};
+use super::screen::{Next, Screen};
+use super::sign_in::{DIRECTORY_PASSWORD_MAX_LENGTH, PASSWORD, PASSWORD_MAX_LENGTH};
+use super::status::{Ask, Purpose, Status};
+
+/// How the signed-in person signed in, which decides what a set-up sends. Kept by the shell
+/// from a successful sign-in until the session ends; it holds no password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SignInWay {
+    /// With ERPCraft's own password: a set-up sends it.
+    Password,
+    /// Through the tenant's directory: a set-up sends the directory password and this user name.
+    Directory {
+        /// The user name (or email) the sign-in sent in the form's second field.
+        user_name: String,
+    },
+    /// Through the browser, with the tenant's provider: a set-up sends neither.
+    Browser,
+}
+
+/// Where the screen stands.
+#[derive(Debug)]
+enum State {
+    /// The status is being read (it is asked for as the screen opens, after Reload and after the
+    /// recovery codes are left).
+    Loading,
+    /// The status could not be read; the notice says why, and Reload asks again.
+    Failed,
+    /// The factor is off.
+    Off(TwoFactorStatus),
+    /// A set-up was begun: the secret waits for the app's first code.
+    SettingUp {
+        /// The status the set-up began from, which Cancel goes back to.
+        status: TwoFactorStatus,
+        /// The secret, shown in the snapshot while this state lasts.
+        secret: TwoFactorSecret,
+    },
+    /// The recovery codes, shown this once.
+    Codes(RecoveryCodeList),
+    /// The factor is on.
+    On(TwoFactorStatus),
+}
+
+/// What the next status read is for, so its answer says what follows from a change refused or
+/// whose answer was lost. Kept across a read that fails, until one succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// Say this, whatever the status (as an error).
+    Say(&'static str),
+    /// A confirm whose outcome is not known: what to say depends on the status.
+    ConfirmUnknown,
+}
+
+/// The two-factor screen's state.
+#[derive(Debug)]
+pub(super) struct TwoFactorScreen {
+    /// How the person signed in.
+    way: SignInWay,
+    /// Where the screen stands.
+    state: State,
+    /// The password field, while the factor is off; emptied when the set-up is sent.
+    password: Secret,
+    /// The code field, in the set-up and while the factor is on.
+    code: Secret,
+    /// What the status read out, or the next one, is for.
+    follow: Option<Follow>,
+    pub(super) status: Status,
+}
+
+/// Opens the screen for a person who signed in `way`, reading the status.
+pub(super) fn open(way: SignInWay) -> Next {
+    let screen = TwoFactorScreen {
+        way,
+        state: State::Loading,
+        password: Secret::default(),
+        code: Secret::default(),
+        follow: None,
+        status: Status::default(),
+    };
+    Next::Open(Screen::TwoFactor(Box::new(screen)), Some(status_ask()))
+}
+
+/// The request that reads the status.
+fn status_ask() -> Ask {
+    Ask::new(Purpose::TwoFactorStatus, Request::TwoFactorStatus)
+}
+
+impl TwoFactorScreen {
+    /// Keeps `value` in the password field (off, where it is shown) or the code field (in the
+    /// set-up and while on), whatever it is. The read-only fields refuse it; any other name is
+    /// not a field here.
+    pub(super) fn set_field(&mut self, name: &str, value: Value) -> Result<(), CommandError> {
+        if self.shows_password() && name == PASSWORD {
+            self.password.0 = value;
+            return Ok(());
+        }
+        if self.shows_code() && name == CODE {
+            self.code.0 = value;
+            return Ok(());
+        }
+        if self.field_names().iter().any(|shown| *shown == name) {
+            return Err(CommandError::ReadOnly(name.to_owned()));
+        }
+        Err(CommandError::NoSuchField(name.to_owned()))
+    }
+
+    /// Does one of the screen's own actions (Back and Sign out are the shell's).
+    pub(super) fn invoke(&mut self, action: Action) -> Result<Next, CommandError> {
+        let not_available = CommandError::NotAvailable(action);
+        let is_on = matches!(self.state, State::On(_));
+        let ask = match action {
+            Action::Reload if matches!(self.state, State::Failed) => self.reload(),
+            Action::Discard if matches!(self.state, State::Codes(_)) => self.reload(),
+            Action::SetUpTwoFactor => {
+                let proof = self.proof().ok_or(not_available)?;
+                self.password = Secret::default();
+                Ask::new(Purpose::SetUpTwoFactor, Request::SetUpTwoFactor(proof))
+            }
+            Action::ConfirmTwoFactor if matches!(self.state, State::SettingUp { .. }) => {
+                let code = self.typed().ok_or(not_available)?;
+                Ask::new(Purpose::ConfirmTwoFactor, Request::ConfirmTwoFactor(code))
+            }
+            Action::NewRecoveryCodes if is_on => {
+                let code = self.typed().ok_or(not_available)?;
+                Ask::new(Purpose::NewRecoveryCodes, Request::NewRecoveryCodes(code))
+            }
+            Action::TurnOffTwoFactor if is_on => {
+                let code = self.typed().ok_or(not_available)?;
+                Ask::new(Purpose::TurnOffTwoFactor, Request::TurnOffTwoFactor(code))
+            }
+            Action::Cancel => return self.cancel_set_up().ok_or(not_available),
+            _ => return Err(not_available),
+        };
+        self.status.notice = None;
+        Ok(Next::Stay(Some(ask)))
+    }
+
+    /// Drops what the screen shows and reads the status again: after Reload, and on leaving
+    /// the recovery codes (which go at once).
+    fn reload(&mut self) -> Ask {
+        self.state = State::Loading;
+        status_ask()
+    }
+
+    /// Gives up the set-up: the secret and the code go, and the screen is back where the set-up
+    /// began. Nothing is sent: a set-up never confirmed is replaced by the next one. `None` when
+    /// no set-up is shown.
+    fn cancel_set_up(&mut self) -> Option<Next> {
+        let status = match &self.state {
+            State::SettingUp { status, .. } => *status,
+            _ => return None,
+        };
+        self.state = State::Off(status);
+        self.code = Secret::default();
+        self.status.notice = None;
+        Some(Next::Stay(None))
+    }
+
+    /// What proves who sets the factor up, when the factor is off and the server can set it up:
+    /// the password field's text that fits (a directory's also in at most as many bytes) and,
+    /// for a directory sign-in, its user name; nothing for a browser sign-in.
+    fn proof(&self) -> Option<SetUpProof> {
+        if !matches!(self.state, State::Off(status) if status.is_available) {
+            return None;
+        }
+        match &self.way {
+            SignInWay::Browser => Some(SetUpProof { user_name: None, current_password: None }),
+            SignInWay::Password => {
+                let password = filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?;
+                Some(SetUpProof { user_name: None, current_password: Some(password) })
+            }
+            SignInWay::Directory { user_name } => {
+                let max_length = DIRECTORY_PASSWORD_MAX_LENGTH;
+                let password = filled_text(&self.password.0, max_length)
+                    .filter(|password| password.len() <= usize::from(max_length))?;
+                let user_name = Some(user_name.clone());
+                Some(SetUpProof { user_name, current_password: Some(password) })
+            }
+        }
+    }
+
+    /// The code field's code as it is sent, when it is filled with text that fits.
+    fn typed(&self) -> Option<OneTimeCode> {
+        typed_code(&self.code.0).map(OneTimeCode)
+    }
+
+    /// Whether the password field is shown: off, the server can set it up, and the person did
+    /// not sign in through the browser.
+    fn shows_password(&self) -> bool {
+        let can_set_up = matches!(self.state, State::Off(status) if status.is_available);
+        can_set_up && self.way != SignInWay::Browser
+    }
+
+    /// Whether the code field is shown: in the set-up and while the factor is on.
+    fn shows_code(&self) -> bool {
+        matches!(self.state, State::SettingUp { .. } | State::On(_))
+    }
+
+    /// Whether one of the four changes is out: Back waits for it, so its answer (recovery codes
+    /// above all) is not lost.
+    fn change_out(&self) -> bool {
+        self.status.waiting.is_some_and(|waiting| waiting.purpose != Purpose::TwoFactorStatus)
+    }
+}

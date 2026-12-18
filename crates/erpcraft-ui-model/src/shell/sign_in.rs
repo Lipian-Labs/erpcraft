@@ -35,13 +35,15 @@ use crate::{
     RequestId, Route, SectionState, SignInMethods, SignInProvider, SignInProviderKind, Snapshot,
 };
 
+use super::entry::{CODE, Secret, filled_text};
 use super::home::HomeScreen;
 use super::offer::offer;
 use super::screen::{Next, Screen};
 use super::status::{Ask, Purpose, Status};
 use super::text;
-use super::value_check::{Issue, check, is_filled};
-use code::{CODE, SecondFactor, Way};
+use super::two_factor::SignInWay;
+use super::value_check::{Issue, check};
+use code::{SecondFactor, Way};
 
 /// The tenant field's name.
 pub(super) const TENANT: &str = "tenant";
@@ -54,10 +56,10 @@ const TENANT_MAX_LENGTH: u16 = 140;
 /// The longest email the form takes (RFC 5321's limit on a path).
 const EMAIL_MAX_LENGTH: u16 = 254;
 /// The longest password the form takes, in characters (erpcraft-auth's `MAX_PASSWORD_CHARS`).
-const PASSWORD_MAX_LENGTH: u16 = 128;
+pub(super) const PASSWORD_MAX_LENGTH: u16 = 128;
 /// The longest password a directory is asked about, in bytes (erpcraft-directory's
 /// `MAX_PASSWORD_BYTES`); the field takes as many characters when the tenant has a directory.
-const DIRECTORY_PASSWORD_MAX_LENGTH: u16 = 1_024;
+pub(super) const DIRECTORY_PASSWORD_MAX_LENGTH: u16 = 1_024;
 
 /// What the form shows of one of its fields besides the value.
 struct Spec {
@@ -72,16 +74,6 @@ const EMAIL_SPEC: Spec =
     Spec { name: EMAIL, label: text::EMAIL_LABEL, max_length: EMAIL_MAX_LENGTH };
 const PASSWORD_SPEC: Spec =
     Spec { name: PASSWORD, label: text::PASSWORD_LABEL, max_length: PASSWORD_MAX_LENGTH };
-
-/// A secret as typed: a password, or a second factor's code. Its `Debug` shows nothing of it.
-#[derive(Default)]
-struct Secret(Value);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Secret(..)")
-    }
-}
 
 /// How a tenant signs in, as the server said.
 #[derive(Debug)]
@@ -357,6 +349,22 @@ impl SignInScreen {
         }
     }
 
+    /// How a sign-in made for `purpose` signs the person in, read just before its answer is: a
+    /// password, the directory (with the user name it sent, which setting up two-factor sign-in
+    /// sends again) or the browser. `None` for any other purpose. It holds no password.
+    pub(super) fn sign_in_way(&self, purpose: Purpose) -> Option<SignInWay> {
+        match purpose {
+            Purpose::SignIn => Some(SignInWay::Password),
+            Purpose::ProviderSignIn => Some(SignInWay::Browser),
+            Purpose::DirectorySignIn => {
+                let sent = self.second.as_ref().map(|second| second.sent_email().to_owned());
+                let user_name = sent.or_else(|| filled_text(&self.email, EMAIL_MAX_LENGTH))?;
+                Some(SignInWay::Directory { user_name })
+            }
+            _ => None,
+        }
+    }
+
     /// The three fields as credentials for ERPCraft's own password, when each holds text that fits.
     fn credentials(&self) -> Option<Credentials> {
         self.credentials_up_to(PASSWORD_MAX_LENGTH)
@@ -419,12 +427,6 @@ impl SignInScreen {
 /// Whether a field's value is text of at most `max_length` characters, or why not.
 fn checked(value: &Value, max_length: u16) -> Result<Value, Issue> {
     check(&FieldKind::Data { max_length }, value)
-}
-
-/// The field's text, if it is filled and fits.
-fn filled_text(value: &Value, max_length: u16) -> Option<String> {
-    let value = checked(value, max_length).ok().filter(is_filled)?;
-    value.as_str().map(str::to_owned)
 }
 
 /// The tenant's name as sent: the field's text without white space at either end, which no

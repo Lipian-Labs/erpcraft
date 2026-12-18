@@ -129,6 +129,7 @@ impl FormScreen {
                 self.status.error(notice);
             }
             Err(Failure::Refused(error)) => self.status.error(error.message),
+            Err(Failure::RefusedUnknown(message)) => self.status.error(message),
             _ => self.status.error(text::RETRY_NOT_SENT),
         }
         Next::Stay(None)
@@ -263,7 +264,8 @@ impl FormScreen {
 /// uses it too, for a retry whose form was left before its answer came.
 pub(in super::super) fn leaves_unknown(outcome: &Result<Answer, Failure>) -> bool {
     match outcome {
-        Err(Failure::Unreachable | Failure::CannotRetry) => true,
+        // A refusal this build cannot read says nothing it can trust about the first attempt.
+        Err(Failure::Unreachable | Failure::CannotRetry | Failure::RefusedUnknown(_)) => true,
         Err(Failure::Refused(error)) => error.code == ErrorCode::RateLimited,
         // The provider's failures answer only a sign-in, never a retry.
         Ok(_)
