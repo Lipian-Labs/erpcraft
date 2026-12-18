@@ -5,8 +5,8 @@
 //! `ETag`, or a [`ClientError`].
 
 use erpcraft_api::{
-    Envelope, IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, Meta, RecordVersion, TENANT_HEADER,
-    encode_tenant_name,
+    ApiError, Envelope, ErrorCode, IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, Meta, RecordVersion,
+    TENANT_HEADER, encode_tenant_name,
 };
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -134,8 +134,9 @@ pub(crate) struct Reply<T> {
 /// The envelope's data of `answer`.
 ///
 /// # Errors
-/// [`ClientError::Api`] or [`ClientError::Http`] for a failed answer, [`ClientError::Decode`] for
-/// a successful one that is not an envelope of `T` or has no data.
+/// [`ClientError::Api`], [`ClientError::UnknownCode`] or [`ClientError::Http`] for a failed
+/// answer, [`ClientError::Decode`] for a successful one that is not an envelope of `T` or has no
+/// data.
 pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<Reply<T>, ClientError> {
     if !SUCCESS.contains(&answer.status) {
         return Err(failure(answer));
@@ -151,7 +152,8 @@ pub(crate) fn decode<T: DeserializeOwned>(answer: Answer) -> Result<Reply<T>, Cl
 /// A successful answer with no data (`204`, or a body that is ignored).
 ///
 /// # Errors
-/// [`ClientError::Api`] or [`ClientError::Http`] for a failed answer.
+/// [`ClientError::Api`], [`ClientError::UnknownCode`] or [`ClientError::Http`] for a failed
+/// answer.
 pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
     if !SUCCESS.contains(&answer.status) {
         return Err(failure(answer));
@@ -172,27 +174,82 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
     })
 }
 
-/// The error of a failed answer: the server's error envelope, or just its status.
+/// The error of a failed answer: the server's error envelope, or just its status. The request
+/// id is the envelope's, else the header's.
 fn failure(answer: Answer) -> ClientError {
-    let Answer { status, request_id: header_id, key: idempotency_key, call_uncertain, .. } = answer;
-    let error = match serde_json::from_slice::<Envelope<serde_json::Value>>(&answer.body) {
-        Ok(Envelope { error: Some(error), meta, .. }) => {
-            let request_id = Some(meta.request_id).filter(|id| !id.is_empty()).or(header_id);
-            ClientError::Api { status, error, request_id, idempotency_key }
+    let Answer {
+        status, request_id: header_id, key: idempotency_key, call_uncertain, body, ..
+    } = answer;
+    let error = match read_refusal(&body) {
+        Some((refusal, request_id)) => {
+            let request_id = request_id.or(header_id);
+            match refusal {
+                Refusal::Known(error) => {
+                    ClientError::Api { status, error, request_id, idempotency_key }
+                }
+                Refusal::Unknown { code, message } => {
+                    ClientError::UnknownCode { status, code, message, request_id, idempotency_key }
+                }
+            }
         }
-        Ok(_) | Err(_) => ClientError::Http { status, request_id: header_id, idempotency_key },
+        None => ClientError::Http { status, request_id: header_id, idempotency_key },
     };
     error.after_uncertain_try(call_uncertain)
 }
 
+/// The error a failed answer's body carries.
+enum Refusal {
+    /// An error whose code this build knows.
+    Known(ApiError),
+    /// An error whose code this build does not know (a newer server's): its code and message.
+    Unknown {
+        /// The code as written.
+        code: String,
+        /// The message as written.
+        message: String,
+    },
+}
+
+/// The error in a failed answer's `body` and the request id in its meta (`None` when absent or
+/// empty); `None` for a body that is not an error envelope. Read field by field rather than as
+/// a whole [`Envelope`]: an error code this build does not know (from a newer server) would
+/// fail the whole envelope and lose the server's message and request id with it.
+fn read_refusal(body: &[u8]) -> Option<(Refusal, Option<String>)> {
+    let envelope: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = envelope.get("error").filter(|error| !error.is_null())?;
+    let refusal = match serde_json::from_value::<ApiError>(error.clone()) {
+        Ok(known) => Refusal::Known(known),
+        Err(_) => loose_refusal(error)?,
+    };
+    let request_id = envelope
+        .pointer("/meta/request_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    Some((refusal, request_id))
+}
+
+/// An envelope's `error` that does not read as an [`ApiError`], read loosely: its code and
+/// message, the code read as an [`ErrorCode`] when this build knows it (what else failed to
+/// read, such as malformed details, is dropped); `None` without a code and a message as text.
+fn loose_refusal(error: &serde_json::Value) -> Option<Refusal> {
+    let code = error.get("code")?.as_str()?;
+    let message = error.get("message")?.as_str()?.to_owned();
+    let known = serde_json::from_value::<ErrorCode>(serde_json::Value::from(code));
+    Some(match known {
+        Ok(code) => Refusal::Known(ApiError::new(code, message)),
+        Err(_) => Refusal::Unknown { code: code.to_owned(), message },
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use erpcraft_api::{ApiError, ErrorCode, ErrorDetail, Record};
+    use erpcraft_api::{ErrorDetail, Record};
     use serde_json::json;
 
     use super::*;
 
-    fn answer(status: u16, body: &serde_json::Value) -> Answer {
+    pub(super) fn answer(status: u16, body: &serde_json::Value) -> Answer {
         let body = serde_json::to_vec(body).unwrap();
         let request_id = Some("header-id".to_owned());
         let key = Some(key());
@@ -207,7 +264,7 @@ mod tests {
         }
     }
 
-    fn key() -> IdempotencyKey {
+    pub(super) fn key() -> IdempotencyKey {
         IdempotencyKey::parse("k1").unwrap()
     }
 
@@ -320,19 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn an_error_code_this_client_does_not_know_keeps_only_the_status() {
-        let body = json!({"data": null, "meta": {"request_id": "r5", "cursor": null,
-            "has_more": null}, "error": {"code": "SOMETHING_NEWER", "message": "New.",
-            "details": []}});
-        let refused = decode::<Record>(answer(409, &body));
-        let Err(ClientError::Http { status, request_id, idempotency_key }) = refused else {
-            panic!("{refused:?}");
-        };
-        assert_eq!((status, request_id.as_deref()), (409, Some("header-id")));
-        assert_eq!(idempotency_key, Some(key()));
-    }
-
-    #[test]
     fn an_error_envelope_becomes_an_api_error_with_its_request_id() {
         let body = json!({"data": null, "meta": {"request_id": "r2", "cursor": null,
             "has_more": null}, "error": {"code": "VALIDATION_FAILED", "message": "Check it.",
@@ -391,3 +435,7 @@ mod tests {
         assert!(matches!(refused, Err(ClientError::Http { status: 404, .. })));
     }
 }
+
+#[cfg(test)]
+#[path = "refusal_tests.rs"]
+mod refusal_tests;

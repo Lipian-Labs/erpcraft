@@ -35,6 +35,13 @@
 //! - **Signing in with a directory.** When the tenant's provider is an LDAP directory,
 //!   [`Client::directory_sign_in`] sends the directory's user name and password to the server
 //!   and keeps the session it answers with; no browser takes part.
+//! - **Two-factor sign-in.** [`Client::two_factor_status`], [`Client::set_up_two_factor`],
+//!   [`Client::confirm_two_factor`], [`Client::replace_recovery_codes`] and
+//!   [`Client::disable_two_factor`] are the signed-in person's own calls: a session's access
+//!   token only, never an API key. Their `POST`s carry no idempotency key and are never sent
+//!   twice once they may have reached the server (a code works once); a wrong code is
+//!   `SECOND_FACTOR_INVALID`, which leaves the session as it was. Confirming ends the person's
+//!   other sessions, not this one.
 //! - **Records.** Untyped on [`Client`] (records as JSON objects), or typed through
 //!   [`Client::records`] for a struct implementing [`ApiRecord`]. A record is named by
 //!   [`RecordRef`]: by name (one percent-encoded path segment) or by id.
@@ -66,8 +73,10 @@
 //!   record changed, or "read again"). Subscribe, wait for [`Subscription::live`], then read the
 //!   records. It reconnects and re-authenticates by itself, missing nothing.
 //! - **Errors.** [`ClientError`] keeps the server's error (code, message, fields, HTTP status and
-//!   request id) apart from transport, decoding and the client's own refusals. A failed refresh
-//!   says whether it may have spent the refresh token ([`ClientError::refresh_token_spent`]).
+//!   request id) apart from transport, decoding and the client's own refusals. An error code
+//!   this build does not know (a newer server's) keeps its message, status and request id
+//!   ([`ClientError::UnknownCode`]) and reads as no code. A failed refresh says whether it may
+//!   have spent the refresh token ([`ClientError::refresh_token_spent`]).
 
 mod bound;
 mod changes;
@@ -89,6 +98,7 @@ mod retry;
 mod session;
 mod target;
 mod transport;
+mod two_factor;
 mod typed;
 mod uncertainty;
 mod wire;
@@ -98,7 +108,8 @@ pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{
     Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion,
-    Target,
+    RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup, TwoFactorSetupRequest,
+    TwoFactorStatus,
 };
 pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;

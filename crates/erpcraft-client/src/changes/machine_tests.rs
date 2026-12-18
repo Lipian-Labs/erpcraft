@@ -335,6 +335,20 @@ fn another_connection_error_asks_for_a_reconnect() {
 }
 
 #[test]
+fn only_unauthenticated_asks_for_new_credentials_not_another_code_a_401_carries() {
+    let mut out = Record::default();
+    let mut machine = ready(&mut out);
+    machine.subscribe(10, (companies(), None), &mut out);
+    let directive = machine.on_message(refusal(None, ErrorCode::SecondFactorInvalid), &mut out);
+    let Directive::Reconnect(cause) = directive else { panic!("{directive:?}") };
+    assert_eq!(cause.code(), Some(ErrorCode::SecondFactorInvalid));
+    // On a subscription it ends that subscription, which `UNAUTHENTICATED` would keep.
+    machine.on_message(refusal(Some(1), ErrorCode::SecondFactorInvalid), &mut out);
+    let [(10, Some(refused))] = out.ended.as_slice() else { panic!("{:?}", out.ended) };
+    assert_eq!(refused.code(), Some(ErrorCode::SecondFactorInvalid));
+}
+
+#[test]
 fn a_full_buffer_pauses_and_resumes_after_the_last_delivered_cursor() {
     let mut out = Record::default();
     let mut machine = ready(&mut out);

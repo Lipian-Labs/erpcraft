@@ -160,6 +160,22 @@ impl Client {
         })
     }
 
+    /// The bearer signature of a call only a signed-in person may make (the two-factor calls):
+    /// as [`Client::signed`], but only with a session's access token, never an API key, which
+    /// the server refuses there.
+    ///
+    /// # Errors
+    /// [`ClientError::SessionChanged`] for a bound clone whose credentials were replaced;
+    /// [`ClientError::NotSignedIn`] without a session (no credentials, or an API key).
+    pub(crate) fn signed_session(&self) -> Result<Signature, ClientError> {
+        self.session.with(|store| {
+            self.check_binding(store)?;
+            let credentials = store.credentials();
+            let bearer = credentials.session().and_then(|_| credentials.bearer());
+            bearer.map(Signature::Bearer).ok_or(ClientError::NotSignedIn)
+        })
+    }
+
     /// Whether `store` still holds the credentials this clone is bound to (always, unbound).
     ///
     /// # Errors
@@ -201,10 +217,12 @@ impl Client {
         &self.transport
     }
 
-    /// Sends a call to a sign-in route with its retries, without an idempotency key: the server
-    /// takes none there (`erpcraft-server`'s `auth/routes.rs`: sign-in and refresh issue new
-    /// tokens a replay would hand out spent, and signing out twice changes nothing). So nothing
-    /// can fail before the request is sent.
+    /// Sends a call to a sign-in or two-factor route with its retries, without an idempotency
+    /// key: the server takes none there (`erpcraft-server`'s `auth/routes.rs`: sign-in and
+    /// refresh issue new tokens a replay would hand out spent, and signing out twice changes
+    /// nothing; `two_factor/routes.rs`: a code works once). So nothing can fail before the
+    /// request is sent, and a `POST` is tried again only after a failure that certainly sent
+    /// nothing (the transport's rule for a write without a key).
     ///
     /// # Errors
     /// [`ClientError::Transport`] and [`ClientError::BodyTooLarge`].

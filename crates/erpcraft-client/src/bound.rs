@@ -11,7 +11,8 @@
 //! the session is replaced is not recalled: its retries repeat the request as it was signed.
 
 use erpcraft_api::{
-    ListQuery, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion, SessionResponse,
+    ListQuery, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion, RecoveryCodes,
+    SessionResponse, TwoFactorCodeRequest, TwoFactorSetup, TwoFactorSetupRequest, TwoFactorStatus,
 };
 
 use crate::client::Client;
@@ -22,8 +23,8 @@ use crate::records::{Page, Written};
 use crate::target::{Versioned, WriteTarget};
 use crate::typed::{ApiRecord, TypedRecords};
 
-/// A client whose record, meta and refresh calls sign only with the credentials of the session
-/// it was bound to ([`Client::bound`]). Cheap to clone; clones share the binding.
+/// A client whose record, meta, two-factor and refresh calls sign only with the credentials of
+/// the session it was bound to ([`Client::bound`]). Cheap to clone; clones share the binding.
 #[derive(Debug, Clone)]
 pub struct BoundClient {
     /// A clone of the client with the binding set: its `signed()` and `refresh()` check it.
@@ -207,6 +208,59 @@ impl BoundClient {
     /// As [`Client::record_type`], and [`ClientError::SessionChanged`].
     pub async fn record_type(&self, name: &str) -> Result<RecordTypeDescription, ClientError> {
         self.client.record_type(name).await
+    }
+
+    /// As [`Client::two_factor_status`].
+    ///
+    /// # Errors
+    /// As [`Client::two_factor_status`], and [`ClientError::SessionChanged`].
+    pub async fn two_factor_status(&self) -> Result<TwoFactorStatus, ClientError> {
+        self.client.two_factor_status().await
+    }
+
+    /// As [`Client::set_up_two_factor`].
+    ///
+    /// # Errors
+    /// As [`Client::set_up_two_factor`], and [`ClientError::SessionChanged`].
+    pub async fn set_up_two_factor(
+        &self,
+        request: TwoFactorSetupRequest,
+    ) -> Result<TwoFactorSetup, ClientError> {
+        self.client.set_up_two_factor(request).await
+    }
+
+    /// As [`Client::confirm_two_factor`]: the binding holds afterwards, since confirming ends
+    /// the person's other sessions but not this one.
+    ///
+    /// # Errors
+    /// As [`Client::confirm_two_factor`], and [`ClientError::SessionChanged`].
+    pub async fn confirm_two_factor(
+        &self,
+        request: TwoFactorCodeRequest,
+    ) -> Result<RecoveryCodes, ClientError> {
+        self.client.confirm_two_factor(request).await
+    }
+
+    /// As [`Client::replace_recovery_codes`].
+    ///
+    /// # Errors
+    /// As [`Client::replace_recovery_codes`], and [`ClientError::SessionChanged`].
+    pub async fn replace_recovery_codes(
+        &self,
+        request: TwoFactorCodeRequest,
+    ) -> Result<RecoveryCodes, ClientError> {
+        self.client.replace_recovery_codes(request).await
+    }
+
+    /// As [`Client::disable_two_factor`].
+    ///
+    /// # Errors
+    /// As [`Client::disable_two_factor`], and [`ClientError::SessionChanged`].
+    pub async fn disable_two_factor(
+        &self,
+        request: TwoFactorCodeRequest,
+    ) -> Result<(), ClientError> {
+        self.client.disable_two_factor(request).await
     }
 
     /// Refreshes the bound session, as [`Client::refresh`], and only it: the ticket is taken
