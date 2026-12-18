@@ -32,8 +32,9 @@ macro_rules! setting {
 const COUNTRY: &str = "United States of America (the)";
 /// A currency every tenant has.
 const CURRENCY: &str = "USD";
-/// How many characters of a random key make a name unique enough for one run.
-const SUFFIX_LENGTH: usize = 10;
+/// How many characters of a random key make a name unique enough for one run: with the letter
+/// before it, the longest abbreviation a company takes (10 characters).
+const SUFFIX_LENGTH: usize = 9;
 
 /// The server's base URL.
 pub fn server() -> &'static str {
