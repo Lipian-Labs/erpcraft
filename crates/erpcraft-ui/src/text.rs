@@ -13,6 +13,8 @@ pub(crate) const BUSY_TEXT: &str = "Working…";
 pub(crate) const EMPTY_TABLE_TEXT: &str = "Nothing here yet.";
 /// What a table says when the model has more rows than it shows.
 pub(crate) const MORE_ROWS_TEXT: &str = "There are more rows to load.";
+/// The accessible name of the QR code drawn under a scannable field.
+pub(crate) const QR_CODE_TEXT: &str = "QR code to scan with your authenticator app";
 /// What follows the visible label of a field that must be filled.
 const REQUIRED_MARK: &str = " *";
 /// What follows the accessible name of a field that must be filled.
