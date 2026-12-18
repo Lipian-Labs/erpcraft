@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     OneTimeCode, ProviderSignInError, RecordBody, RecordVersion, RecoveryCodeList, SetUpProof,
-    SignInMethods, TwoFactorSecret, TwoFactorStatus,
+    SignInMethods, TwoFactorConfirm, TwoFactorSecret, TwoFactorStatus,
 };
 
 /// A request the shell wants made. Each carries a [`RequestId`] its [`Event`] gives back, so an
@@ -176,9 +176,10 @@ pub enum Request {
     /// Start setting two-factor sign-in up: answered with [`Answer::TwoFactorSecret`]. A wrong
     /// password comes back as [`Failure::Refused`] with `UNAUTHENTICATED` (the session is fine).
     SetUpTwoFactor(SetUpProof),
-    /// Turn two-factor sign-in on with the app's first code: answered with
-    /// [`Answer::RecoveryCodes`].
-    ConfirmTwoFactor(OneTimeCode),
+    /// Turn two-factor sign-in on with the app's first code, naming the set-up it confirms:
+    /// answered with [`Answer::RecoveryCodes`]. A set-up replaced meanwhile comes back as
+    /// [`Failure::Refused`] with `CONFLICT` and a detail on `setup_id`.
+    ConfirmTwoFactor(TwoFactorConfirm),
     /// Replace the recovery codes, with a code: answered with [`Answer::RecoveryCodes`].
     NewRecoveryCodes(OneTimeCode),
     /// Turn two-factor sign-in off, with a code: answered with [`Answer::Done`].

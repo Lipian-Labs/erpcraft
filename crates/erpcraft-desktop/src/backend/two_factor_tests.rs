@@ -7,10 +7,10 @@
 //! an error code this build does not know shown with its message. Expected values are written out
 //! by hand.
 
-use erpcraft_api::{ApiError, ErrorCode, TwoFactorStatus};
+use erpcraft_api::{ApiError, ErrorCode, TwoFactorSetupProof, TwoFactorStatus};
 use erpcraft_ui_model::{
     Answer, Effect, Failure, OneTimeCode, RecoveryCodeList, Request, RequestId, SetUpProof,
-    TwoFactorSecret,
+    TwoFactorConfirm, TwoFactorSecret,
 };
 
 use super::loopback_server::{
@@ -28,7 +28,15 @@ const TURN_OFF: &str = "POST /api/v1/two-factor/disable";
 const CODE: &str = "123456";
 const CODE_BODY: &str = r#"{"code":"123456"}"#;
 
-/// The factor on, with nine recovery codes left, on a server that can check codes.
+/// The factor off, on a server that names the directory's password as the set-up's proof.
+const STATUS_DIRECTORY: &str = concat!(
+    r#"{"data":{"is_on":false,"recovery_codes_left":0,"is_available":true,"#,
+    r#""is_required":false,"setup_proof":"directory"},"#,
+    r#""error":null,"meta":{"request_id":"r7","cursor":null,"has_more":null}}"#,
+);
+
+/// The factor on, with nine recovery codes left, on a server that can check codes and is too old
+/// to name the set-up's proof.
 const STATUS_ON: &str = concat!(
     r#"{"data":{"is_on":true,"recovery_codes_left":9,"is_available":true},"#,
     r#""error":null,"meta":{"request_id":"r8","cursor":null,"has_more":null}}"#,
@@ -37,7 +45,16 @@ const STATUS_ON: &str = concat!(
 /// The secret for the app, and the same as an `otpauth://` address.
 const SECRET: &str = "JBSWY3DPEHPK3PXP";
 const OTPAUTH_URI: &str = "otpauth://totp/acme:ana?secret=JBSWY3DPEHPK3PXP";
+/// The set-up's id the server gives.
+const SETUP_ID: &str = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6c8e0a1f";
 const SET_UP_ANSWER: &str = concat!(
+    r#"{"data":{"secret":"JBSWY3DPEHPK3PXP","#,
+    r#""otpauth_uri":"otpauth://totp/acme:ana?secret=JBSWY3DPEHPK3PXP","#,
+    r#""setup_id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6c8e0a1f"},"#,
+    r#""error":null,"meta":{"request_id":"r9","cursor":null,"has_more":null}}"#,
+);
+/// A set-up's answer from a server too old to give an id.
+const SET_UP_ANSWER_WITHOUT_ID: &str = concat!(
     r#"{"data":{"secret":"JBSWY3DPEHPK3PXP","#,
     r#""otpauth_uri":"otpauth://totp/acme:ana?secret=JBSWY3DPEHPK3PXP"},"#,
     r#""error":null,"meta":{"request_id":"r9","cursor":null,"has_more":null}}"#,
@@ -75,6 +92,12 @@ fn code() -> OneTimeCode {
     OneTimeCode(CODE.to_owned())
 }
 
+/// The confirm with the tests' code, naming `setup_id`.
+fn confirm(setup_id: Option<&str>) -> Request {
+    let setup_id = setup_id.map(str::to_owned);
+    Request::ConfirmTwoFactor(TwoFactorConfirm { code: code(), setup_id })
+}
+
 /// A set-up proved by the current password alone, as for a password sign-in.
 fn set_up() -> Request {
     Request::SetUpTwoFactor(SetUpProof {
@@ -87,7 +110,7 @@ fn set_up() -> Request {
 fn changes() -> [(Request, &'static str); 4] {
     [
         (set_up(), SET_UP),
-        (Request::ConfirmTwoFactor(code()), CONFIRM),
+        (confirm(None), CONFIRM),
         (Request::NewRecoveryCodes(code()), RECOVERY_CODES),
         (Request::TurnOffTwoFactor(code()), TURN_OFF),
     ]
@@ -109,9 +132,22 @@ fn the_status_is_read() {
         recovery_codes_left: 9,
         is_available: true,
         is_required: false,
+        setup_proof: None,
     };
     assert_eq!(outcome, Ok(Answer::TwoFactorStatus(status)));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, STATUS]);
+}
+
+#[test]
+fn the_status_names_the_proof_a_set_up_needs() {
+    let harness = Harness::signed_in(|_, _| Reply::Answer {
+        status: "200 OK",
+        etag: None,
+        body: STATUS_DIRECTORY,
+    });
+    let outcome = harness.run(first_attempt(2, Request::TwoFactorStatus));
+    let Ok(Answer::TwoFactorStatus(status)) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(status.setup_proof, Some(TwoFactorSetupProof::Directory));
 }
 
 #[test]
@@ -126,7 +162,11 @@ fn a_set_up_sends_the_proof_with_no_key_and_gives_the_secret() {
         current_password: Some("secret".to_owned()),
     });
     let outcome = harness.run(first_attempt(2, directory));
-    let secret = TwoFactorSecret { secret: SECRET.to_owned(), otpauth_uri: OTPAUTH_URI.to_owned() };
+    let secret = TwoFactorSecret {
+        secret: SECRET.to_owned(),
+        otpauth_uri: OTPAUTH_URI.to_owned(),
+        setup_id: Some(SETUP_ID.to_owned()),
+    };
     assert_eq!(outcome, Ok(Answer::TwoFactorSecret(secret)));
     let seen = harness.requests();
     assert_eq!(targets(&seen), [SIGN_IN, SET_UP]);
@@ -141,7 +181,7 @@ fn a_confirm_and_new_recovery_codes_send_the_code_and_give_the_codes() {
         etag: None,
         body: CODES_ANSWER,
     });
-    let confirmed = harness.run(first_attempt(2, Request::ConfirmTwoFactor(code())));
+    let confirmed = harness.run(first_attempt(2, confirm(None)));
     assert_eq!(confirmed, Ok(recovery_codes()));
     let replaced = harness.run(first_attempt(3, Request::NewRecoveryCodes(code())));
     assert_eq!(replaced, Ok(recovery_codes()));
@@ -151,6 +191,26 @@ fn a_confirm_and_new_recovery_codes_send_the_code_and_give_the_codes() {
         assert_eq!(request.body, CODE_BODY, "{}", request.target);
         assert_eq!(request.header("idempotency-key"), None, "{}", request.target);
     }
+}
+
+#[test]
+fn a_confirm_sends_the_set_up_id_it_was_given_and_none_from_an_older_server() {
+    let harness = Harness::signed_in(|target, _| {
+        let body = if target == SET_UP { SET_UP_ANSWER_WITHOUT_ID } else { CODES_ANSWER };
+        Reply::Answer { status: "200 OK", etag: None, body }
+    });
+    let named = harness.run(first_attempt(2, confirm(Some(SETUP_ID))));
+    assert_eq!(named, Ok(recovery_codes()));
+    let older = harness.run(first_attempt(3, set_up()));
+    let Ok(Answer::TwoFactorSecret(secret)) = older else { panic!("{older:?}") };
+    assert_eq!(secret.setup_id, None);
+    let unnamed = harness.run(first_attempt(4, confirm(secret.setup_id.as_deref())));
+    assert_eq!(unnamed, Ok(recovery_codes()));
+    let seen = harness.requests();
+    assert_eq!(targets(&seen), [SIGN_IN, CONFIRM, SET_UP, CONFIRM]);
+    let named_body = format!(r#"{{"code":"123456","setup_id":"{SETUP_ID}"}}"#);
+    assert_eq!(seen[1].body, named_body);
+    assert_eq!(seen[3].body, CODE_BODY);
 }
 
 #[test]
@@ -170,7 +230,7 @@ fn a_code_refused_for_an_expired_token_is_sent_again_after_a_refresh() {
         0 => Reply::Answer { status: "401 Unauthorized", etag: None, body: EXPIRED },
         _ => Reply::Answer { status: "200 OK", etag: None, body: CODES_ANSWER },
     });
-    let outcome = harness.run(first_attempt(2, Request::ConfirmTwoFactor(code())));
+    let outcome = harness.run(first_attempt(2, confirm(None)));
     assert_eq!(outcome, Ok(recovery_codes()));
     let seen = harness.requests();
     assert_eq!(targets(&seen), [SIGN_IN, CONFIRM, REFRESH, CONFIRM]);
@@ -186,7 +246,7 @@ fn a_wrong_code_is_refused_with_no_refresh() {
         etag: None,
         body: WRONG_CODE,
     });
-    let outcome = harness.run(first_attempt(2, Request::ConfirmTwoFactor(code())));
+    let outcome = harness.run(first_attempt(2, confirm(None)));
     let refusal = ApiError::new(ErrorCode::SecondFactorInvalid, WRONG_CODE_MESSAGE);
     assert_eq!(outcome, Err(Failure::Refused(refusal)));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, CONFIRM]);
@@ -209,7 +269,7 @@ fn a_set_up_refused_again_after_a_refresh_was_refused_for_its_password() {
 #[test]
 fn any_other_request_refused_again_after_a_refresh_signs_out() {
     let harness = Harness::signed_in(always_expired);
-    let outcome = harness.run(first_attempt(2, Request::ConfirmTwoFactor(code())));
+    let outcome = harness.run(first_attempt(2, confirm(None)));
     assert_eq!(outcome, Err(Failure::SignedOut));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, CONFIRM, REFRESH, CONFIRM]);
 }
@@ -256,7 +316,7 @@ fn a_change_whose_successful_answer_is_not_the_envelope_is_not_known() {
         etag: None,
         body: NOT_THE_ENVELOPE,
     });
-    let outcome = harness.run(first_attempt(2, Request::ConfirmTwoFactor(code())));
+    let outcome = harness.run(first_attempt(2, confirm(None)));
     assert_eq!(outcome, Err(Failure::OutcomeUnknown));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, CONFIRM]);
 }

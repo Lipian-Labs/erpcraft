@@ -2,12 +2,14 @@
 //! The two-factor screen's answers. A status read sets the state; a change moves to the state it
 //! leads to, or stays with a text. A change refused because the state moved on meanwhile
 //! (`CONFLICT`, `UNAVAILABLE`), or whose outcome is not known (`Failure::OutcomeUnknown`), reads
-//! the status again and says what follows from it; nothing is ever sent again by itself. A wrong
-//! code empties the code field. `SignedOut` never gets here: the shell ends the session first.
+//! the status again and says what follows from it; nothing is ever sent again by itself. A confirm
+//! refused because another set-up replaced the one shown (`CONFLICT` with a detail on
+//! `setup_id`) does the same, and says so. A wrong code empties the code field. `SignedOut` never
+//! gets here: the shell ends the session first.
 
-use erpcraft_api::{ApiError, ErrorCode};
+use erpcraft_api::{ApiError, ErrorCode, SETUP_ID_FIELD};
 
-use crate::{Answer, Failure, TwoFactorStatus};
+use crate::{Answer, Failure, TwoFactorSetupProof, TwoFactorStatus};
 
 use super::super::entry::Secret;
 use super::super::screen::Next;
@@ -121,6 +123,8 @@ impl TwoFactorScreen {
             Some(Follow::TurnOffConflict) if is_on && status.is_required => text::TURN_OFF_REQUIRED,
             Some(Follow::TurnOffConflict) if is_on => text::TURN_OFF_CONFLICT_ON,
             Some(Follow::TurnOffConflict) => text::ALREADY_OFF,
+            Some(Follow::SetUpReplaced) if is_on => text::SET_UP_REPLACED_ON,
+            Some(Follow::SetUpReplaced) => text::SET_UP_REPLACED_OFF,
             None => return,
         };
         self.status.error(said);
@@ -148,11 +152,7 @@ impl TwoFactorScreen {
             }
             Err(Failure::Refused(error)) => match error.code {
                 ErrorCode::Unauthenticated => self.say(self.password_refused_text()),
-                ErrorCode::ValidationFailed => {
-                    // The account has a password the server wants, whatever way the person came.
-                    self.asks_password = true;
-                    self.say(text::PASSWORD_MISSING)
-                }
+                ErrorCode::ValidationFailed => self.password_missing(),
                 ErrorCode::Conflict => self.read_again(Follow::Say(text::ALREADY_ON)),
                 ErrorCode::Unavailable => self.read_again(Follow::Say(text::UNAVAILABLE_SET_UP)),
                 _ => self.say_message(&error),
@@ -171,6 +171,9 @@ impl TwoFactorScreen {
     fn code_failed(&mut self, failure: Failure, texts: &CodeTexts) -> Next {
         match failure {
             Failure::Refused(error) => match error.code {
+                ErrorCode::Conflict if names_setup(&error) => {
+                    self.read_again(Follow::SetUpReplaced)
+                }
                 ErrorCode::SecondFactorInvalid => {
                     self.code = Secret::default();
                     self.say(texts.wrong)
@@ -187,12 +190,35 @@ impl TwoFactorScreen {
         }
     }
 
-    /// What a refused password says: someone who signs in through a directory may have a
-    /// password of ERPCraft's too, and then the server asks for that one.
+    /// A set-up refused for want of a password. From a server whose status named the proof, the
+    /// status changed meanwhile: it is read again, so the field follows it. From one that named
+    /// none, the account has a password the server wants, whatever way the person came, so the
+    /// screen offers the field.
+    fn password_missing(&mut self) -> Next {
+        if self.said_proof().is_some() {
+            return self.read_again(Follow::Say(text::PASSWORD_MISSING));
+        }
+        self.asks_password = true;
+        self.say(text::PASSWORD_MISSING)
+    }
+
+    /// What a refused password says: the directory's when the status named it; without a word
+    /// from the status, someone who signs in through a directory may have a password of
+    /// ERPCraft's too, and then the server asks for that one.
     fn password_refused_text(&self) -> &'static str {
-        match self.way {
-            SignInWay::Directory { .. } => text::DIRECTORY_PASSWORD_REFUSED,
-            SignInWay::Password | SignInWay::Browser => text::PASSWORD_REFUSED,
+        match (self.said_proof(), &self.way) {
+            (Some(TwoFactorSetupProof::Directory), _) => text::DIRECTORY_ONLY_PASSWORD_REFUSED,
+            (None, SignInWay::Directory { .. }) => text::DIRECTORY_PASSWORD_REFUSED,
+            _ => text::PASSWORD_REFUSED,
+        }
+    }
+
+    /// The proof the status named while the factor is off; `None` in another state or from a
+    /// server that does not name it.
+    fn said_proof(&self) -> Option<TwoFactorSetupProof> {
+        match self.state {
+            State::Off(status) => status.setup_proof,
+            _ => None,
         }
     }
 
@@ -216,4 +242,10 @@ impl TwoFactorScreen {
         self.status.error(error.message.clone());
         Next::Stay(None)
     }
+}
+
+/// Whether `error` names the set-up's id: a confirm refused because another set-up replaced the
+/// one it named, told from a confirm's other conflicts.
+fn names_setup(error: &ApiError) -> bool {
+    error.details.iter().any(|detail| detail.field == SETUP_ID_FIELD)
 }

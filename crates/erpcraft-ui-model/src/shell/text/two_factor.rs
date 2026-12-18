@@ -8,7 +8,7 @@ use crate::TwoFactorStatus;
 pub(in super::super) const TWO_FACTOR_TITLE: &str = "Two-factor sign-in";
 /// The label of the action that leaves the recovery codes (`Action::Discard` on this screen).
 pub(in super::super) const CODES_SAVED: &str = "I have saved them";
-/// The password field when the person signed in through a directory.
+/// The password field when the set-up asks for the directory's password.
 pub(in super::super) const DIRECTORY_PASSWORD_LABEL: &str = "Directory password";
 /// The read-only field with the secret, for typing into the authenticator app.
 pub(in super::super) const SECRET_LABEL: &str = "Key for your authenticator app";
@@ -19,10 +19,13 @@ pub(in super::super) const RECOVERY_CODES_LABEL: &str = "Recovery codes";
 
 /// Off, for a person who signs in with ERPCraft's own password.
 pub(in super::super) const OFF_WITH_PASSWORD: &str = "Two-factor sign-in is off. Turn it on and signing in will also ask for a code from an authenticator app on your phone, so a stolen password is not enough. Enter your password and choose Set up.";
-/// Off, for a person who signs in through a directory.
+/// Off, and a set-up asks for the directory's password.
 pub(in super::super) const OFF_WITH_DIRECTORY: &str = "Two-factor sign-in is off. Turn it on and signing in will also ask for a code from an authenticator app on your phone, so a stolen password is not enough. Enter your directory password and choose Set up.";
-/// Off, for a person who signed in through the browser.
+/// Off, and a set-up asks for no password (the person signs in through the browser).
 pub(in super::super) const OFF_WITH_BROWSER: &str = "Two-factor sign-in is off. Turn it on and signing in with a password will also ask for a code from an authenticator app on your phone. Choose Set up.";
+/// Off, and a set-up asks for the directory's password, but the person did not sign in through
+/// the directory, so the screen does not know their name there.
+pub(in super::super) const OFF_DIRECTORY_SIGN_IN_FIRST: &str = "Two-factor sign-in is off. Setting it up needs your directory password and the user name you sign in to your directory with: sign out, sign in through your directory, and open this screen again.";
 /// Off, and the server cannot set it up.
 pub(in super::super) const OFF_UNAVAILABLE: &str = "Two-factor sign-in is off, and this server cannot set it up yet: an administrator must first give the server its two-factor key.";
 /// Off and required by the organisation, for a person who signs in with ERPCraft's own password.
@@ -31,6 +34,9 @@ pub(in super::super) const REQUIRED_OFF_WITH_PASSWORD: &str = "Your organisation
 pub(in super::super) const REQUIRED_OFF_WITH_DIRECTORY: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in will then also ask for a code from an authenticator app on your phone. Enter your directory password and choose Set up.";
 /// Off and required by the organisation, for a person who signed in through the browser.
 pub(in super::super) const REQUIRED_OFF_WITH_BROWSER: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on: signing in with a password will then also ask for a code from an authenticator app on your phone. Choose Set up.";
+/// Off and required by the organisation, and a set-up asks for the directory's password, but the
+/// person did not sign in through the directory.
+pub(in super::super) const REQUIRED_OFF_DIRECTORY_SIGN_IN_FIRST: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on. Setting it up needs your directory password and the user name you sign in to your directory with: sign out, sign in through your directory, and open this screen again.";
 /// Off, required by the organisation, and the server cannot set it up.
 pub(in super::super) const REQUIRED_OFF_UNAVAILABLE: &str = "Your organisation requires two-factor sign-in, and nothing else can be done until it is on, but this server cannot set it up yet. Ask your administrator: they must first give the server its two-factor key.";
 /// A set-up begun: what to do with the key.
@@ -44,8 +50,11 @@ pub(in super::super) const TURNED_OFF: &str =
 /// A set-up refused for a wrong password (`UNAUTHENTICATED`; the session is fine).
 pub(in super::super) const PASSWORD_REFUSED: &str =
     "That password is wrong. Enter the password you sign in with and try again.";
-/// A set-up refused for a wrong password, for a person who signed in through a directory.
+/// A set-up refused for a wrong password, for a person who signed in through a directory, from a
+/// server whose status did not say which password it wanted.
 pub(in super::super) const DIRECTORY_PASSWORD_REFUSED: &str = "That password was refused. Enter your directory password, or your ERPCraft password if you have one, and try again.";
+/// A set-up refused for a wrong directory password, the status having named the directory's.
+pub(in super::super) const DIRECTORY_ONLY_PASSWORD_REFUSED: &str = "That directory password was refused. Enter the password you sign in to your directory with and try again.";
 /// A set-up refused for want of the password (`VALIDATION_FAILED`).
 pub(in super::super) const PASSWORD_MISSING: &str =
     "The server needs the password you sign in with to set this up. Enter it and try again.";
@@ -57,6 +66,12 @@ pub(in super::super) const UNAVAILABLE_SET_UP: &str = "This server cannot set up
 pub(in super::super) const CONFIRM_CODE_REFUSED: &str = "That code is wrong or too old. Enter the newest code your authenticator app shows and try again.";
 /// A confirm refused because the set-up is too old or the factor already on (`CONFLICT`).
 pub(in super::super) const SET_UP_CONFLICT: &str = "This set-up can no longer be finished: it was begun more than 15 minutes ago, or two-factor sign-in is already on. The screen now shows how things stand; if it is off, start a new set-up.";
+/// A confirm refused because another set-up, begun elsewhere, replaced the one shown (`CONFLICT`
+/// naming the set-up), and the factor is still off.
+pub(in super::super) const SET_UP_REPLACED_OFF: &str = "This set-up was replaced by another one, begun elsewhere (in another window or on another device), so it can no longer be finished, and two-factor sign-in is still off. Start a new set-up here, and use only the key it shows.";
+/// A confirm refused because another set-up replaced the one shown, and the factor is now on:
+/// the other set-up was finished.
+pub(in super::super) const SET_UP_REPLACED_ON: &str = "This set-up was replaced by another one, begun elsewhere (in another window or on another device), and two-factor sign-in is now on with that one. The key this screen showed does not work: use the entry in your authenticator app from the other set-up.";
 /// A confirm refused because the server cannot check codes from an app (`UNAVAILABLE`).
 pub(in super::super) const UNAVAILABLE_CONFIRM: &str = "This server cannot check codes from your authenticator app right now, so the set-up cannot be finished. Try again later.";
 /// New codes or turning off refused because the factor is no longer on (`CONFLICT`).

@@ -100,7 +100,7 @@ pub(super) async fn call(client: &BoundClient, request: &Request) -> Result<Answ
         }
         Request::TwoFactorStatus => two_factor::status(client).await,
         Request::SetUpTwoFactor(proof) => two_factor::set_up(client, proof).await,
-        Request::ConfirmTwoFactor(code) => two_factor::confirm(client, code).await,
+        Request::ConfirmTwoFactor(confirm) => two_factor::confirm(client, confirm).await,
         Request::NewRecoveryCodes(code) => two_factor::new_recovery_codes(client, code).await,
         Request::TurnOffTwoFactor(code) => two_factor::turn_off(client, code).await,
     }

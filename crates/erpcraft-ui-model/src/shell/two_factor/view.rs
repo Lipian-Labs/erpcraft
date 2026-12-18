@@ -15,7 +15,7 @@ use super::super::offer::offer;
 use super::super::sign_in::{DIRECTORY_PASSWORD_MAX_LENGTH, PASSWORD, PASSWORD_MAX_LENGTH};
 use super::super::text;
 use super::super::value_check::check;
-use super::{SignInWay, State, TwoFactorScreen};
+use super::{Asked, State, TwoFactorScreen};
 
 /// The read-only field with the secret.
 const SECRET: &str = "secret";
@@ -115,10 +115,11 @@ impl TwoFactorScreen {
         }
     }
 
-    /// The password field: its value never shown, its error when it is not text or too long
-    /// (for a directory, in characters or in bytes).
+    /// The password field, labelled and limited for the password the set-up asks for: its value
+    /// never shown, its error when it is not text or too long (for a directory, in characters or
+    /// in bytes).
     fn password_field(&self) -> FieldState {
-        let is_directory = matches!(self.way, SignInWay::Directory { .. });
+        let is_directory = self.off_asked() == Some(Asked::Directory);
         let (label, max_length) = if is_directory {
             (text::DIRECTORY_PASSWORD_LABEL, DIRECTORY_PASSWORD_MAX_LENGTH)
         } else {
@@ -160,31 +161,20 @@ impl TwoFactorScreen {
     }
 
     /// What the off state says: whether the organisation requires the factor, whether the server
-    /// can set it up, and what to type for the way the person signed in.
+    /// can set it up, and what to type for the password the set-up asks for.
     fn off_text(&self, status: TwoFactorStatus) -> &'static str {
-        let password = match self.way {
-            SignInWay::Password => true,
-            SignInWay::Directory { .. } => return directory_off_text(status),
-            SignInWay::Browser => self.asks_password,
-        };
-        match (status.is_available, status.is_required, password) {
+        match (status.is_available, status.is_required, self.asked(status)) {
             (false, false, _) => text::OFF_UNAVAILABLE,
             (false, true, _) => text::REQUIRED_OFF_UNAVAILABLE,
-            (true, false, true) => text::OFF_WITH_PASSWORD,
-            (true, false, false) => text::OFF_WITH_BROWSER,
-            (true, true, true) => text::REQUIRED_OFF_WITH_PASSWORD,
-            (true, true, false) => text::REQUIRED_OFF_WITH_BROWSER,
+            (true, false, Asked::Password) => text::OFF_WITH_PASSWORD,
+            (true, false, Asked::Directory) => text::OFF_WITH_DIRECTORY,
+            (true, false, Asked::DirectoryWithoutName) => text::OFF_DIRECTORY_SIGN_IN_FIRST,
+            (true, false, Asked::Nothing) => text::OFF_WITH_BROWSER,
+            (true, true, Asked::Password) => text::REQUIRED_OFF_WITH_PASSWORD,
+            (true, true, Asked::Directory) => text::REQUIRED_OFF_WITH_DIRECTORY,
+            (true, true, Asked::DirectoryWithoutName) => text::REQUIRED_OFF_DIRECTORY_SIGN_IN_FIRST,
+            (true, true, Asked::Nothing) => text::REQUIRED_OFF_WITH_BROWSER,
         }
-    }
-}
-
-/// What the off state says to a person who signed in through a directory.
-fn directory_off_text(status: TwoFactorStatus) -> &'static str {
-    match (status.is_available, status.is_required) {
-        (false, false) => text::OFF_UNAVAILABLE,
-        (false, true) => text::REQUIRED_OFF_UNAVAILABLE,
-        (true, false) => text::OFF_WITH_DIRECTORY,
-        (true, true) => text::REQUIRED_OFF_WITH_DIRECTORY,
     }
 }
 

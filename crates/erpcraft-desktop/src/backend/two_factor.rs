@@ -9,10 +9,13 @@
 //! again from the request the backend holds; no other copy of a password or a code is made, and
 //! none is written anywhere.
 
-use erpcraft_api::{RecoveryCodes, TwoFactorCodeRequest, TwoFactorSetup, TwoFactorSetupRequest};
+use erpcraft_api::{
+    RecoveryCodes, TwoFactorCodeRequest, TwoFactorConfirmRequest, TwoFactorSetup,
+    TwoFactorSetupRequest,
+};
 use erpcraft_client::{BoundClient, ClientError};
 use erpcraft_ui_model::{
-    Answer, OneTimeCode, RecoveryCodeList, Request, SetUpProof, TwoFactorSecret,
+    Answer, OneTimeCode, RecoveryCodeList, Request, SetUpProof, TwoFactorConfirm, TwoFactorSecret,
 };
 
 /// Whether `request` is one of the two-factor screen's.
@@ -44,12 +47,17 @@ pub(super) async fn set_up(
     client.set_up_two_factor(body).await.map(secret)
 }
 
-/// Turns the factor on with the app's first code: the recovery codes, shown once.
+/// Turns the factor on with the app's first code, naming the set-up it confirms (none when the
+/// server gave none): the recovery codes, shown once.
 pub(super) async fn confirm(
     client: &BoundClient,
-    code: &OneTimeCode,
+    confirm: &TwoFactorConfirm,
 ) -> Result<Answer, ClientError> {
-    client.confirm_two_factor(code_body(code)).await.map(recovery_codes)
+    let body = TwoFactorConfirmRequest {
+        code: confirm.code.0.clone(),
+        setup_id: confirm.setup_id.clone(),
+    };
+    client.confirm_two_factor(body).await.map(recovery_codes)
 }
 
 /// Replaces the recovery codes, with a code from the app or a recovery code.
@@ -73,10 +81,10 @@ fn code_body(code: &OneTimeCode) -> TwoFactorCodeRequest {
     TwoFactorCodeRequest { code: code.0.clone() }
 }
 
-/// The set-up's answer as the model's.
+/// The set-up's answer as the model's, its id kept for the confirm.
 fn secret(setup: TwoFactorSetup) -> Answer {
-    let TwoFactorSetup { secret, otpauth_uri } = setup;
-    Answer::TwoFactorSecret(TwoFactorSecret { secret, otpauth_uri })
+    let TwoFactorSetup { secret, otpauth_uri, setup_id } = setup;
+    Answer::TwoFactorSecret(TwoFactorSecret { secret, otpauth_uri, setup_id })
 }
 
 /// New recovery codes as the model's.

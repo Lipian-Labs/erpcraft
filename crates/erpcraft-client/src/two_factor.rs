@@ -29,8 +29,8 @@
 
 use erpcraft_api::{
     RecoveryCodes, TWO_FACTOR_CONFIRM_PATH, TWO_FACTOR_DISABLE_PATH, TWO_FACTOR_PATH,
-    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest, TwoFactorSetup,
-    TwoFactorSetupRequest, TwoFactorStatus,
+    TWO_FACTOR_RECOVERY_CODES_PATH, TWO_FACTOR_SETUP_PATH, TwoFactorCodeRequest,
+    TwoFactorConfirmRequest, TwoFactorSetup, TwoFactorSetupRequest, TwoFactorStatus,
 };
 use reqwest::Method;
 use serde::Serialize;
@@ -40,8 +40,9 @@ use crate::error::ClientError;
 use crate::wire::{Call, decode, decode_empty};
 
 impl Client {
-    /// Whether the person has two-factor sign-in on, how many recovery codes are left, and
-    /// whether this server can set it up or check a code from an app
+    /// Whether the person has two-factor sign-in on, how many recovery codes are left, whether
+    /// this server can set it up or check a code from an app, whether their organisation requires
+    /// it, and which password a set-up needs (`setup_proof`, `None` from an older server)
     /// (`GET /api/v1/two-factor`). A read: retried as any read.
     ///
     /// # Errors
@@ -54,7 +55,8 @@ impl Client {
     }
 
     /// Starts setting the factor up (`POST /api/v1/two-factor/setup`): the secret to put in the
-    /// authenticator app, shown once. Nothing is on until [`Client::confirm_two_factor`]; a
+    /// authenticator app, shown once, and the set-up's id (`setup_id`, `None` from an older
+    /// server) to send back with the confirm. Nothing is on until [`Client::confirm_two_factor`]; a
     /// set-up never confirmed is replaced by the next one. The request (the password the person
     /// signs in with, and for a directory their name there) is consumed, so it is not kept.
     ///
@@ -76,7 +78,10 @@ impl Client {
     }
 
     /// Turns the factor on with the app's first code (`POST /api/v1/two-factor/confirm`) and
-    /// gives the ten recovery codes, shown this once. Confirming ends the person's other
+    /// gives the ten recovery codes, shown this once. The request names the set-up it confirms
+    /// (the `setup_id` the set-up gave, or `None` when it gave none), so a set-up replaced
+    /// meanwhile by another session of the person is refused, not finished with a secret this
+    /// client never showed. Confirming ends the person's other
     /// sessions on the server, but not this one: the client keeps its session, which goes on
     /// working (a [`crate::BoundClient`] of it stays current); other programs and devices
     /// signed in as the person must sign in again, with a code.
@@ -93,11 +98,13 @@ impl Client {
     /// (`401`) for a wrong, used or old code (the session is still good: ask for a new code),
     /// `UNAUTHENTICATED` for an expired access token (the code was not used: refresh and send
     /// it again while it is fresh), `CONFLICT` with no set-up to confirm (none, or one begun
-    /// more than 15 minutes ago) or with the factor already on, `UNAVAILABLE` when this server
-    /// cannot check the code, `RATE_LIMITED`.
+    /// more than 15 minutes ago), with the factor already on, or with the set-up named replaced
+    /// by a newer one (its error's details then name `setup_id`, [`erpcraft_api::SETUP_ID_FIELD`],
+    /// and nothing was spent), `UNAVAILABLE` when this server cannot check the code,
+    /// `RATE_LIMITED`.
     pub async fn confirm_two_factor(
         &self,
-        request: TwoFactorCodeRequest,
+        request: TwoFactorConfirmRequest,
     ) -> Result<RecoveryCodes, ClientError> {
         let call = self.two_factor_post(TWO_FACTOR_CONFIRM_PATH, &request)?;
         Ok(decode::<RecoveryCodes>(self.exchange(call).await?)?.data)

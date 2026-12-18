@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use erpcraft_api::ErrorCode;
+use erpcraft_api::{ErrorCode, SETUP_ID_FIELD, TwoFactorSetupProof};
 use serde_json::{Value, json};
 
 use super::*;
@@ -25,6 +25,9 @@ const RECOVERY_CODE: &str = "AAAA-BBBB-CCCC-DDDD";
 
 /// The secret the canned set-up gives.
 const SECRET: &str = "JBSWY3DPEHPK3PXP";
+
+/// The set-up's id the canned set-up gives.
+const SETUP_ID: &str = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6c8e0a1f";
 
 /// A two-factor route, to run the same check on each.
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +48,11 @@ fn code() -> TwoFactorCodeRequest {
     TwoFactorCodeRequest { code: CODE.to_owned() }
 }
 
+/// The confirm's body with [`CODE`], naming `setup_id`.
+fn confirm(setup_id: Option<&str>) -> TwoFactorConfirmRequest {
+    TwoFactorConfirmRequest { code: CODE.to_owned(), setup_id: setup_id.map(str::to_owned) }
+}
+
 fn setup_request() -> TwoFactorSetupRequest {
     TwoFactorSetupRequest { user_name: None, current_password: Some("Correct horse 1".to_owned()) }
 }
@@ -53,7 +61,7 @@ fn setup_request() -> TwoFactorSetupRequest {
 async fn send(client: &Client, route: Route) -> Result<(), ClientError> {
     match route {
         Route::SetUp => client.set_up_two_factor(setup_request()).await.map(|_| ()),
-        Route::Confirm => client.confirm_two_factor(code()).await.map(|_| ()),
+        Route::Confirm => client.confirm_two_factor(confirm(None)).await.map(|_| ()),
         Route::RecoveryCodes => client.replace_recovery_codes(code()).await.map(|_| ()),
         Route::Disable => client.disable_two_factor(code()).await,
     }
@@ -122,6 +130,7 @@ async fn the_status_is_read_with_the_access_token_and_no_key() {
         recovery_codes_left: 10,
         is_available: true,
         is_required: false,
+        setup_proof: None,
     };
     assert_eq!(status, expected);
     let sent = server.join().unwrap();
@@ -137,7 +146,7 @@ async fn each_change_posts_its_body_signed_and_with_no_key() {
     let (listener, client) = listener_and_client();
     sign_in(&client, "1");
     let uri = format!("otpauth://totp/ERPCraft:ana?secret={SECRET}");
-    let setup = json!({"secret": SECRET, "otpauth_uri": uri});
+    let setup = json!({"secret": SECRET, "otpauth_uri": uri, "setup_id": SETUP_ID});
     let answers = vec![
         Canned::ok("", envelope(&setup)),
         Canned::ok("", envelope(&codes_body())),
@@ -147,7 +156,8 @@ async fn each_change_posts_its_body_signed_and_with_no_key() {
     let server = serve(listener, answers);
     let begun = client.set_up_two_factor(setup_request()).await.unwrap();
     assert_eq!((begun.secret.as_str(), begun.otpauth_uri.as_str()), (SECRET, uri.as_str()));
-    let confirmed = client.confirm_two_factor(code()).await.unwrap();
+    assert_eq!(begun.setup_id.as_deref(), Some(SETUP_ID));
+    let confirmed = client.confirm_two_factor(confirm(begun.setup_id.as_deref())).await.unwrap();
     assert_eq!(confirmed.recovery_codes, [RECOVERY_CODE]);
     let replaced = client.replace_recovery_codes(code()).await.unwrap();
     assert_eq!(replaced.recovery_codes, [RECOVERY_CODE]);
@@ -157,7 +167,7 @@ async fn each_change_posts_its_body_signed_and_with_no_key() {
     let sent = server.join().unwrap();
     let expected = [
         ("post /api/v1/two-factor/setup ", json!({"current_password": "Correct horse 1"})),
-        ("post /api/v1/two-factor/confirm ", json!({"code": CODE})),
+        ("post /api/v1/two-factor/confirm ", json!({"code": CODE, "setup_id": SETUP_ID})),
         ("post /api/v1/two-factor/recovery-codes ", json!({"code": CODE})),
         ("post /api/v1/two-factor/disable ", json!({"code": CODE})),
     ];
@@ -194,7 +204,7 @@ async fn a_bound_client_whose_session_was_replaced_sends_nothing() {
     sign_in(&client, "successor");
     let status = bound.two_factor_status().await;
     assert!(matches!(status, Err(ClientError::SessionChanged)), "{status:?}");
-    let confirmed = bound.confirm_two_factor(code()).await;
+    let confirmed = bound.confirm_two_factor(confirm(None)).await;
     assert!(matches!(confirmed, Err(ClientError::SessionChanged)), "{confirmed:?}");
     let off = bound.disable_two_factor(code()).await;
     assert!(matches!(off, Err(ClientError::SessionChanged)), "{off:?}");
@@ -211,6 +221,51 @@ async fn the_status_says_when_the_organisation_requires_the_factor() {
     assert!(status.is_required);
     assert!(!status.is_on);
     server.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_status_names_the_proof_and_an_older_servers_answers_read_without_it() {
+    let (listener, client) = listener_and_client();
+    sign_in(&client, "1");
+    let named = json!({"is_on": false, "recovery_codes_left": 0, "is_available": true,
+                       "is_required": false, "setup_proof": "none"});
+    let older = json!({"secret": SECRET, "otpauth_uri": "otpauth://totp/x"});
+    let answers = vec![
+        Canned::ok("", envelope(&named)),
+        Canned::ok("", envelope(&status_body())),
+        Canned::ok("", envelope(&older)),
+        Canned::ok("", envelope(&codes_body())),
+    ];
+    let server = serve(listener, answers);
+    let status = client.two_factor_status().await.unwrap();
+    assert_eq!(status.setup_proof, Some(TwoFactorSetupProof::Nothing));
+    let status = client.two_factor_status().await.unwrap();
+    assert_eq!(status.setup_proof, None);
+    let begun = client.set_up_two_factor(setup_request()).await.unwrap();
+    assert_eq!(begun.setup_id, None);
+    // With no id to send, the confirm is the code alone, as an older client's.
+    client.confirm_two_factor(confirm(begun.setup_id.as_deref())).await.unwrap();
+    let sent = server.join().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&sent[3].body).unwrap(), json!({"code": CODE}));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_replaced_set_up_reaches_the_caller_as_a_conflict_naming_the_set_up() {
+    let (listener, client) = listener_and_client();
+    sign_in(&client, "1");
+    let meta = json!({"request_id": "r9", "cursor": null, "has_more": null});
+    let detail = json!({"field": SETUP_ID_FIELD, "issue": "is not the set-up waiting"});
+    let error = json!({"code": "CONFLICT", "message": "Replaced.", "details": [detail]});
+    let body = json!({"data": null, "error": error, "meta": meta}).to_string();
+    let answer = Canned::Answer { status: "409 Conflict", headers: String::new(), body };
+    let server = serve(listener, vec![answer]);
+    let error = client.confirm_two_factor(confirm(Some(SETUP_ID))).await.unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Conflict));
+    assert!(!error.outcome_unknown());
+    let ClientError::Api { error: api, .. } = &error else { panic!("{error:?}") };
+    assert_eq!(api.details[0].field, SETUP_ID_FIELD);
+    assert!(client.is_signed_in());
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -249,12 +304,12 @@ async fn an_expired_access_token_is_unauthenticated_and_a_refresh_lets_the_code_
         Canned::ok("", envelope(&codes_body())),
     ];
     let server = serve(listener, answers);
-    let error = client.confirm_two_factor(code()).await.unwrap_err();
+    let error = client.confirm_two_factor(confirm(None)).await.unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unauthenticated));
     // The client neither signs out nor refreshes by itself: the caller refreshes on the code.
     assert!(client.is_signed_in());
     client.refresh().await.unwrap();
-    let confirmed = client.confirm_two_factor(code()).await.unwrap();
+    let confirmed = client.confirm_two_factor(confirm(None)).await.unwrap();
     assert_eq!(confirmed.recovery_codes, [RECOVERY_CODE]);
     let sent = server.join().unwrap();
     let (refresh, again) = (&sent[1], &sent[2]);
@@ -273,7 +328,7 @@ async fn confirming_keeps_this_session_and_its_binding() {
     let answers =
         vec![Canned::ok("", envelope(&codes_body())), Canned::ok("", envelope(&status_body()))];
     let server = serve(listener, answers);
-    bound.confirm_two_factor(code()).await.unwrap();
+    bound.confirm_two_factor(confirm(None)).await.unwrap();
     assert!(bound.is_current());
     assert_eq!(stamp(&client), before);
     bound.two_factor_status().await.unwrap();

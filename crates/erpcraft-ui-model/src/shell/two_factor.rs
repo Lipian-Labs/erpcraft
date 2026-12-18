@@ -9,15 +9,18 @@
 //! since the server would refuse it.
 //!
 //! It reads the person's status as it opens. Off, and with a server that can set it up, it asks
-//! for the password the person signs in with (the directory's, with the user name the sign-in
-//! sent, for a directory sign-in; nothing for a browser sign-in) and starts a set-up. The server
-//! decides which password it needs from the account, not from how the person came in: when it
-//! asks for one the screen did not offer, the screen offers it and says so. The password
-//! moves into the request at once. The set-up shows the secret for the authenticator
-//! app (grouped in fours) and its `otpauth://` address, and the app's first code turns the
-//! factor on and gives the ten recovery codes, shown in that one state until the person says
-//! they saved them. On, a code (from the app or a recovery code) gets new recovery codes or turns
-//! the factor off.
+//! for the password a set-up needs and starts one. The server decides which password from the
+//! account, not from how the person came in, and the status says which (`setup_proof`): ERPCraft's
+//! own ("Password"), the directory's ("Directory password", sent with the user name the directory
+//! sign-in sent), or none. A server too old to say leaves the screen to guess from the way the
+//! person signed in, as it did before: when that server asks for a password the screen did not
+//! offer, the screen offers it and says so. The password moves into the request at once. The
+//! set-up shows the secret for the authenticator app (grouped in fours) and its `otpauth://`
+//! address, and the app's first code, sent with the set-up's id, turns the factor on and gives
+//! the ten recovery codes, shown in that one state until the person says they saved them. A
+//! set-up replaced meanwhile by one begun elsewhere is refused; the screen reads the status again
+//! and says so. On, a code (from the app or a recovery code) gets new recovery codes or turns the
+//! factor off.
 //!
 //! The secret and the recovery codes are in the snapshot while their state lasts, since the
 //! snapshot is what is drawn, and are dropped the moment it is left: another state, Back, Sign
@@ -33,8 +36,8 @@ mod view;
 use serde_json::Value;
 
 use crate::{
-    Action, CommandError, OneTimeCode, RecoveryCodeList, Request, SetUpProof, TwoFactorSecret,
-    TwoFactorStatus,
+    Action, CommandError, OneTimeCode, RecoveryCodeList, Request, SetUpProof, TwoFactorConfirm,
+    TwoFactorSecret, TwoFactorSetupProof, TwoFactorStatus,
 };
 
 use super::entry::{CODE, Secret, filled_text, typed_code};
@@ -55,6 +58,21 @@ pub(super) enum SignInWay {
     },
     /// Through the browser, with the tenant's provider: a set-up sends neither.
     Browser,
+}
+
+/// What a set-up asks of the person now: the status's word, or, from a server that does not
+/// say, the screen's guess from the way they signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// ERPCraft's own password.
+    Password,
+    /// The directory's password, with the user name the directory sign-in sent.
+    Directory,
+    /// The directory's password, but the person did not sign in through the directory, so the
+    /// screen has no user name to send with it and cannot set the factor up.
+    DirectoryWithoutName,
+    /// Nothing.
+    Nothing,
 }
 
 /// Where the screen stands.
@@ -97,6 +115,9 @@ enum Follow {
     /// Turning the factor off was refused as a conflict: the status says whether it was already
     /// off or the organisation now requires it.
     TurnOffConflict,
+    /// The confirm was refused because another set-up, begun elsewhere, replaced the one shown:
+    /// the status says whether the factor is on now or still off.
+    SetUpReplaced,
 }
 
 /// The two-factor screen's state.
@@ -110,8 +131,9 @@ pub(super) struct TwoFactorScreen {
     password: Secret,
     /// The code field, in the set-up and while the factor is on.
     code: Secret,
-    /// Whether the server asked for a password the screen did not offer: someone who signed in
-    /// through the browser but also has a password the tenant takes.
+    /// Whether a server whose status does not name the proof asked for a password the screen did
+    /// not offer: someone who signed in through the browser but also has a password the tenant
+    /// takes. A status that names the proof overrides it.
     asks_password: bool,
     /// What the status read out, or the next one, is for.
     follow: Option<Follow>,
@@ -191,10 +213,7 @@ impl TwoFactorScreen {
                 self.password = Secret::default();
                 Ask::new(Purpose::SetUpTwoFactor, Request::SetUpTwoFactor(proof))
             }
-            Action::ConfirmTwoFactor if matches!(self.state, State::SettingUp { .. }) => {
-                let code = self.typed().ok_or(not_available)?;
-                Ask::new(Purpose::ConfirmTwoFactor, Request::ConfirmTwoFactor(code))
-            }
+            Action::ConfirmTwoFactor => self.confirm_ask().ok_or(not_available)?,
             Action::NewRecoveryCodes if is_on => {
                 let code = self.typed().ok_or(not_available)?;
                 Ask::new(Purpose::NewRecoveryCodes, Request::NewRecoveryCodes(code))
@@ -231,29 +250,71 @@ impl TwoFactorScreen {
         Some(Next::Stay(None))
     }
 
+    /// The confirm of the set-up shown, with the code field's code and the set-up's id; `None`
+    /// when no set-up is shown or no code is typed.
+    fn confirm_ask(&self) -> Option<Ask> {
+        let State::SettingUp { secret, .. } = &self.state else { return None };
+        let confirm = TwoFactorConfirm { code: self.typed()?, setup_id: secret.setup_id.clone() };
+        Some(Ask::new(Purpose::ConfirmTwoFactor, Request::ConfirmTwoFactor(confirm)))
+    }
+
     /// What proves who sets the factor up, when the factor is off and the server can set it up:
-    /// the password field's text that fits (a directory's also in at most as many bytes) and,
-    /// for a directory sign-in, its user name; nothing for a browser sign-in.
+    /// what the set-up asks for ([`Asked`]), the password field's text that fits (a directory's
+    /// also in at most as many bytes) and, for the directory, the user name its sign-in sent.
     fn proof(&self) -> Option<SetUpProof> {
-        if !matches!(self.state, State::Off(status) if status.is_available) {
-            return None;
-        }
-        match &self.way {
-            SignInWay::Browser if !self.asks_password => {
-                Some(SetUpProof { user_name: None, current_password: None })
-            }
-            SignInWay::Password | SignInWay::Browser => {
+        let asked = self.off_asked().filter(|_| self.can_set_up())?;
+        match asked {
+            Asked::Nothing => Some(SetUpProof { user_name: None, current_password: None }),
+            Asked::Password => {
                 let password = filled_text(&self.password.0, PASSWORD_MAX_LENGTH)?;
                 Some(SetUpProof { user_name: None, current_password: Some(password) })
             }
-            SignInWay::Directory { user_name } => {
+            Asked::Directory => {
+                let SignInWay::Directory { user_name } = &self.way else { return None };
                 let max_length = DIRECTORY_PASSWORD_MAX_LENGTH;
                 let password = filled_text(&self.password.0, max_length)
                     .filter(|password| password.len() <= usize::from(max_length))?;
                 let user_name = Some(user_name.clone());
                 Some(SetUpProof { user_name, current_password: Some(password) })
             }
+            Asked::DirectoryWithoutName => None,
         }
+    }
+
+    /// What a set-up asks of the person while the factor is off; `None` in any other state.
+    fn off_asked(&self) -> Option<Asked> {
+        match self.state {
+            State::Off(status) => Some(self.asked(status)),
+            _ => None,
+        }
+    }
+
+    /// What a set-up asks of the person by `status`, or by the way they signed in when it does
+    /// not say.
+    fn asked(&self, status: TwoFactorStatus) -> Asked {
+        let proof = status.setup_proof.unwrap_or_else(|| self.guessed_proof());
+        match (proof, &self.way) {
+            (TwoFactorSetupProof::Password, _) => Asked::Password,
+            (TwoFactorSetupProof::Directory, SignInWay::Directory { .. }) => Asked::Directory,
+            (TwoFactorSetupProof::Directory, _) => Asked::DirectoryWithoutName,
+            (TwoFactorSetupProof::Nothing, _) => Asked::Nothing,
+        }
+    }
+
+    /// The proof guessed from the way the person signed in, for a server whose status does not
+    /// name it: what the screen did before the status said.
+    fn guessed_proof(&self) -> TwoFactorSetupProof {
+        match self.way {
+            SignInWay::Password => TwoFactorSetupProof::Password,
+            SignInWay::Directory { .. } => TwoFactorSetupProof::Directory,
+            SignInWay::Browser if self.asks_password => TwoFactorSetupProof::Password,
+            SignInWay::Browser => TwoFactorSetupProof::Nothing,
+        }
+    }
+
+    /// Whether the factor is off and the server can set it up.
+    fn can_set_up(&self) -> bool {
+        matches!(self.state, State::Off(status) if status.is_available)
     }
 
     /// The code field's code as it is sent, when it is filled with text that fits.
@@ -261,11 +322,11 @@ impl TwoFactorScreen {
         typed_code(&self.code.0).map(OneTimeCode)
     }
 
-    /// Whether the password field is shown: off, the server can set it up, and the person did
-    /// not sign in through the browser, or did and the server asked for a password all the same.
+    /// Whether the password field is shown: off, the server can set it up, and the set-up asks
+    /// for a password the screen can send.
     fn shows_password(&self) -> bool {
-        let can_set_up = matches!(self.state, State::Off(status) if status.is_available);
-        can_set_up && (self.way != SignInWay::Browser || self.asks_password)
+        let asks = matches!(self.off_asked(), Some(Asked::Password | Asked::Directory));
+        self.can_set_up() && asks
     }
 
     /// Whether the code field is shown: in the set-up and while the factor is on.
