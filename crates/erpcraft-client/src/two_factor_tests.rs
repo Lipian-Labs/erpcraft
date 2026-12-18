@@ -263,11 +263,15 @@ async fn confirming_keeps_this_session_and_its_binding() {
     assert!(sent[1].head.contains("authorization: bearer secret-access-1\r\n"), "{sent:?}");
 }
 
+/// An answer the server gives once, the error code the caller then sees, and whether the
+/// change's outcome is then not known.
+type LostCase = (fn() -> Canned, Option<ErrorCode>, bool);
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_change_is_never_sent_again_once_it_may_have_reached_the_server() {
     // The server's port closes once its one answer is taken: a retry would find no server and
     // end as a transport error that sent nothing, so the error below proves none was sent.
-    let cases: [(fn() -> Canned, Option<ErrorCode>, bool); 3] = [
+    let cases: [LostCase; 3] = [
         (unavailable, Some(ErrorCode::Unavailable), true),
         (rate_limited, Some(ErrorCode::RateLimited), false),
         (lost, None, true),

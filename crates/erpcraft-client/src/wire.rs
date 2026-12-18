@@ -177,8 +177,9 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
 /// The error of a failed answer: the server's error envelope, or just its status. The request
 /// id is the envelope's, else the header's.
 fn failure(answer: Answer) -> ClientError {
-    let Answer { status, request_id: header_id, key: idempotency_key, call_uncertain, body, .. } =
-        answer;
+    let Answer {
+        status, request_id: header_id, key: idempotency_key, call_uncertain, body, ..
+    } = answer;
     let error = match read_refusal(&body) {
         Some((refusal, request_id)) => {
             let request_id = request_id.or(header_id);
