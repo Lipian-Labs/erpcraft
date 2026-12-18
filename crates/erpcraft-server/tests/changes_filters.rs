@@ -150,7 +150,8 @@ async fn a_list_is_sent_the_rows_that_match_and_told_when_one_leaves() {
     patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "CLOSED" })), "l-4").await;
     assert_eq!(what(&feed.change().await), (COMPANY, Operation::Change, vec!["tax_id"], true));
     patch(&fixture, &manager, (OTHER_COMPANY, json!({ "tax_id": "OPEN" })), "l-5").await;
-    let entered = what(&feed.change().await);
+    let change = feed.change().await;
+    let entered = what(&change);
     assert_eq!(entered, (OTHER_COMPANY, Operation::Change, vec!["tax_id"], false));
 
     // A delete is matched against the values its audit row kept.
@@ -187,7 +188,8 @@ async fn a_list_user_who_may_not_read_a_record_is_sent_nothing_of_it() {
     feed.subscribe(3, open_companies()).await;
     patch(&fixture, &manager, (COMPANY, json!({ "tax_id": "OPEN" })), "r-1").await;
     patch(&fixture, &manager, (OTHER_COMPANY, json!({ "tax_id": "OPEN" })), "r-2").await;
-    let seen = what(&feed.change().await);
+    let change = feed.change().await;
+    let seen = what(&change);
     assert_eq!(seen, (OTHER_COMPANY, Operation::Change, vec!["tax_id"], false));
     feed.close().await;
     fixture.finish().await;
