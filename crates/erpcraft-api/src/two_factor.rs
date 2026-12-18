@@ -53,6 +53,11 @@ pub struct TwoFactorStatus {
     /// two-factor key and, for a factor that is on, the one it was set up with. Recovery codes work
     /// either way.
     pub is_available: bool,
+    /// Whether the person's organisation requires their factor: while it is off they may do
+    /// nothing but turn it on, and once on they cannot turn it off. Read as `false` from a server
+    /// that does not send it.
+    #[serde(default)]
+    pub is_required: bool,
 }
 
 /// What a person sends to start setting the factor up.
@@ -157,10 +162,25 @@ mod tests {
 
     #[test]
     fn the_status_reads_back() {
-        let status = TwoFactorStatus { is_on: true, recovery_codes_left: 9, is_available: false };
+        let status = TwoFactorStatus {
+            is_on: true,
+            recovery_codes_left: 9,
+            is_available: false,
+            is_required: true,
+        };
         let json = serde_json::to_string(&status).unwrap();
-        assert_eq!(json, r#"{"is_on":true,"recovery_codes_left":9,"is_available":false}"#);
+        assert_eq!(
+            json,
+            r#"{"is_on":true,"recovery_codes_left":9,"is_available":false,"is_required":true}"#
+        );
         assert_eq!(serde_json::from_str::<TwoFactorStatus>(&json).unwrap(), status);
+    }
+
+    #[test]
+    fn a_status_from_an_older_server_is_not_required() {
+        let older = r#"{"is_on":false,"recovery_codes_left":0,"is_available":true}"#;
+        let status: TwoFactorStatus = serde_json::from_str(older).unwrap();
+        assert!(!status.is_required);
     }
 
     #[test]

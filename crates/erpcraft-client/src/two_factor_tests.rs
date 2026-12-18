@@ -117,7 +117,12 @@ async fn the_status_is_read_with_the_access_token_and_no_key() {
     sign_in(&client, "1");
     let server = serve(listener, vec![Canned::ok("", envelope(&status_body()))]);
     let status = client.two_factor_status().await.unwrap();
-    let expected = TwoFactorStatus { is_on: true, recovery_codes_left: 10, is_available: true };
+    let expected = TwoFactorStatus {
+        is_on: true,
+        recovery_codes_left: 10,
+        is_available: true,
+        is_required: false,
+    };
     assert_eq!(status, expected);
     let sent = server.join().unwrap();
     let head = &sent[0].head;
@@ -193,6 +198,19 @@ async fn a_bound_client_whose_session_was_replaced_sends_nothing() {
     assert!(matches!(confirmed, Err(ClientError::SessionChanged)), "{confirmed:?}");
     let off = bound.disable_two_factor(code()).await;
     assert!(matches!(off, Err(ClientError::SessionChanged)), "{off:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_status_says_when_the_organisation_requires_the_factor() {
+    let (listener, client) = listener_and_client();
+    sign_in(&client, "1");
+    let body = json!({"is_on": false, "recovery_codes_left": 0, "is_available": true,
+                      "is_required": true});
+    let server = serve(listener, vec![Canned::ok("", envelope(&body))]);
+    let status = client.two_factor_status().await.unwrap();
+    assert!(status.is_required);
+    assert!(!status.is_on);
+    server.join().unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
