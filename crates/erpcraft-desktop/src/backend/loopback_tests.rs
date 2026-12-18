@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The backend through the real client, against a server on this machine the test opens. The
-//! server answers a sign-in and a refresh with a session and every other request as the test's
-//! script says (an answer, or the connection closed once the request is read), and notes each
-//! request's method, path and headers before it answers, so every request the backend made is
-//! noted by the time its outcome comes back. The runtime is a current-thread one: a spawned
-//! task runs only while the test drives it, so what happens between `run` and the drive is
-//! certain. The client retries nothing (`RetryPolicy::NONE`), so the server sees each attempt
-//! the backend makes and no other. Expected values are written out by hand.
+//! The backend through the real client, against a server on this machine the test opens
+//! (`loopback_server.rs`): records read and written with their versions, idempotency keys kept
+//! for retries, the replay window, refreshes, and requests asked for under a session that was
+//! replaced. Expected values are written out by hand.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use erpcraft_api::{ApiError, ErrorCode, Record, SignInRequest};
-use erpcraft_client::{Client, RetryPolicy};
-use erpcraft_ui::{Backend, Outcome};
-use erpcraft_ui_model::{
-    Answer, Credentials, Effect, Failure, RecordTarget, RecordVersion, Request, RequestId,
+use erpcraft_client::RetryPolicy;
+use erpcraft_ui::Backend;
+use erpcraft_ui_model::{Answer, Effect, Failure, RecordTarget, RecordVersion, Request, RequestId};
+use tokio::runtime::Builder;
+
+use super::keys::FakeClock;
+use super::loopback_server::{
+    DIRECTORY, EXPIRED, Harness, Hook, REFRESH, Reply, SESSION, SIGN_IN, Script, Seen, Setup,
+    UNAVAILABLE, credentials, first_attempt, serve, stop, targets,
 };
-use tokio::runtime::{Builder, Runtime};
 
-use super::ClientBackend;
-use super::keys::{Clock, FakeClock, WriteKeys};
-
-const SIGN_IN: &str = "POST /api/v1/auth/sign-in";
 const SIGN_OUT: &str = "POST /api/v1/auth/sign-out";
-const DIRECTORY: &str = "POST /api/v1/auth/directory/sign-in";
-const REFRESH: &str = "POST /api/v1/auth/refresh";
 const LIST: &str = "GET /api/v1/companies";
 const READ_BY_ID: &str = "GET /api/v1/companies/by-id/7";
 const UPDATE_BY_ID: &str = "PATCH /api/v1/companies/by-id/7";
@@ -39,19 +31,6 @@ const NEXT_VERSION: &str = "1765612345678902";
 /// The same two as the server sends them: strong entity tags.
 const VERSION_TAG: &str = r#""1765612345678901""#;
 const NEXT_VERSION_TAG: &str = r#""1765612345678902""#;
-
-/// A session, as the server sends it for a sign-in or a refresh.
-const SESSION: &str = concat!(
-    r#"{"data":{"access_token":"access","access_expires_at":"2026-12-13T10:00:00Z","#,
-    r#""refresh_token":"refresh","refresh_expires_at":"2026-12-20T10:00:00Z"},"#,
-    r#""error":null,"meta":{"request_id":"r1","cursor":null,"has_more":null}}"#,
-);
-
-/// The refusal of an expired access token.
-const EXPIRED: &str = concat!(
-    r#"{"data":null,"error":{"code":"UNAUTHENTICATED","message":"The session has expired.","#,
-    r#""details":[]},"meta":{"request_id":"r2","cursor":null,"has_more":null}}"#,
-);
 
 /// The company Acme Ltd, id 7.
 const RECORD: &str = concat!(
@@ -71,12 +50,6 @@ const STALE: &str = concat!(
 const NOT_LINKED: &str = concat!(
     r#"{"data":null,"error":{"code":"FORBIDDEN","message":"Not linked.","details":[]},"#,
     r#""meta":{"request_id":"r7","cursor":null,"has_more":null}}"#,
-);
-
-/// The server failing for a moment.
-const UNAVAILABLE: &str = concat!(
-    r#"{"data":null,"error":{"code":"UNAVAILABLE","message":"Try again shortly.","#,
-    r#""details":[]},"meta":{"request_id":"r6","cursor":null,"has_more":null}}"#,
 );
 
 /// A client policy retrying once at once: a try's `503` is tried again within the same call.
@@ -99,199 +72,6 @@ const RATE_LIMITED: &str = concat!(
     r#""meta":{"request_id":"r5","cursor":null,"has_more":null}}"#,
 );
 
-/// What the server does with a request.
-enum Reply {
-    /// Answers with this status line's status, an `ETag` if given, and this body.
-    Answer { status: &'static str, etag: Option<&'static str>, body: &'static str },
-    /// Closes the connection without answering, once the request is read.
-    Close,
-}
-
-/// The test's script: the reply to a request (its method and path), given how many requests
-/// with the same method and path came before it. Sign-in and refresh are answered for it.
-type Script = fn(&str, usize) -> Reply;
-
-/// A request as the server read it.
-struct Seen {
-    /// Its method and path.
-    target: String,
-    /// Its headers, names in lower case.
-    headers: Vec<(String, String)>,
-}
-
-impl Seen {
-    /// The value of the header `name`.
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(own, _)| own == name).map(|(_, value)| value.as_str())
-    }
-}
-
-/// Reads one request from `reader`, or `None` for a connection that sent nothing (the test's
-/// signal that it is done).
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Seen> {
-    let mut first = String::new();
-    if reader.read_line(&mut first).unwrap() == 0 {
-        return None;
-    }
-    let mut headers = Vec::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-        }
-    }
-    let length = headers
-        .iter()
-        .find(|(name, _)| name == "content-length")
-        .map_or(0, |(_, value)| value.parse().unwrap());
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    let mut parts = first.split_whitespace();
-    let target = format!("{} {}", parts.next().unwrap(), parts.next().unwrap());
-    Some(Seen { target, headers })
-}
-
-/// Writes `reply` to the connection, or closes it.
-fn answer(reader: BufReader<TcpStream>, reply: Reply) {
-    let Reply::Answer { status, etag, body } = reply else { return };
-    let etag = etag.map(|tag| format!("\r\netag: {tag}")).unwrap_or_default();
-    let head = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close");
-    let text = format!("{head}{etag}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-    reader.into_inner().write_all(text.as_bytes()).unwrap();
-}
-
-/// Moves the fake clocks on by `by` when the request `target` arrives with `before` requests
-/// to the same target ahead of it, before it is answered: time passing while a send is out.
-struct Hook {
-    clock: Arc<FakeClock>,
-    target: &'static str,
-    before: usize,
-    by: Duration,
-}
-
-/// Serves one request per connection, as `script` says, until a connection sends nothing;
-/// returns every request it read, in order.
-fn serve(listener: TcpListener, script: Script) -> JoinHandle<Vec<Seen>> {
-    serve_with(listener, script, None)
-}
-
-/// As [`serve`], running `hook` when its request arrives.
-fn serve_with(listener: TcpListener, script: Script, hook: Option<Hook>) -> JoinHandle<Vec<Seen>> {
-    thread::spawn(move || {
-        let mut seen: Vec<Seen> = Vec::new();
-        for stream in listener.incoming() {
-            let mut reader = BufReader::new(stream.unwrap());
-            let Some(request) = read_request(&mut reader) else { break };
-            let before = seen.iter().filter(|earlier| earlier.target == request.target).count();
-            if let Some(hook) = &hook
-                && hook.target == request.target
-                && hook.before == before
-            {
-                hook.clock.advance(hook.by);
-            }
-            let reply = if request.target == SIGN_IN || request.target == REFRESH {
-                Reply::Answer { status: "200 OK", etag: None, body: SESSION }
-            } else {
-                script(&request.target, before)
-            };
-            seen.push(request);
-            answer(reader, reply);
-        }
-        seen
-    })
-}
-
-/// Ends the server at `address` and gives the requests it read.
-fn stop(address: SocketAddr, server: JoinHandle<Vec<Seen>>) -> Vec<Seen> {
-    drop(TcpStream::connect(address).unwrap());
-    server.join().unwrap()
-}
-
-/// A backend signed in to a server on this machine that follows `script`.
-struct Harness {
-    runtime: Runtime,
-    client: Client,
-    backend: ClientBackend,
-    address: SocketAddr,
-    server: JoinHandle<Vec<Seen>>,
-}
-
-/// How a harness is set up.
-struct Setup {
-    /// What the server answers.
-    script: Script,
-    /// Where the backend keeps its write keys (and on which clocks).
-    keys: WriteKeys,
-    /// What the server does to the clocks while a request is out.
-    hook: Option<Hook>,
-    /// The client's retries within one call.
-    policy: RetryPolicy,
-}
-
-impl Setup {
-    /// A server following `script`, the system's clocks, and no retries in the client.
-    fn new(script: Script) -> Self {
-        Self { script, keys: WriteKeys::default(), hook: None, policy: RetryPolicy::NONE }
-    }
-
-    /// The same, with the backend's keys on `clock` and `hook` run by the server.
-    fn on_clock(script: Script, clock: &Arc<FakeClock>, hook: Option<Hook>) -> Self {
-        let keys = WriteKeys::with_clock(Arc::clone(clock) as Arc<dyn Clock>);
-        Self { keys, hook, ..Self::new(script) }
-    }
-}
-
-impl Harness {
-    /// Starts the server and signs in through the backend.
-    fn signed_in(script: Script) -> Self {
-        Self::start(Setup::new(script))
-    }
-
-    /// Starts the server as `setup` says and signs in through the backend.
-    fn start(setup: Setup) -> Self {
-        let Setup { script, keys, hook, policy } = setup;
-        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let client = {
-            let _entered = runtime.enter();
-            Client::new(&format!("http://{address}")).unwrap().with_retry_policy(policy)
-        };
-        let backend = ClientBackend::with_keys(client.clone(), runtime.handle().clone(), keys);
-        let server = serve_with(listener, script, hook);
-        let harness = Self { runtime, client, backend, address, server };
-        let signed_in = harness.run(first_attempt(1, Request::SignIn(credentials())));
-        assert_eq!(signed_in, Ok(Answer::SignedIn));
-        harness
-    }
-
-    /// Runs `effect` to its outcome.
-    fn run(&self, effect: Effect) -> Outcome {
-        self.runtime.block_on(self.backend.run(effect))
-    }
-
-    /// Ends the server and gives the requests it read.
-    fn requests(self) -> Vec<Seen> {
-        stop(self.address, self.server)
-    }
-}
-
-fn credentials() -> Credentials {
-    Credentials {
-        tenant: "acme".to_owned(),
-        email: "ana@acme.test".to_owned(),
-        password: "secret".to_owned(),
-        code: None,
-    }
-}
-
-fn first_attempt(id: u64, request: Request) -> Effect {
-    Effect { id: RequestId(id), request, retry_of: None }
-}
-
 /// The company the server sends, as a record.
 fn acme() -> Record {
     Record::from_iter([
@@ -309,11 +89,6 @@ fn update() -> Request {
         changes: Record::from_iter([("abbr".to_owned(), "AC".into())]),
         expect: RecordVersion::new(VERSION),
     }
-}
-
-/// The targets of `seen`, in order.
-fn targets(seen: &[Seen]) -> Vec<&str> {
-    seen.iter().map(|request| request.target.as_str()).collect()
 }
 
 #[test]

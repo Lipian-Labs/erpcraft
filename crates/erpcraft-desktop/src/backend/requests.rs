@@ -10,6 +10,7 @@ use erpcraft_ui::Outcome;
 use erpcraft_ui_model::{Answer, Credentials, RecordTarget, Request};
 
 use super::failures::sign_in_failure;
+use super::two_factor;
 
 /// Signs in with `credentials`.
 pub(super) async fn sign_in(client: &Client, credentials: &Credentials) -> Outcome {
@@ -59,7 +60,8 @@ pub(super) async fn sign_out(client: &Client) -> Answer {
     Answer::SessionEnded { revoked }
 }
 
-/// The bound client's call for `request`, a write with the key `client` was given.
+/// The bound client's call for `request`, a write with the key `client` was given; the
+/// two-factor screen's requests through [`two_factor`], with no key.
 pub(super) async fn call(client: &BoundClient, request: &Request) -> Result<Answer, ClientError> {
     match request {
         // Never handed to a bound client (`ClientBackend::run` sends them through the plain
@@ -96,6 +98,11 @@ pub(super) async fn call(client: &BoundClient, request: &Request) -> Result<Answ
         Request::ReplaceSingle { path, body, expect } => {
             client.replace_single_expecting(path, expect.as_ref(), body).await.map(written)
         }
+        Request::TwoFactorStatus => two_factor::status(client).await,
+        Request::SetUpTwoFactor(proof) => two_factor::set_up(client, proof).await,
+        Request::ConfirmTwoFactor(code) => two_factor::confirm(client, code).await,
+        Request::NewRecoveryCodes(code) => two_factor::new_recovery_codes(client, code).await,
+        Request::TurnOffTwoFactor(code) => two_factor::turn_off(client, code).await,
     }
 }
 

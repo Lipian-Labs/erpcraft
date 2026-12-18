@@ -109,11 +109,16 @@ impl Screens {
 
     /// Enter in an input: on the sign-in form it sends the form, with the directory when the
     /// form offers that enabled, else with the password; at a two-factor sign-in's code step,
-    /// the code, the way the form offers.
+    /// the code, the way the form offers. On the two-factor screen it sends the step's set-up or
+    /// confirm, and does nothing where the step offers no single sending action.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.model.snapshot();
-        if snapshot.route == Route::SignIn {
-            let action = enter_action(&snapshot.actions);
+        let action = match snapshot.route {
+            Route::SignIn => Some(enter_action(&snapshot.actions)),
+            Route::TwoFactor => two_factor_enter_action(&snapshot.actions),
+            _ => None,
+        };
+        if let Some(action) = action {
             self.dispatch(Command::Invoke { action }, cx);
         }
     }
@@ -160,6 +165,19 @@ fn enter_action(actions: &[ActionState]) -> Action {
         actions.iter().any(|state| state.action == Action::SignInWithDirectory && state.enabled);
     let only_directory = is_listed(Action::SignInWithDirectory) && !is_listed(Action::SignIn);
     if has_directory || only_directory { Action::SignInWithDirectory } else { Action::SignIn }
+}
+
+/// What Enter does on the two-factor screen: the step's sending action when it lists exactly one
+/// of set-up and confirm, enabled or not (as at the sign-in form's code step, so a step not
+/// filled yet is refused as its own action); nothing otherwise, as where the step offers new
+/// recovery codes and turning the factor off, since Enter could not know which was meant.
+fn two_factor_enter_action(actions: &[ActionState]) -> Option<Action> {
+    let mut sending = actions
+        .iter()
+        .map(|state| state.action)
+        .filter(|action| matches!(action, Action::SetUpTwoFactor | Action::ConfirmTwoFactor));
+    let first = sending.next()?;
+    sending.next().is_none().then_some(first)
 }
 
 /// The value `snapshot` shows for the field `name`, if it has one.
