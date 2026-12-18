@@ -34,8 +34,8 @@ pub(crate) use check::{FactorVerdict, check_second_factor, factor_is_on};
 pub use key::{TwoFactorKey, TwoFactorKeyError};
 pub use proof::SetupProof;
 pub use recovery::RecoveryCodes;
-pub(crate) use required::coverage;
 pub use required::TwoFactorRule;
+pub(crate) use required::coverage;
 pub(crate) use types::SessionFactor;
 pub use types::{BeginTwoFactor, SecondFactor, TwoFactorSetup, TwoFactorStatus, UseTwoFactor};
 

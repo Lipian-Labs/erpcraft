@@ -479,12 +479,17 @@ pub fn at_two_factor(way: Way, status: TwoFactorStatus) -> Shell {
 
 /// Off, and the server can set it up.
 pub fn off() -> TwoFactorStatus {
-    TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true }
+    TwoFactorStatus { is_on: false, recovery_codes_left: 0, is_available: true, is_required: false }
 }
 
 /// On, with `left` recovery codes, and the server can check codes from the app.
 pub fn on(left: u32) -> TwoFactorStatus {
-    TwoFactorStatus { is_on: true, recovery_codes_left: left, is_available: true }
+    TwoFactorStatus {
+        is_on: true,
+        recovery_codes_left: left,
+        is_available: true,
+        is_required: false,
+    }
 }
 
 /// The secret a set-up answers with.

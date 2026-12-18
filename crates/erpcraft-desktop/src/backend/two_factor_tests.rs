@@ -104,7 +104,12 @@ fn the_status_is_read() {
     let harness =
         Harness::signed_in(|_, _| Reply::Answer { status: "200 OK", etag: None, body: STATUS_ON });
     let outcome = harness.run(first_attempt(2, Request::TwoFactorStatus));
-    let status = TwoFactorStatus { is_on: true, recovery_codes_left: 9, is_available: true };
+    let status = TwoFactorStatus {
+        is_on: true,
+        recovery_codes_left: 9,
+        is_available: true,
+        is_required: false,
+    };
     assert_eq!(outcome, Ok(Answer::TwoFactorStatus(status)));
     assert_eq!(targets(&harness.requests()), [SIGN_IN, STATUS]);
 }

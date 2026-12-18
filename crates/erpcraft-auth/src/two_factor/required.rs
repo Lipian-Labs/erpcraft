@@ -188,7 +188,11 @@ mod tests {
         let cases =
             [(false, false, false), (false, true, false), (true, true, false), (true, false, true)];
         for (is_required, is_on, must) in cases {
-            assert_eq!(Coverage { is_required, is_on }.must_set_up(), must, "{is_required} {is_on}");
+            assert_eq!(
+                Coverage { is_required, is_on }.must_set_up(),
+                must,
+                "{is_required} {is_on}"
+            );
         }
     }
 }

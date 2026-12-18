@@ -29,8 +29,7 @@ pub(super) fn parse(rest: &[String]) -> Result<Command, UsageError> {
 
 fn parse_require(options: &[String]) -> Result<Command, UsageError> {
     let command = "two-factor-sign-in require";
-    let specs =
-        [Spec { name: TENANT, kind: Kind::Single }, Spec { name: FOR, kind: Kind::Single }];
+    let specs = [Spec { name: TENANT, kind: Kind::Single }, Spec { name: FOR, kind: Kind::Single }];
     let mut flags = read_flags(command, options, &specs)?;
     if flags.help {
         return Ok(Command::Help);

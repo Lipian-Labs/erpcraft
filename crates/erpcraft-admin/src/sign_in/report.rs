@@ -10,9 +10,7 @@ use super::directory::{check_directory, set_directory};
 use super::link::{OpenedLinks, open_links, remove_link};
 use super::local_admin::{add_local_admin, list_local_admins, remove_local_admin};
 use super::provider::{remove_provider, set_password_sign_in, set_provider, show_provider};
-use super::two_factor_rule::{
-    required_line, rule_line, set_two_factor_rule, show_two_factor_rule,
-};
+use super::two_factor_rule::{required_line, rule_line, set_two_factor_rule, show_two_factor_rule};
 use crate::cli::{OpenLinkRequest, SignInCommand, UserRef};
 use crate::error::AdminError;
 use crate::exit::Exit;
