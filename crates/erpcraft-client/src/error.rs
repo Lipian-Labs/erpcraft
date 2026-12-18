@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! [`ClientError`]: why a call failed, kept apart by who failed. The server's answer (an
-//! [`ApiError`] with its HTTP status and request id), an answer that is not the API's envelope,
-//! the transport, and the client's own refusals before anything is sent. A failed write carries
-//! the idempotency key it was sent with, so the same change can be sent again later, and
+//! [`ApiError`] with its HTTP status and request id, or the message of an error whose code this
+//! build does not know), an answer that is not the API's envelope, the transport, and the
+//! client's own refusals before anything is sent. A failed write carries the idempotency key it
+//! was sent with, so the same change can be sent again later, and
 //! [`ClientError::outcome_unknown`] says whether it may have been applied.
 
 use std::sync::Arc;
@@ -34,6 +35,24 @@ pub enum ClientError {
         /// The HTTP status.
         status: u16,
         /// The request id header, if the answer carried one.
+        request_id: Option<String>,
+        /// The idempotency key the write was sent with; `None` for a read.
+        idempotency_key: Option<IdempotencyKey>,
+    },
+    /// The server answered with an error envelope whose code this build does not know (a newer
+    /// server's). Its message, status and request id are kept, but no [`ErrorCode`] is read
+    /// from it: [`ClientError::code`] is `None`, so it never reads as `UNAUTHENTICATED` (nor as
+    /// any other code), and what it says of a write goes by its status, as for
+    /// [`ClientError::Http`].
+    #[error("the server refused the request ({status}, {code}): {message}")]
+    UnknownCode {
+        /// The HTTP status.
+        status: u16,
+        /// The code as the server wrote it.
+        code: String,
+        /// What happened and what to do next, for people, as the server wrote it.
+        message: String,
+        /// The request's id, which finds it in the server's log.
         request_id: Option<String>,
         /// The idempotency key the write was sent with; `None` for a read.
         idempotency_key: Option<IdempotencyKey>,
@@ -122,7 +141,9 @@ pub enum ClientError {
     /// An idempotency key that is not 1 to 128 bytes of visible ASCII.
     #[error("an idempotency key is 1 to 128 visible ASCII characters")]
     InvalidIdempotencyKey,
-    /// The call needs credentials and the client has none (or no session to refresh).
+    /// The call needs credentials and the client has none, or needs a session and the client
+    /// holds an API key: a refresh, or a call only a signed-in person may make (the two-factor
+    /// calls). Nothing was sent.
     #[error("the client is not signed in")]
     NotSignedIn,
     /// A refresh got its new pair after a sign-in, a sign-out or an API key had replaced the
@@ -247,6 +268,7 @@ impl ClientError {
         match self {
             Self::Api { status, .. }
             | Self::Http { status, .. }
+            | Self::UnknownCode { status, .. }
             | Self::Decode { status, .. }
             | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => Some(*status),
@@ -260,6 +282,7 @@ impl ClientError {
         match self {
             Self::Api { request_id, .. }
             | Self::Http { request_id, .. }
+            | Self::UnknownCode { request_id, .. }
             | Self::BodyUnread { request_id, .. } => request_id.as_deref(),
             Self::EarlierTryMayHaveApplied { last } => last.request_id(),
             _ => None,
@@ -277,6 +300,7 @@ impl ClientError {
         match self {
             Self::Api { idempotency_key, .. }
             | Self::Http { idempotency_key, .. }
+            | Self::UnknownCode { idempotency_key, .. }
             | Self::Transport { idempotency_key, .. }
             | Self::BodyUnread { idempotency_key, .. }
             | Self::BodyTooLarge { idempotency_key, .. }
@@ -318,6 +342,7 @@ impl ClientError {
         match self {
             Self::Api { status, .. }
             | Self::Http { status, .. }
+            | Self::UnknownCode { status, .. }
             | Self::BodyUnread { status, .. }
             | Self::BodyTooLarge { status, .. } => is_server_error(*status),
             Self::Transport { source, .. } => !crate::transport::certainly_unsent(source),
@@ -341,7 +366,7 @@ impl ClientError {
     /// Whether the server itself answered and refused the request (an API error with a client
     /// status other than `429`), so it certainly did not do it and will not on a retry. Every
     /// other failure (nothing sent, no answer, an answer lost or unread, the server failing or
-    /// overloaded) leaves it open.
+    /// overloaded, an error code this build does not know) leaves it open.
     pub(crate) fn server_refused(&self) -> bool {
         const SERVER_ERRORS: u16 = 500;
         const TOO_MANY_REQUESTS: u16 = 429;
