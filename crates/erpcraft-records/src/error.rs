@@ -13,6 +13,8 @@ use erpcraft_meta::MetaError;
 use erpcraft_permissions::PermissionError;
 use thiserror::Error;
 
+use crate::filter::BadFilter;
+
 /// Postgres's SQLSTATE for a serialization failure: the transaction may be retried.
 const SERIALIZATION_FAILURE: &str = "40001";
 
@@ -52,6 +54,10 @@ pub enum RecordError {
     /// The list cursor is not one this crate wrote.
     #[error("the cursor is not valid")]
     BadCursor,
+    /// A list's field filters are refused, before anything was read; the [`BadFilter`] says
+    /// why, in words safe to show (`BadFilter::message`).
+    #[error("the list's filters are refused")]
+    BadFilter(BadFilter),
     /// A page was asked for with no records or more than `erpcraft_api::MAX_LIMIT`.
     #[error("a page holds from 1 to {max} records", max = erpcraft_api::MAX_LIMIT)]
     InvalidLimit(u32),

@@ -45,6 +45,9 @@ const BAD_CURSOR: &str =
 /// The text of a query that is not `cursor` and `limit`.
 const BAD_QUERY: &str = "The query could not be read: it takes cursor and limit.";
 
+/// The text of a history query that carries filters, which only a list takes.
+const NO_FILTERS: &str = "A record's history takes no filters: only cursor and limit.";
+
 /// The log's text when an audit row's changes can't be written as JSON.
 const CHANGES_NOT_WRITTEN: &str = "an audit row's changes could not be written as JSON";
 
@@ -66,6 +69,9 @@ async fn history_page(
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Response, ServerError> {
     let Query(query) = query.map_err(|source| ServerError::malformed(BAD_QUERY, source))?;
+    if !query.filters.is_empty() {
+        return Err(ServerError::BadRequest(NO_FILTERS));
+    }
     let page =
         Page { before: before_of(query.cursor.as_deref())?, limit: history_limit(query.limit)? };
     let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)

@@ -5,18 +5,21 @@
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request, header};
-use erpcraft_api::{IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, RECORD_TYPES_PATH, RecordVersion};
+use erpcraft_api::{
+    FieldFilter, IDEMPOTENCY_KEY_HEADER, IF_MATCH_HEADER, ListQuery, RECORD_TYPES_PATH,
+    RecordVersion,
+};
 use erpcraft_meta::Operation;
 use rmcp::model::JsonObject;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::arguments::{
-    ChangeRecord, CreateRecord, DeleteRecord, DescribeRecordType, ListRecords, NoArguments,
-    ReadRecord, RecordHistory,
+    ChangeRecord, CreateRecord, DeleteRecord, DescribeRecordType, ListFilter, ListRecords,
+    NoArguments, ReadRecord, RecordHistory,
 };
 use super::target::{
-    RecordRef, collection_path, description_path, history_path, paged, record_path,
+    Paging, RecordRef, collection_path, description_path, history_path, paged, record_path,
 };
 use super::tools::ToolKind;
 use crate::edge::{RequestId, is_visible_key};
@@ -33,6 +36,9 @@ const BAD_KEY: &str =
 
 /// The text of a call whose values are too long to be a request.
 const TOO_LONG: &str = "The request could not be made from these arguments: one is too long.";
+
+/// The text of filters that can't be written as the API's JSON, which JSON values always can.
+const UNWRITABLE_FILTERS: &str = "The filters could not be written as JSON.";
 
 /// The media type of every body.
 const JSON: HeaderValue = HeaderValue::from_static("application/json");
@@ -105,10 +111,7 @@ impl ToolCall {
         match self {
             Self::ListTypes => get(RECORD_TYPES_PATH),
             Self::Describe(call) => get(&description_path(&call.name)?),
-            Self::List(call) => {
-                let path = collection_path(routes, &call.record_type, Operation::List)?;
-                get(&paged(path, (call.cursor.as_deref(), call.limit)))
-            }
+            Self::List(call) => list(call, routes),
             Self::Read(call) => {
                 let record = reference(&call.record_type, (call.name.as_deref(), call.id));
                 get(&record_path(routes, record, Operation::Read)?)
@@ -129,7 +132,8 @@ impl ToolCall {
             Self::History(call) => {
                 let record = reference(&call.record_type, (call.name.as_deref(), call.id));
                 let path = history_path(routes, record)?;
-                get(&paged(path, (call.cursor.as_deref(), call.limit)))
+                let paging = Paging { cursor: call.cursor.as_deref(), limit: call.limit };
+                get(&paged(path, paging, None))
             }
         }
     }
@@ -146,6 +150,23 @@ struct Guard {
 /// A request that reads `uri`.
 pub(super) fn get(uri: &str) -> Result<Request<Body>, ServerError> {
     Request::get(uri).body(Body::empty()).map_err(unusable)
+}
+
+/// A list's request: its paging and its filters in the query.
+fn list(call: ListRecords, routes: &RouteTable) -> Result<Request<Body>, ServerError> {
+    let path = collection_path(routes, &call.record_type, Operation::List)?;
+    let filters = filters_param(call.filters)?;
+    let paging = Paging { cursor: call.cursor.as_deref(), limit: call.limit };
+    get(&paged(path, paging, filters.as_deref()))
+}
+
+/// The `filters` query value of a list: the agent's filters as the API's JSON array, or `None`
+/// when it gave none. The API checks them.
+fn filters_param(filters: Option<Vec<ListFilter>>) -> Result<Option<String>, ServerError> {
+    let query = ListQuery::filtered(
+        filters.unwrap_or_default().into_iter().map(FieldFilter::from).collect(),
+    );
+    query.filters_param().map_err(|source| ServerError::malformed(UNWRITABLE_FILTERS, source))
 }
 
 fn read<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, serde_json::Error> {
@@ -263,6 +284,23 @@ mod tests {
             assert_eq!(format!("{} {}", request.method(), request.uri()), expected, "{tool:?}");
             assert_eq!(header(&request, IDEMPOTENCY_KEY_HEADER).is_some(), tool.is_write());
         }
+    }
+
+    #[test]
+    fn a_list_carries_its_filters_as_one_encoded_json_array() {
+        let arguments = json!({
+            "record_type": "company", "cursor": "i4",
+            "filters": [{ "field": "tax_id", "op": "in", "value": ["A", null] }],
+        });
+        let request = request(ToolKind::ListRecords, arguments).unwrap();
+        let array = "%5B%7B%22field%22%3A%22tax%5Fid%22%2C%22op%22%3A%22in%22%2C%22value%22%3A\
+                     %5B%22A%22%2Cnull%5D%7D%5D";
+        let expected = format!("/api/v1/companies?cursor=i4&filters={array}");
+        assert_eq!(request.uri().to_string(), expected);
+        let unknown_op = json!({
+            "record_type": "company", "filters": [{ "field": "abbr", "op": "like", "value": "A" }],
+        });
+        assert!(call(ToolKind::ListRecords, unknown_op).is_err());
     }
 
     #[test]

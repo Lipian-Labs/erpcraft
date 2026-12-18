@@ -178,18 +178,18 @@ async fn lists_companies_in_two_pages_in_id_order() {
     let records = records(platform());
     let company = scope(manager(&mut conn).await, "company");
     records.create(&mut conn, company, lipian_labs()).await.unwrap();
-    let first = PageRequest { cursor: None, limit: 2 };
+    let first = PageRequest { cursor: None, limit: 2, filters: &[] };
     let page = records.list(&mut conn, company, first).await.unwrap();
     let names = |records: &[erpcraft_records::Record]| -> Vec<String> {
         records.iter().map(|record| record["name"].as_str().unwrap().to_owned()).collect()
     };
     assert_eq!(names(&page.records), ["Test Co", "Other Co"]);
     let cursor = page.next_cursor.expect("a third company follows");
-    let next = PageRequest { cursor: Some(&cursor), limit: 2 };
+    let next = PageRequest { cursor: Some(&cursor), limit: 2, filters: &[] };
     let page = records.list(&mut conn, company, next).await.unwrap();
     assert_eq!(names(&page.records), ["Lipian Labs"]);
     assert_eq!(page.next_cursor, None);
-    let bad = PageRequest { cursor: Some("nonsense"), limit: 2 };
+    let bad = PageRequest { cursor: Some("nonsense"), limit: 2, filters: &[] };
     let refused = records.list(&mut conn, company, bad).await;
     assert!(matches!(refused, Err(RecordError::BadCursor)));
     drop(conn);
@@ -292,7 +292,8 @@ async fn the_permission_rules_refuse_what_they_do_not_grant() {
     .unwrap();
     let other = records.read(&mut conn, company, Key::Id(OTHER_COMPANY)).await;
     assert!(matches!(other, Err(RecordError::Refused(Refusal::RestrictedRecord))), "{other:?}");
-    let page = records.list(&mut conn, company, PageRequest { cursor: None, limit: 10 }).await;
+    let request = PageRequest { cursor: None, limit: 10, filters: &[] };
+    let page = records.list(&mut conn, company, request).await;
     let listed = page.unwrap().records;
     let ids: Vec<i64> = listed.iter().map(|record| record["id"].as_i64().unwrap()).collect();
     assert_eq!(ids, [COMPANY]);
@@ -390,7 +391,8 @@ async fn the_tenant_settings_are_read_and_replaced_as_one_record() {
     // The single record is keyed by its tenant, so its audit rows carry the tenant's id.
     let operations = audit_operations(&mut conn, (TENANT, "tenant_settings", TENANT)).await;
     assert_eq!(operations, ["change"]);
-    let listed = records.list(&mut conn, settings, PageRequest { cursor: None, limit: 1 }).await;
+    let request = PageRequest { cursor: None, limit: 1, filters: &[] };
+    let listed = records.list(&mut conn, settings, request).await;
     assert!(matches!(listed, Err(RecordError::NotAllowedHere(_))));
     drop(conn);
     db.drop_db().await;

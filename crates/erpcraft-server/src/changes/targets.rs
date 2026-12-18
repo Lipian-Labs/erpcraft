@@ -5,12 +5,12 @@
 //! subscription may filter on; [`Watch`] is a resolved target, matched against each row (and
 //! its path is the one events name).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use erpcraft_api::Target;
-use erpcraft_meta::{API_PREFIX, FieldKind, RecordType, Schema, routes};
+use erpcraft_meta::{API_PREFIX, Schema, routes};
+use erpcraft_records::{BadFilter, Filter, Filterable};
 
-use super::filter::{BadFilter, Filter, check_filters};
 use super::row::FeedRow;
 use crate::app::StartError;
 
@@ -21,9 +21,8 @@ struct RouteEntry {
     record_type: String,
     /// Whether it is a single record type (one record per tenant, no id).
     single: bool,
-    /// The fields a list subscription may filter on: every field but table fields and
-    /// sensitive ones.
-    filterable: BTreeSet<String>,
+    /// The fields a list subscription may filter on, by the rules a filtered list goes by.
+    filterable: Filterable,
 }
 
 /// Route paths to record types, for every record type with routes.
@@ -75,7 +74,7 @@ impl FeedRoutes {
             let path = route_path(full)
                 .ok_or_else(|| StartError::BadRoute(format!("{full}: outside {API_PREFIX}")))?;
             let definition = schema.get(&set.record_type);
-            let filterable = definition.map(filterable_fields).unwrap_or_default();
+            let filterable = definition.map(Filterable::of).unwrap_or_default();
             let entry = RouteEntry { record_type: set.record_type.clone(), single, filterable };
             if table.by_path.insert(path.to_owned(), entry).is_some() {
                 return Err(StartError::BadRoute(format!("{full}: two record types")));
@@ -97,7 +96,7 @@ impl FeedRoutes {
             Target::Record { record_id, .. } => (Some(*record_id), Vec::new()),
             Target::List { .. } if entry.single => return Err(Unwatchable::SingleList),
             Target::List { filters, .. } => {
-                let checked = check_filters(filters, &entry.filterable);
+                let checked = entry.filterable.check(filters);
                 (None, checked.map_err(Unwatchable::BadFilter)?)
             }
         };
@@ -118,15 +117,6 @@ impl Watch {
             && row.record_type == self.record_type
             && self.record_id.is_none_or(|id| id == row.record_id)
     }
-}
-
-/// The fields of `record_type` a list may filter on: not a table field, not a sensitive one.
-fn filterable_fields(record_type: &RecordType) -> BTreeSet<String> {
-    record_type
-        .fields()
-        .filter(|field| !field.sensitive && !matches!(field.kind, FieldKind::Table { .. }))
-        .map(|field| field.name.clone())
-        .collect()
 }
 
 /// `full` without the API prefix and its slash (`/api/v1/companies` is `companies`).

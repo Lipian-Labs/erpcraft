@@ -26,6 +26,10 @@
 //!   may state the version it expects ([`WriteTarget`]) and is refused with
 //!   [`RecordError::PreconditionFailed`] when the record has another. The version is the
 //!   record's own stored state: renaming a linked record does not move it.
+//! - **Filtered lists.** A list takes field filters (`erpcraft_api::FieldFilter`, #131),
+//!   checked by the same rules as the change feed's list subscriptions ([`Filterable`]) before
+//!   anything is read, refused as [`RecordError::BadFilter`], and added to the permission's
+//!   condition, so a filtered list never shows a row the unfiltered one would not.
 //! - **Safe SQL.** Identifiers come only from the checked schema (`erpcraft_meta::SqlIdent`);
 //!   every value is a bound parameter.
 //!
@@ -36,6 +40,7 @@ mod body;
 mod cursor;
 mod defaults;
 mod error;
+mod filter;
 mod ops;
 mod policy;
 mod records;
@@ -47,5 +52,6 @@ mod version;
 
 pub use erpcraft_api::{Record, RecordVersion};
 pub use error::RecordError;
+pub use filter::{BadFilter, Filter, Filterable};
 pub use records::Records;
 pub use scope::{Key, Page, PageRequest, Scope, Stored, WriteTarget};

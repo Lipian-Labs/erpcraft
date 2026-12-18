@@ -125,8 +125,10 @@ impl ToolKind {
                  or change a record of that type."
             }
             Self::ListRecords => {
-                "Lists records of one record type, a page at a time. When has_more is true, call \
-                 it again with the cursor it returned. There are no filters."
+                "Lists records of one record type, a page at a time, optionally only those whose \
+                 fields meet filters (eq, ne or in; describe_record_type names the fields). When \
+                 has_more is true, call it again with the cursor it returned and the same \
+                 filters."
             }
             Self::ReadRecord => {
                 "Reads one record, by name or by id. The result holds the record and its version; \

@@ -12,6 +12,7 @@ mod series;
 mod value;
 
 pub(crate) use check::{CheckedBody, check_body, detail, rows_json};
+pub(crate) use date::is_iso_date;
 pub(crate) use identity::{Identity, check_identity, field_name, merge, same};
 pub(crate) use series::{NEEDED_BY_SERIES, series_fields, series_needs};
 pub(crate) use value::Checked;

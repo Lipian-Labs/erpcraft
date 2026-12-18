@@ -209,6 +209,7 @@ fn record_error(error: &RecordError) -> ApiError {
             ErrorCode::BadRequest,
             "The cursor is not one this list gave. Start again from the first page.",
         ),
+        RecordError::BadFilter(bad) => ApiError::new(ErrorCode::BadRequest, bad.message()),
         RecordError::NotAllowedHere(message) => {
             ApiError::new(ErrorCode::MethodNotAllowed, *message)
         }
@@ -370,6 +371,7 @@ mod tests {
         let table = [
             (RecordError::NotFound, ErrorCode::NotFound),
             (RecordError::BadCursor, ErrorCode::BadRequest),
+            (RecordError::BadFilter(erpcraft_records::BadFilter::Field), ErrorCode::BadRequest),
             (RecordError::Conflict("Name taken.".to_owned()), ErrorCode::Conflict),
             (RecordError::NotAllowedHere("no create"), ErrorCode::MethodNotAllowed),
             (RecordError::Database(sqlx::Error::PoolClosed), ErrorCode::Unavailable),
