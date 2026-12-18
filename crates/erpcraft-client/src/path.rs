@@ -59,8 +59,12 @@ pub(crate) fn record_type_description_path(name: &str) -> Result<String, ClientE
     Ok(record_type_path(name))
 }
 
-/// A list's query string, with its leading `?`, or nothing when the query is empty.
-pub(crate) fn list_query(query: &ListQuery) -> String {
+/// A list's query string, with its leading `?`, or nothing when the query is empty. The
+/// filters go as one `filters` parameter, their JSON array percent-encoded.
+///
+/// # Errors
+/// [`ClientError::Convert`] if the filters can't be written as JSON (nothing is sent).
+pub(crate) fn list_query(query: &ListQuery) -> Result<String, ClientError> {
     let mut pairs = Vec::new();
     if let Some(cursor) = &query.cursor {
         pairs.push(format!("cursor={}", encode(cursor)));
@@ -68,7 +72,13 @@ pub(crate) fn list_query(query: &ListQuery) -> String {
     if let Some(limit) = query.limit {
         pairs.push(format!("limit={limit}"));
     }
-    if pairs.is_empty() { String::new() } else { format!("?{}", pairs.join("&")) }
+    let filters = query
+        .filters_param()
+        .map_err(|source| ClientError::Convert { source, idempotency_key: None })?;
+    if let Some(filters) = filters {
+        pairs.push(format!("filters={}", encode(&filters)));
+    }
+    Ok(if pairs.is_empty() { String::new() } else { format!("?{}", pairs.join("&")) })
 }
 
 /// A record type's path: lower case letters, digits, `-` and `_`, as the server's routes are.
@@ -159,9 +169,19 @@ mod tests {
 
     #[test]
     fn a_list_query_carries_only_what_is_set() {
-        assert_eq!(list_query(&ListQuery::default()), "");
-        let query = ListQuery { cursor: Some("i4+/=".to_owned()), limit: Some(50) };
-        assert_eq!(list_query(&query), "?cursor=i4%2B%2F%3D&limit=50");
+        assert_eq!(list_query(&ListQuery::default()).unwrap(), "");
+        let query =
+            ListQuery { cursor: Some("i4+/=".to_owned()), limit: Some(50), filters: Vec::new() };
+        assert_eq!(list_query(&query).unwrap(), "?cursor=i4%2B%2F%3D&limit=50");
         assert_eq!(auth_path("sign-in"), "/api/v1/auth/sign-in");
+    }
+
+    #[test]
+    fn a_list_querys_filters_go_as_one_encoded_json_array() {
+        let open = vec![erpcraft_api::FieldFilter::eq("tax_id", "OPEN")];
+        let query = ListQuery { cursor: Some("i9".to_owned()), ..ListQuery::filtered(open) };
+        let array = "%5B%7B%22field%22%3A%22tax_id%22%2C%22op%22%3A%22eq%22%2C%22value%22%3A\
+                     %22OPEN%22%7D%5D";
+        assert_eq!(list_query(&query).unwrap(), format!("?cursor=i9&filters={array}"));
     }
 }

@@ -6,10 +6,10 @@
 
 use axum::extract::ws::{CloseFrame, Message, close_code};
 use erpcraft_api::{ApiError, ClientMessage, ErrorCode, ServerMessage};
+use erpcraft_records::BadFilter;
 use tokio::sync::mpsc;
 
 use super::error::FeedError;
-use super::filter::BadFilter;
 
 /// A frame read from the client, as far as the feed cares.
 #[derive(Debug)]

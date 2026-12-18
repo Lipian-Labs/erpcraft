@@ -142,6 +142,10 @@ name = "records_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "records_filters"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "writes_api"
 required-features = ["postgres-tests"]
 

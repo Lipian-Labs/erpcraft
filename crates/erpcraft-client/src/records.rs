@@ -47,17 +47,24 @@ pub struct Written<T> {
 }
 
 impl Client {
-    /// One page of `record_type`'s records the caller may read (`GET /api/v1/<path>`).
+    /// One page of `record_type`'s records the caller may read (`GET /api/v1/<path>`), only
+    /// those that meet every one of `query.filters` when it has any
+    /// ([`ListQuery::filtered`]): the same filters a list subscription takes
+    /// ([`crate::ChangeFeed::subscribe_list`]), so a screen reads and watches its rows with one
+    /// value. For the next page send the same query with [`Page::cursor`] set.
     ///
     /// # Errors
-    /// [`ClientError::InvalidPath`], [`ClientError::NotSignedIn`], and the server's refusals
-    /// ([`ClientError::Api`]: a bad cursor or limit, no permission).
+    /// [`ClientError::InvalidPath`], [`ClientError::NotSignedIn`], [`ClientError::Convert`]
+    /// (filters that can't be written as JSON; nothing sent), and the server's refusals
+    /// ([`ClientError::Api`]: a bad cursor or limit, a filter on a field the record type lacks,
+    /// a table field or a secret, or with a value not of the field's type, all `BAD_REQUEST`;
+    /// no permission).
     pub async fn list(
         &self,
         record_type: &str,
         query: &ListQuery,
     ) -> Result<Page<Record>, ClientError> {
-        let path = format!("{}{}", collection_path(record_type)?, list_query(query));
+        let path = format!("{}{}", collection_path(record_type)?, list_query(query)?);
         let call = self.call(Method::GET, &path, (self.signed()?, None));
         let reply = decode::<Vec<Record>>(self.exchange_record(call).await?)?;
         let cursor = reply.meta.and_then(|meta| meta.cursor);

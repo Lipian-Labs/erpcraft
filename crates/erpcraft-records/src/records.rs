@@ -139,11 +139,12 @@ impl Records {
         ops::delete(&self.schema, conn, (scope, target.into())).await
     }
 
-    /// One page of the records the caller may read, in id order.
+    /// One page of the records the caller may read that meet `page.filters`, in id order.
     ///
     /// # Errors
     /// [`RecordError::UnknownRecordType`], [`RecordError::NotAllowedHere`] (a single record
-    /// type), [`RecordError::InvalidLimit`], [`RecordError::BadCursor`],
+    /// type), [`RecordError::InvalidLimit`], [`RecordError::BadFilter`] (checked before anything
+    /// is read), [`RecordError::BadCursor`],
     /// [`RecordError::Refused`], [`RecordError::Database`].
     pub async fn list(
         &self,

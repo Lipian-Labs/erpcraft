@@ -114,11 +114,22 @@ pub(super) fn history_path(
     Ok(format!("{}/{HISTORY_SEGMENT}", record_path(routes, record, Operation::Read)?))
 }
 
-/// `path` with the paging of a list, when any is asked for. The API checks both values.
-pub(super) fn paged(path: String, (cursor, limit): (Option<&str>, Option<u32>)) -> String {
-    let cursor = cursor.map(|cursor| format!("cursor={}", encode(cursor)));
-    let limit = limit.map(|limit| format!("limit={limit}"));
-    let query: Vec<String> = cursor.into_iter().chain(limit).collect();
+/// Which page of a list or a history a call asks for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Paging<'a> {
+    /// The cursor of the page before, if any.
+    pub(super) cursor: Option<&'a str>,
+    /// How many entries at most, if given.
+    pub(super) limit: Option<u32>,
+}
+
+/// `path` with the paging of a list and its filters (the JSON array, before encoding), when
+/// any is asked for. The API checks every value.
+pub(super) fn paged(path: String, paging: Paging<'_>, filters: Option<&str>) -> String {
+    let cursor = paging.cursor.map(|cursor| format!("cursor={}", encode(cursor)));
+    let limit = paging.limit.map(|limit| format!("limit={limit}"));
+    let filters = filters.map(|filters| format!("filters={}", encode(filters)));
+    let query: Vec<String> = cursor.into_iter().chain(limit).chain(filters).collect();
     if query.is_empty() { path } else { format!("{path}?{}", query.join("&")) }
 }
 
@@ -282,9 +293,11 @@ mod tests {
 
     #[test]
     fn paging_is_added_only_when_asked_for_and_stays_in_the_query() {
-        let paged = |cursor, limit| paged("/p".to_owned(), (cursor, limit));
+        let paged = |cursor, limit| paged("/p".to_owned(), Paging { cursor, limit }, None);
         assert_eq!(paged(None, None), "/p");
         assert_eq!(paged(None, Some(5)), "/p?limit=5");
         assert_eq!(paged(Some("a&limit=9#"), Some(5)), "/p?cursor=a%26limit%3D9%23&limit=5");
+        let filtered = super::paged("/p".to_owned(), Paging::default(), Some("[]&x"));
+        assert_eq!(filtered, "/p?filters=%5B%5D%26x");
     }
 }

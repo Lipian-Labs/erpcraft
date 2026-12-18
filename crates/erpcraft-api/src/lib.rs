@@ -37,7 +37,7 @@ pub use error::{ApiError, ErrorCode, ErrorDetail};
 pub use feed_filter::{FieldFilter, FilterOp, MAX_FILTER_VALUES, MAX_FILTERS};
 pub use history::{HISTORY_SEGMENT, HistoryActor, HistoryEntry};
 pub use links::LINKS_KEY;
-pub use list::{DEFAULT_LIMIT, ListQuery, MAX_LIMIT};
+pub use list::{DEFAULT_LIMIT, ListQuery, MAX_FILTERS_LENGTH, MAX_LIMIT};
 pub use meta::{
     FieldAccess, RECORD_TYPES_PATH, RecordTypeDescription, RecordTypeKind, RecordTypeSummary,
     Rights, record_type_path,

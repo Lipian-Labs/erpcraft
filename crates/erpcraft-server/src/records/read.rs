@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The two reading operations, for every record type: list (`GET` on a collection) and read
-//! (`GET` on one record). Each runs in a read-only transaction, so the store's queries (the
-//! permission check, the record, its links and child rows) all see one snapshot. A read of one
-//! record carries its version in `ETag` (a list carries none).
+//! (`GET` on one record); a list may carry field filters (`erpcraft_api::ListQuery::filters`,
+//! the same a change-feed list subscription takes). Each runs in a read-only transaction, so
+//! the store's queries (the permission check, the record, its links and child rows) all see
+//! one snapshot. A read of one record carries its version in `ETag` (a list carries none).
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
@@ -17,7 +18,12 @@ use crate::app::AppState;
 use crate::db::begin_read_only;
 use crate::respond::{ServerError, envelope_response, error_response, ok_response, set_etag};
 
-/// `GET` on a collection: one page of records, in id order.
+/// The text of a list query that can't be read.
+const BAD_LIST_QUERY: &str = "The query could not be read: it takes cursor, limit and filters, \
+     one JSON array of {field, op, value} filters of at most 16 KiB.";
+
+/// `GET` on a collection: one page of records, in id order, only those that meet the query's
+/// filters when it has any (checked before anything is read, `BAD_REQUEST` when refused).
 pub(crate) async fn list(
     State(state): State<AppState>,
     context: RecordContext,
@@ -62,10 +68,12 @@ async fn list_page(
     context: &RecordContext,
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Response, ServerError> {
-    let Query(query) = query.map_err(|source| {
-        ServerError::malformed("The query could not be read: it takes cursor and limit.", source)
-    })?;
-    let page = PageRequest { cursor: query.cursor.as_deref(), limit: page_limit(query.limit)? };
+    let Query(query) = query.map_err(|source| ServerError::malformed(BAD_LIST_QUERY, source))?;
+    let page = PageRequest {
+        cursor: query.cursor.as_deref(),
+        limit: page_limit(query.limit)?,
+        filters: &query.filters,
+    };
     let status = success_status(context, Operation::List)?;
     let mut tx = begin_read_only(state.pool(), context.principal.tenant_id)
         .await
@@ -121,5 +129,12 @@ mod tests {
         assert_eq!(page_limit(Some(100)).unwrap(), 100);
         assert!(page_limit(Some(0)).is_err());
         assert!(page_limit(Some(101)).is_err());
+    }
+
+    #[test]
+    fn the_bad_query_text_names_the_filters_length_the_api_reads() {
+        const KIB: usize = 1024;
+        let length = format!("{} KiB", erpcraft_api::MAX_FILTERS_LENGTH / KIB);
+        assert!(BAD_LIST_QUERY.contains(&length), "{BAD_LIST_QUERY}");
     }
 }

@@ -26,7 +26,7 @@ fn name_of(body: &Record) -> String {
 
 /// Whether the list of companies holds one named `name`, reading page after page.
 async fn listed(client: &Client, name: &str) -> bool {
-    let mut query = ListQuery { cursor: None, limit: Some(PAGE) };
+    let mut query = ListQuery { limit: Some(PAGE), ..ListQuery::default() };
     for _ in 0..MAX_PAGES {
         let page = client.list(COMPANIES, &query).await.unwrap();
         if page.records.iter().any(|record| record["company_name"] == name) {

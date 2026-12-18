@@ -3,7 +3,7 @@
 //! which record a write changes and the version it expects ([`WriteTarget`]), a record as stored
 //! ([`Stored`]), and a page of a list ([`PageRequest`], [`Page`]).
 
-use erpcraft_api::{Record, RecordVersion};
+use erpcraft_api::{FieldFilter, Record, RecordVersion};
 use erpcraft_auth::{AgentKeyId, Principal};
 
 /// Who asks, and for which record type.
@@ -81,6 +81,11 @@ pub struct PageRequest<'a> {
     pub cursor: Option<&'a str>,
     /// How many records at most, from 1 to `erpcraft_api::MAX_LIMIT`.
     pub limit: u32,
+    /// Conditions every record of the list meets (`crate::Filterable` says which are taken);
+    /// empty for every record the caller may read. The cursor is the last id of the page
+    /// before, whatever the filters: sent with other filters, the list goes on after that id
+    /// with the new ones.
+    pub filters: &'a [FieldFilter],
 }
 
 /// One page of a list, in id order.

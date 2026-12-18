@@ -14,13 +14,13 @@ use crate::shape::{ChildTable, Column, ColumnKind, Shape};
 use crate::version::version_expr;
 
 /// The alias of the record's table.
-const RECORD: &str = "r";
+pub(super) const RECORD: &str = "r";
 
 /// The alias of a child table.
 const ROW: &str = "c";
 
 /// The expression reading `column` of the row aliased `alias`, as it travels.
-fn column_expr(column: &Column<'_>, alias: &str) -> String {
+pub(super) fn column_expr(column: &Column<'_>, alias: &str) -> String {
     let value = format!("{alias}.{}", column.ident.quoted());
     match &column.kind {
         ColumnKind::Text | ColumnKind::Int | ColumnKind::Bool => value,

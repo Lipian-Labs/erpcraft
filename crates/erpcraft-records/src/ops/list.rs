@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! List: one page in id order after the cursor, limited in SQL to the rows the user may read
-//! (`erpcraft_permissions::list_filter`, which also names the tenant), one row more than the
-//! page fetched to know whether more follow, then the page's child rows.
+//! (`erpcraft_permissions::list_filter`, which also names the tenant) and, after it, to the rows
+//! that meet the list's field filters (checked first, before anything is read), one row more
+//! than the page fetched to know whether more follow, then the page's child rows.
+//!
+//! The filters only narrow the permission's condition (`AND`), so a filtered list never holds a
+//! row the unfiltered one would not. The cursor is the last id of the page before, whatever the
+//! filters: with the same filters the next page follows; with others, the list goes on after
+//! that id with the new ones.
 
 use erpcraft_api::{MAX_LIMIT, Record};
 use erpcraft_meta::Schema;
@@ -10,14 +16,29 @@ use sqlx::{AssertSqlSafe, PgConnection};
 
 use crate::cursor;
 use crate::error::RecordError;
+use crate::filter::Filterable;
 use crate::policy::{Operation, check_allowed};
 use crate::scope::{Page, PageRequest, Scope};
 use crate::shape::Shape;
-use crate::sql::{PageParams, read_record, select_page};
+use crate::sql::{
+    FieldConditions, PageParams, bind_filters, field_conditions, read_record, select_page,
+};
 use crate::store::attach_rows;
 
 /// The permission filter's first parameter: it comes first in the query.
 const FIRST_PARAM: usize = 1;
+
+/// What one page's query asks for.
+struct Wanted {
+    /// The rows the user may read; its parameters come first.
+    permission: ListFilter,
+    /// The rows that meet the field filters; their parameters come next.
+    fields: FieldConditions,
+    /// The last id of the page before, if any.
+    after: Option<i64>,
+    /// The page's size.
+    limit: u32,
+}
 
 /// One page of `scope.record_type`.
 ///
@@ -33,38 +54,57 @@ pub(crate) async fn list(
     if page.limit == 0 || page.limit > MAX_LIMIT {
         return Err(RecordError::InvalidLimit(page.limit));
     }
+    let filters =
+        Filterable::of(shape.record_type).check(page.filters).map_err(RecordError::BadFilter)?;
     let after = page.cursor.map(cursor::decode).transpose()?;
-    let filter =
+    let permission =
         list_filter(conn, schema, (scope.principal, scope.record_type, FIRST_PARAM)).await?;
-    let rows = fetch(conn, &shape, (filter, after, page.limit)).await?;
+    let first_field_param = permission.param_count().saturating_add(FIRST_PARAM);
+    let fields = field_conditions(&shape, &filters, first_field_param)?;
+    let wanted = Wanted { permission, fields, after, limit: page.limit };
+    let rows = fetch(conn, &shape, wanted).await?;
     let (mut records, next_cursor) = split(rows, page.limit);
     attach_rows(conn, &shape, (scope.principal.tenant_id.0, &mut records)).await?;
     let records = records.into_iter().map(|(_, record)| record).collect();
     Ok(Page { records, next_cursor })
 }
 
-/// Up to `limit + 1` records the filter lets through, after the id `after`, in id order.
+/// Up to `limit + 1` records the conditions let through, after the id `after`, in id order.
 async fn fetch(
     conn: &mut PgConnection,
     shape: &Shape<'_>,
-    (filter, after, limit): (ListFilter, Option<i64>, u32),
+    wanted: Wanted,
 ) -> Result<Vec<(i64, Record)>, RecordError> {
-    let next = filter.param_count().saturating_add(FIRST_PARAM);
-    let params = match after {
+    let next = wanted
+        .permission
+        .param_count()
+        .saturating_add(FIRST_PARAM)
+        .saturating_add(wanted.fields.params.len());
+    let params = match wanted.after {
         Some(_) => PageParams { after: Some(next), limit: next.saturating_add(1) },
         None => PageParams { after: None, limit: next },
     };
-    let sql = select_page(shape, filter.sql(), params);
-    let mut query = filter.bind_to(sqlx::query(AssertSqlSafe(sql)));
-    if let Some(after) = after {
+    let condition = where_condition(wanted.permission.sql(), &wanted.fields.sql);
+    let sql = select_page(shape, &condition, params);
+    let query = wanted.permission.bind_to(sqlx::query(AssertSqlSafe(sql)));
+    let mut query = bind_filters(query, wanted.fields.params);
+    if let Some(after) = wanted.after {
         query = query.bind(after);
     }
-    let rows = query.bind(i64::from(limit.saturating_add(1))).fetch_all(&mut *conn).await?;
+    let limit = i64::from(wanted.limit.saturating_add(1));
+    let rows = query.bind(limit).fetch_all(&mut *conn).await?;
     let mut records = Vec::new();
     for row in &rows {
         records.push(read_record(row, &shape.columns)?);
     }
     Ok(records)
+}
+
+/// The permission's condition and, after it, each field condition, all of which must hold.
+fn where_condition(permission: &str, fields: &[String]) -> String {
+    let mut parts = vec![permission.to_owned()];
+    parts.extend(fields.iter().map(|condition| format!("({condition})")));
+    parts.join(" AND ")
 }
 
 /// The page's records and, when a record past the page was fetched, the next page's cursor.
@@ -98,5 +138,16 @@ mod tests {
         let (page, next) = split(rows(&[3, 5]), 2);
         assert_eq!(page.len(), 2);
         assert_eq!(next, None);
+    }
+
+    #[test]
+    fn the_field_conditions_narrow_the_permissions() {
+        let permission = "(\"tenant_id\" = $1)";
+        assert_eq!(where_condition(permission, &[]), permission);
+        let fields = ["r.\"abbr\" = $2".to_owned(), "r.\"tax_id\" IS NULL".to_owned()];
+        assert_eq!(
+            where_condition(permission, &fields),
+            "(\"tenant_id\" = $1) AND (r.\"abbr\" = $2) AND (r.\"tax_id\" IS NULL)"
+        );
     }
 }
