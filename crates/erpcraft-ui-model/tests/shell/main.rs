@@ -16,4 +16,5 @@ mod provider;
 mod recovery;
 mod sign_in;
 mod support;
+mod two_factor;
 mod writes;

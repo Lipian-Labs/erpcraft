@@ -284,6 +284,7 @@ fn credentials() -> Credentials {
         tenant: "acme".to_owned(),
         email: "ana@acme.test".to_owned(),
         password: "secret".to_owned(),
+        code: None,
     }
 }
 

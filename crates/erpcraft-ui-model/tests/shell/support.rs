@@ -302,6 +302,7 @@ pub fn credentials() -> Credentials {
         tenant: "acme".to_owned(),
         email: "ana@example.com".to_owned(),
         password: "hunter2-hunter2".to_owned(),
+        code: None,
     }
 }
 

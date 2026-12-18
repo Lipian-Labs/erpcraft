@@ -75,6 +75,14 @@ pub(super) const PROVIDER_WAITING: &str = "Your browser has opened your organisa
 pub(super) const BROWSER_NOT_OPENED: &str = "Your browser could not be opened. Check that a web browser is installed and set as the default, then try again.";
 /// The password action's label when the tenant also has a provider, to tell the two apart.
 pub(super) const SIGN_IN_WITH_PASSWORD: &str = "Sign in with password";
+/// The code field of a two-factor sign-in.
+pub(super) const CODE_LABEL: &str = "Code from your authenticator app, or a recovery code";
+/// The label of the action that sends the code.
+pub(super) const CONTINUE: &str = "Continue";
+/// The server asked for a code: what the form wants now.
+pub(super) const CODE_WANTED: &str = "Your password is right, and your account also asks for a code. Enter the code your authenticator app shows now, or one of your recovery codes, then choose Continue.";
+/// The code was refused: wrong, already used or too old.
+pub(super) const CODE_REFUSED: &str = "That code is wrong, already used or too old. Enter the newest code from your authenticator app and try again; an unused recovery code works too.";
 /// The first part of the provider action's label, before the provider's name.
 const SIGN_IN_WITH: &str = "Sign in with";
 

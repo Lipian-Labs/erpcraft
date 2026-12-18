@@ -16,3 +16,4 @@ mod provider;
 #[path = "../snapshots/mod.rs"]
 mod snapshots;
 mod support;
+mod two_factor;

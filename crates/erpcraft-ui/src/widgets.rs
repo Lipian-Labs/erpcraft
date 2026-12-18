@@ -6,7 +6,8 @@
 //!
 //! A widget is made when its field first appears, made again when its field's kind or `secret`
 //! flag changes (a text input's masking is set when it is made), and all are dropped when the
-//! screen changes.
+//! screen changes. When every field of the open screen gives way to others on the same screen
+//! (the sign-in form's code step, and Cancel back from it), the first new text input is focused.
 //! Each widget remembers the value the model is known to hold for its field: the snapshot's
 //! value when the widget was made or last filled, and the snapshot's value right after each of
 //! the user's edits the model took. The snapshot's value is put into the widget whenever it
@@ -87,7 +88,9 @@ impl FieldWidgets {
     }
 
     /// Makes, keeps or drops widgets so there is one for each field of `snapshot` that needs
-    /// one, holding the snapshot's value.
+    /// one, holding the snapshot's value. When the open screen's fields were all replaced by
+    /// others (the sign-in form turning to its code step, and back), the first new text input
+    /// takes the focus, so the user types on without reaching for the mouse.
     pub(crate) fn sync(
         &mut self,
         snapshot: &Snapshot,
@@ -100,7 +103,9 @@ impl FieldWidgets {
         }
         let fields: Vec<&FieldState> =
             snapshot.sections.iter().flat_map(|section| section.fields.iter()).collect();
+        let had_widgets = !self.held.is_empty();
         self.held.retain(|name, held| fields.iter().any(|field| held.is_for(name, field)));
+        let mut should_focus = had_widgets && self.held.is_empty();
         if std::mem::take(&mut self.secrets_dropped) {
             for held in self.held.values_mut().filter(|held| held.secret) {
                 held.empty(window, cx);
@@ -110,6 +115,10 @@ impl FieldWidgets {
             if let Some(held) = self.held.get_mut(&field.name) {
                 held.show(&field.value, window, cx);
             } else if let Some(held) = Held::new(field, window, cx) {
+                if should_focus && let Widget::Line(input) = &held.widget {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                    should_focus = false;
+                }
                 self.held.insert(field.name.clone(), held);
             }
         }

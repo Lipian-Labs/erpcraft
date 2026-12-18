@@ -30,8 +30,9 @@ use status::{Ask, Purpose};
 
 /// The application's state. See the crate documentation.
 ///
-/// Its `Debug` output never holds a password: the sign-in form's is redacted, and it is gone
-/// once the form is sent.
+/// Its `Debug` output never holds a password or a second factor's code: the sign-in form's
+/// fields are redacted, and so is the copy of a sent password it keeps while it may ask for a
+/// code.
 #[derive(Debug)]
 pub struct Shell {
     /// The number of the last request made; the first is 1.
@@ -282,7 +283,9 @@ impl Shell {
 
     /// Gives up the sign-in through the provider the sign-in form waits for: the form stops
     /// waiting at once (so its answer, whatever it is, is dropped as a late one), and the runner
-    /// is asked to stop it and to end any session it made. Nothing waits for that request.
+    /// is asked to stop it and to end any session it made. Nothing waits for that request. At
+    /// the code step of a two-factor sign-in, the form goes back to its three fields and nothing
+    /// is asked (Cancel is not offered there while the code is out).
     fn cancel(&mut self) -> Vec<Effect> {
         let Screen::SignIn(form) = &mut self.screen else { return Vec::new() };
         let Some(sign_in) = form.cancel() else { return Vec::new() };

@@ -39,6 +39,7 @@ fn ana() -> Credentials {
         tenant: "acme".to_owned(),
         email: "CONTOSO\\ana".to_owned(),
         password: "Correct horse 1".to_owned(),
+        code: None,
     }
 }
 
