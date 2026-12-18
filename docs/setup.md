@@ -435,7 +435,7 @@ People can protect their account with a code from an authenticator app on top of
 
 It does not cover API keys or agent keys (step 10), which are not sign-ins, nor a sign-in through an OpenID Connect provider, where the provider's own rules apply. It does not protect from someone who holds the server's database login either (step 12).
 
-**Upgrade first.** Every server must be a version that knows two-factor sign-in before anyone turns it on, and going back to an older server afterwards leaves the people who have it on unable to sign in. A set-up somebody had open on their screen during such a step back can't be finished on the older server (it refuses the set-up's id): it must be begun again. The desktop program sends a code from this version on; an older one can't, so someone who has the factor on can sign in only with this version of the desktop program or a newer one: update it before people turn the factor on.
+**Upgrade first.** Every server must be a version that knows two-factor sign-in before anyone turns it on, and going back to an older server afterwards leaves the people who have it on unable to sign in. A set-up somebody had open on their screen during such a step back can't be finished on the older server (it refuses the set-up's id): on an older server that knows two-factor sign-in it must be begun again, and on one from before two-factor sign-in it can't be begun at all. The desktop program sends a code from this version on; an older one can't, so someone who has the factor on can sign in only with this version of the desktop program or a newer one: update it before people turn the factor on.
 
 ### Make the key
 
