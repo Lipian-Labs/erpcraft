@@ -20,14 +20,19 @@
 //! `erpcraft-db` creates), and none when it acts for none. It is not forced, so the tables' owner
 //! (migrations, the set-up program) is exempt. A record type added later gets it without anyone
 //! remembering.
+//!
+//! The table of a record type that takes attachments (a standalone one, except attachments
+//! themselves) is followed, after its row-level security, by the trigger that deletes a record's
+//! attachment rows with the record (`attachments.rs`), for the same reason.
 
+use crate::attachments::delete_with_record_trigger;
 use crate::definition::{DEFAULT_DATA_LENGTH, Field, FieldKind, RecordType};
 use crate::error::MetaError;
 use crate::ident::{SqlIdent, sql_literal};
 use crate::schema::Schema;
 
-/// Indentation of the lines inside `CREATE TABLE`.
-const INDENT: &str = "    ";
+/// Indentation of the lines inside `CREATE TABLE` and of a statement's continuation lines.
+pub(crate) const INDENT: &str = "    ";
 
 /// The type of a record id, and of every column holding one (a child row's parent, a link).
 const ID_TYPE: &str = "BIGINT";
@@ -60,7 +65,7 @@ pub fn create_tables(schema: &Schema) -> Result<String, MetaError> {
         let mut builder = if record_type.is_single() {
             TableBuilder::single(table.clone())
         } else {
-            TableBuilder::standalone(table.clone())
+            TableBuilder::standalone(table.clone()).attachments_of(record_type)
         };
         builder.add_fields(record_type, &mut foreign_keys)?;
         statements.push(builder.finish());
@@ -85,6 +90,8 @@ pub(crate) struct TableBuilder {
     pub(crate) table: SqlIdent,
     pub(crate) columns: Vec<String>,
     pub(crate) constraints: Vec<String>,
+    /// The table is followed by the trigger that deletes its records' attachments.
+    pub(crate) takes_attachments: bool,
 }
 
 impl TableBuilder {
@@ -101,7 +108,7 @@ impl TableBuilder {
             "UNIQUE (\"tenant_id\", \"name\")".to_owned(),
             format!("FOREIGN KEY (\"tenant_id\") REFERENCES \"{TENANTS_TABLE}\" (\"id\")"),
         ];
-        Self { table, columns, constraints }
+        Self { table, columns, constraints, takes_attachments: false }
     }
 
     /// A single record type's table: one row per tenant, keyed by the tenant alone.
@@ -115,7 +122,7 @@ impl TableBuilder {
             "PRIMARY KEY (\"tenant_id\")".to_owned(),
             format!("FOREIGN KEY (\"tenant_id\") REFERENCES \"{TENANTS_TABLE}\" (\"id\")"),
         ];
-        Self { table, columns, constraints }
+        Self { table, columns, constraints, takes_attachments: false }
     }
 
     pub(crate) fn child(table: SqlIdent, parent: &SqlIdent) -> Self {
@@ -132,7 +139,15 @@ impl TableBuilder {
                 parent.quoted()
             ),
         ];
-        Self { table, columns, constraints }
+        Self { table, columns, constraints, takes_attachments: false }
+    }
+
+    /// Follows a standalone table with the trigger that deletes its records' attachments when
+    /// `record_type` takes attachments ([`RecordType::takes_attachments`]).
+    #[must_use]
+    pub(crate) fn attachments_of(mut self, record_type: &RecordType) -> Self {
+        self.takes_attachments = record_type.takes_attachments();
+        self
     }
 
     pub(crate) fn add_fields(
@@ -186,8 +201,10 @@ impl TableBuilder {
 
     /// The `CREATE TABLE` statement, then the table's row-level security: enabled, with the one
     /// policy that lets a transaction see and write only its own tenant's rows
-    /// ([`tenant_isolation`]).
+    /// ([`tenant_isolation`]), then, for a table that takes attachments, the trigger that deletes
+    /// them with their records.
     pub(crate) fn finish(self) -> String {
+        let attachments = self.takes_attachments.then(|| delete_with_record_trigger(&self.table));
         let table = self.table.quoted();
         let lines: Vec<String> = self
             .columns
@@ -196,7 +213,9 @@ impl TableBuilder {
             .map(|line| format!("{INDENT}{line}"))
             .collect();
         let create = format!("CREATE TABLE {table} (\n{}\n);", lines.join(",\n"));
-        format!("{create}\n\n{}", tenant_isolation(&table))
+        let statements: Vec<String> =
+            [create, tenant_isolation(&table)].into_iter().chain(attachments).collect();
+        statements.join("\n\n")
     }
 }
 
@@ -268,6 +287,10 @@ ALTER TABLE "uom" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "uom"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
+
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "uom" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
 "#;
         assert_eq!(ddl, expected);
     }
@@ -353,5 +376,30 @@ CREATE POLICY "tenant_isolation" ON "order__rows"
             assert!(statements[at + 2].starts_with(&policy), "{ddl}");
         }
         assert!(statements.last().unwrap().starts_with("ALTER TABLE \"order\" ADD FOREIGN KEY"));
+    }
+
+    #[test]
+    fn only_a_table_that_takes_attachments_gets_the_trigger_right_after_its_policy() {
+        let row = RecordType::child("row", "Row").section(None, vec![Field::int("qty", "Qty")]);
+        let order = RecordType::standalone("order", "Order", NamingRule::Custom)
+            .section(None, vec![Field::table("rows", "Rows", "row")]);
+        let settings = RecordType::single("settings", "Settings")
+            .section(None, vec![Field::text("note", "Note")]);
+        let attachment = RecordType::standalone("attachment", "Attachment", NamingRule::Custom)
+            .section(None, vec![Field::text("note", "Note")]);
+        let schema = Schema::new(vec![row, order, settings, attachment]).unwrap();
+        let ddl = create_tables(&schema).unwrap();
+        let statements: Vec<&str> = ddl.split("\n\n").collect();
+        let triggers: Vec<usize> = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, statement)| statement.starts_with("CREATE TRIGGER"))
+            .map(|(at, _)| at)
+            .collect();
+        let order_table = SqlIdent::new("record type", "order").unwrap();
+        assert_eq!(triggers.len(), 1, "{ddl}");
+        assert_eq!(statements[triggers[0]], delete_with_record_trigger(&order_table));
+        let policy = "CREATE POLICY \"tenant_isolation\" ON \"order\"\n";
+        assert!(statements[triggers[0] - 1].starts_with(policy), "{ddl}");
     }
 }

@@ -2,8 +2,9 @@
 //! Each kind of change `erpcraft_meta::alter_tables` generates, applied on Postgres (#75): the old
 //! version's tables are created with `create_tables`, given a few rows where the change must cope
 //! with them, migrated, and must then hold what the rows should hold and have the same catalogue
-//! as `create_tables` of the new version. The snapshots of the same kinds of change are in
-//! `erpcraft-meta/tests/alter.rs`, and of renames and copy fills (#20) in
+//! as `create_tables` of the new version, triggers included. A new record type generated on top
+//! of every migration deletes its records' attachments with them (#27). The snapshots of the same
+//! kinds of change are in `erpcraft-meta/tests/alter.rs`, and of renames and copy fills (#20) in
 //! `erpcraft-meta/tests/alter_renames.rs`. Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -18,7 +19,7 @@ use erpcraft_meta::{
 };
 
 use catalogue::{Catalogue, MINIMAL_TENANTS, assert_same, record_tables, run};
-use common::TestDb;
+use common::{TENANT, TestDb};
 
 /// Two rows of the plain `item`, in tenant 1.
 const TWO_ITEMS: &str =
@@ -81,10 +82,9 @@ impl Case {
         run(&expected_db.pool, format!("{MINIMAL_TENANTS}\n{new_ddl}")).await;
         let tables = record_tables(&expected_db.pool).await;
         assert_eq!(record_tables(&migrated_db.pool).await, tables, "the same tables");
-        assert_same(
-            ("after the migration", &Catalogue::read(&migrated_db.pool, &tables).await),
-            ("from create_tables", &Catalogue::read(&expected_db.pool, &tables).await),
-        );
+        let migrated = Catalogue::read_with_triggers(&migrated_db.pool, &tables).await;
+        let expected = Catalogue::read_with_triggers(&expected_db.pool, &tables).await;
+        assert_same(("after the migration", &migrated), ("from create_tables", &expected));
 
         migrated_db.drop_db().await;
         expected_db.drop_db().await;
@@ -343,4 +343,59 @@ async fn new_required_column_filled_by_a_copy() {
         .holds("SELECT count(*) = 2 FROM item WHERE sku = code")
         .apply()
         .await;
+}
+
+/// Two `widget` records of [`TENANT`], `a` and `b`, each with one attachment row: the check
+/// trigger on `attachment` accepts a row only if the record type's table carries the trigger that
+/// deletes attachments with their records and the record is there.
+fn widgets_with_attachments() -> String {
+    format!(
+        "INSERT INTO widget (tenant_id, name, title) \
+         VALUES ({TENANT}, 'a', 'A'), ({TENANT}, 'b', 'B'); \
+         INSERT INTO attachment (tenant_id, name, file_name, file_size, content_type, sha256, \
+                                 storage_key, attached_to_record_type, attached_to_id) \
+         SELECT {TENANT}, 'file ' || w.name, w.name || '.pdf', 10, 'application/pdf', \
+                repeat('a', 64), 'tenants/{TENANT}/sha256/aa/' || repeat('a', 64), 'widget', w.id \
+           FROM widget AS w"
+    )
+}
+
+/// The names of the widgets that still have an attachment row.
+async fn widgets_with_attachment_rows(db: &TestDb) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT w.name::text FROM attachment AS a JOIN widget AS w \
+             ON w.tenant_id = a.tenant_id AND w.id = a.attached_to_id \
+          WHERE a.attached_to_record_type = 'widget' ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read the widgets' attachments")
+}
+
+/// A new standalone record type, its migration generated from the platform's definitions and
+/// applied on top of every migration: its table carries the attachments trigger, so its records
+/// take attachments, and deleting a record deletes its attachment rows in the same statement.
+#[tokio::test]
+async fn a_new_record_types_records_take_their_attachments_with_them() {
+    let platform = erpcraft_core::platform_schema().expect("the platform schema is accepted");
+    let mut record_types = platform.record_types().to_vec();
+    record_types.push(standalone("widget", vec![]));
+    let with_widgets = Schema::new(record_types).expect("the schema with widgets is accepted");
+    let migration =
+        alter_tables(&platform, &with_widgets, &AlterOptions::new()).expect("generate it");
+
+    let db = TestDb::new().await;
+    run(&db.pool, migration).await;
+    run(&db.pool, widgets_with_attachments()).await;
+    assert_eq!(widgets_with_attachment_rows(&db).await, ["a", "b"]);
+    run(&db.pool, format!("DELETE FROM widget WHERE tenant_id = {TENANT} AND name = 'a'")).await;
+    assert_eq!(widgets_with_attachment_rows(&db).await, ["b"]);
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM attachment WHERE attached_to_record_type = 'widget'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("count the widgets' attachments");
+    assert_eq!(rows, 1, "the deleted widget's attachment row is gone, not left dangling");
+    db.drop_db().await;
 }

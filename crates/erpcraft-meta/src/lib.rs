@@ -6,8 +6,9 @@
 //! types against each other, and the generators turn a checked schema into:
 //!
 //! - Postgres DDL ([`create_tables`]): one table per record type, one table per child-table field,
-//!   with keys, checks, foreign keys and each table's row-level security policy, and the migration
-//!   from one version of a schema to the next ([`alter_tables`]);
+//!   with keys, checks, foreign keys, each table's row-level security policy and, on a table
+//!   whose records take attachments, the trigger that deletes them with the record, and the
+//!   migration from one version of a schema to the next ([`alter_tables`]);
 //! - a description of the REST routes ([`routes`]) the server will expose;
 //! - generic list and form view descriptions ([`list_view`], [`form_view`]) for the desktop UI;
 //! - the default permission rules each record type declares ([`default_permissions`]), which the
@@ -18,6 +19,7 @@
 //! Every generator is a pure function. See `docs/plan.md`, "Architecture".
 
 mod alter;
+mod attachments;
 mod ddl;
 mod definition;
 mod error;
@@ -31,6 +33,7 @@ mod single;
 mod views;
 
 pub use alter::{AlterOptions, DataLoss, Fill, FillValue, Literal, Rename, alter_tables};
+pub use attachments::{ATTACHMENT_DELETE_TRIGGER, ATTACHMENT_RECORD_TYPE};
 pub use ddl::{CURRENT_TENANT_FUNCTION, ISOLATION_POLICY, TENANTS_TABLE, create_tables};
 pub use definition::{
     DEFAULT_DATA_LENGTH, Field, FieldKind, NamingRule, RecordKind, RecordType, Section,

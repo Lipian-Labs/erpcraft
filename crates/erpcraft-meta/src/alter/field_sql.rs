@@ -39,8 +39,12 @@ impl FieldSql {
         let Some(sql_type) = column_type(&field.kind) else {
             return Ok(None);
         };
-        let mut builder =
-            TableBuilder { table: table.clone(), columns: Vec::new(), constraints: Vec::new() };
+        let mut builder = TableBuilder {
+            table: table.clone(),
+            columns: Vec::new(),
+            constraints: Vec::new(),
+            takes_attachments: false,
+        };
         let mut foreign_keys = Vec::new();
         builder.add_field(field, &mut foreign_keys)?;
         let unknown = || MetaError::UnsupportedChange {

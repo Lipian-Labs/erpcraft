@@ -21,3 +21,7 @@ ALTER TABLE "other" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "other"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
+
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "other" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();

@@ -25,6 +25,10 @@ CREATE POLICY "tenant_isolation" ON "currency"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
 
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "currency" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
+
 CREATE TABLE "company" (
     "tenant_id" BIGINT NOT NULL,
     "id" BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -54,6 +58,10 @@ ALTER TABLE "company" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "company"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
+
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "company" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
 
 CREATE TABLE "account" (
     "tenant_id" BIGINT NOT NULL,
@@ -87,6 +95,10 @@ CREATE POLICY "tenant_isolation" ON "account"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
 
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "account" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
+
 CREATE TABLE "mode_of_payment" (
     "tenant_id" BIGINT NOT NULL,
     "id" BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -108,6 +120,10 @@ ALTER TABLE "mode_of_payment" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "mode_of_payment"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
+
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "mode_of_payment" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
 
 CREATE TABLE "mode_of_payment__accounts" (
     "tenant_id" BIGINT NOT NULL,
