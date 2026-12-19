@@ -59,6 +59,14 @@
 //! - **A user's activity.** [`Client::user_activity`] reads what one user did, a page at a time:
 //!   the caller's own, or another user's with read on that user's record, with only the rows of
 //!   records the caller may read now.
+//! - **Attachments.** [`Client::list_attachments`] lists a record's files and
+//!   [`Client::attach_file`] attaches one ([`FileUpload`]: its name and raw bytes), as an
+//!   idempotent write retried and reported as a record write is; [`Client::read_file`] reads one
+//!   file's [`AttachmentInfo`], [`Client::download_file`] its bytes up to a limit the caller
+//!   gives ([`DEFAULT_MAX_DOWNLOAD`], the server's default largest upload) as a
+//!   [`FileContent`] with its type and name, and [`Client::delete_file`] deletes it. An upload
+//!   or delete sent again later with a kept key belongs on a [`BoundClient`], which has the same
+//!   calls.
 //! - **Bound calls.** [`Client::bound`] gives a [`BoundClient`] whose calls sign and refresh only
 //!   with the session the client held then: once a sign-in, sign-out or API key replaced it,
 //!   they fail with [`ClientError::SessionChanged`] and send nothing.
@@ -84,11 +92,13 @@
 //!   have spent the refresh token ([`ClientError::refresh_token_spent`]).
 
 mod activity;
+mod attachments;
 mod bound;
 mod changes;
 mod client;
 mod credentials;
 mod directory;
+mod disposition;
 mod elapsed;
 mod error;
 mod key;
@@ -96,6 +106,7 @@ mod links;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod loopback;
+mod media;
 mod meta;
 mod path;
 mod provider;
@@ -109,12 +120,13 @@ mod typed;
 mod uncertainty;
 mod wire;
 
+pub use attachments::{DEFAULT_MAX_DOWNLOAD, FileContent, FileUpload};
 pub use bound::BoundClient;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{
-    ActivityEntry, Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary,
-    RecordVersion, RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup,
+    ActivityEntry, AttachmentInfo, Change, FeedCursor, Operation, Record, RecordTypeDescription,
+    RecordTypeSummary, RecordVersion, RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup,
     TwoFactorSetupRequest, TwoFactorStatus,
 };
 pub use error::{ClientError, UnreadCause};

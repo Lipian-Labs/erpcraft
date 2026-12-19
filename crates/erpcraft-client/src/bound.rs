@@ -11,11 +11,12 @@
 //! the session is replaced is not recalled: its retries repeat the request as it was signed.
 
 use erpcraft_api::{
-    ListQuery, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion, RecoveryCodes,
-    SessionResponse, TwoFactorCodeRequest, TwoFactorConfirmRequest, TwoFactorSetup,
+    AttachmentInfo, ListQuery, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion,
+    RecoveryCodes, SessionResponse, TwoFactorCodeRequest, TwoFactorConfirmRequest, TwoFactorSetup,
     TwoFactorSetupRequest, TwoFactorStatus,
 };
 
+use crate::attachments::{FileContent, FileUpload};
 use crate::client::Client;
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
@@ -24,8 +25,9 @@ use crate::records::{Page, Written};
 use crate::target::{Versioned, WriteTarget};
 use crate::typed::{ApiRecord, TypedRecords};
 
-/// A client whose record, meta, two-factor and refresh calls sign only with the credentials of
-/// the session it was bound to ([`Client::bound`]). Cheap to clone; clones share the binding.
+/// A client whose record, attachment, meta, two-factor and refresh calls sign only with the
+/// credentials of the session it was bound to ([`Client::bound`]). Cheap to clone; clones share
+/// the binding.
 #[derive(Debug, Clone)]
 pub struct BoundClient {
     /// A clone of the client with the binding set: its `signed()` and `refresh()` check it.
@@ -54,7 +56,10 @@ impl BoundClient {
         self.client.session_state().with(|store| self.client.check_binding(store).is_ok())
     }
 
-    /// A clone whose record writes send `key`, as [`Client::with_idempotency_key`].
+    /// A clone whose record and attachment writes send `key`, as
+    /// [`Client::with_idempotency_key`]: the place to send a write again with the key a failed
+    /// try gave back, since it is refused, sending nothing, once another session replaced this
+    /// one (the server keeps keys per tenant and user, and would take it as new there).
     #[must_use]
     pub fn with_idempotency_key(&self, key: IdempotencyKey) -> Self {
         Self { client: self.client.with_idempotency_key(key) }
@@ -193,6 +198,59 @@ impl BoundClient {
         body: &Record,
     ) -> Result<Written<Record>, ClientError> {
         self.client.replace_single_expecting(record_type, expected, body).await
+    }
+
+    /// As [`Client::list_attachments`].
+    ///
+    /// # Errors
+    /// As [`Client::list_attachments`], and [`ClientError::SessionChanged`].
+    pub async fn list_attachments(
+        &self,
+        record_type: &str,
+        record: RecordRef<'_>,
+    ) -> Result<Vec<AttachmentInfo>, ClientError> {
+        self.client.list_attachments(record_type, record).await
+    }
+
+    /// As [`Client::attach_file`].
+    ///
+    /// # Errors
+    /// As [`Client::attach_file`], and [`ClientError::SessionChanged`].
+    pub async fn attach_file(
+        &self,
+        record_type: &str,
+        record: RecordRef<'_>,
+        upload: FileUpload<'_>,
+    ) -> Result<Written<AttachmentInfo>, ClientError> {
+        self.client.attach_file(record_type, record, upload).await
+    }
+
+    /// As [`Client::read_file`].
+    ///
+    /// # Errors
+    /// As [`Client::read_file`], and [`ClientError::SessionChanged`].
+    pub async fn read_file(&self, file: i64) -> Result<AttachmentInfo, ClientError> {
+        self.client.read_file(file).await
+    }
+
+    /// As [`Client::download_file`].
+    ///
+    /// # Errors
+    /// As [`Client::download_file`], and [`ClientError::SessionChanged`].
+    pub async fn download_file(
+        &self,
+        file: i64,
+        max_bytes: usize,
+    ) -> Result<FileContent, ClientError> {
+        self.client.download_file(file, max_bytes).await
+    }
+
+    /// As [`Client::delete_file`].
+    ///
+    /// # Errors
+    /// As [`Client::delete_file`], and [`ClientError::SessionChanged`].
+    pub async fn delete_file(&self, file: i64) -> Result<Written<()>, ClientError> {
+        self.client.delete_file(file).await
     }
 
     /// As [`Client::record_types`].

@@ -23,8 +23,10 @@
 //! [`ClientError::EarlierTryMayHaveApplied`] around an error that alone would not), until a
 //! success settles it.
 //!
-//! An answer's body is read up to a limit. Natively it is read chunk by chunk and abandoned as
-//! soon as it passes the limit; in a browser reqwest gives the body only whole, so a body that
+//! An answer's body is read up to a limit: the client's (`max_body`), or for a successful
+//! answer a call's own when it sets one (a download's), so a refusal is always read under the
+//! client's limit and keeps its code. Natively it is read chunk by chunk and abandoned as soon
+//! as it passes the limit; in a browser reqwest gives the body only whole, so a body that
 //! announces a larger `Content-Length` is refused before it is read, and one without is checked
 //! once read.
 
@@ -38,12 +40,16 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::elapsed::{CallStart, Elapsed};
 use crate::error::{ClientError, UnreadCause};
+use crate::media::FileHeaders;
 use crate::retry::{Outcome, RetryPolicy, may_send_after_wait, next_retry};
 use crate::uncertainty::Mark;
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
 
 /// The largest answer body read by default: 8 MiB, far above any page of records.
 pub const DEFAULT_MAX_BODY: usize = 8_388_608;
+
+/// The range of successful statuses, whose body a call's own limit applies to.
+const SUCCESS: std::ops::Range<u16> = 200..300;
 
 /// The longest the body of an answer held through a wait is waited for, once the deadline has
 /// made that answer the call's outcome: a few seconds, as the answer has been in for the whole
@@ -79,6 +85,10 @@ pub(crate) struct Transport {
     pub(crate) timeout: Duration,
     /// The largest answer body read, in bytes.
     pub(crate) max_body: usize,
+    /// The largest body of a successful answer, in bytes, when a call sets its own (a
+    /// download's, [`crate::Client::download_file`]); `None` reads it under `max_body` too. An
+    /// answer of any other status is read under `max_body`, so a refusal keeps its code.
+    pub(crate) max_success_body: Option<usize>,
     /// The longest a held answer's body is waited for ([`HELD_BODY_WAIT`]; the tests set less).
     pub(crate) held_body_wait: Duration,
 }
@@ -235,13 +245,13 @@ impl Transport {
             header(response.headers(), REPLAYED_HEADER).is_some_and(|value| value == "true");
         let version = header(response.headers(), ETAG_HEADER)
             .and_then(|value| RecordVersion::from_entity_tag(&value));
-        let too_large = || ClientError::BodyTooLarge {
-            status,
-            limit: self.max_body,
-            idempotency_key: prepared.key.clone(),
-        };
-        let announced = response.content_length().and_then(|length| usize::try_from(length).ok());
-        if announced.is_some_and(|length| length > self.max_body) {
+        let limit = self.body_limit(status);
+        let too_large =
+            || ClientError::BodyTooLarge { status, limit, idempotency_key: prepared.key.clone() };
+        let file = FileHeaders::of(response.headers(), response.content_length());
+        // A length too large for a `usize` (a browser's 32 bits) is over any limit too.
+        let over = |length: u64| usize::try_from(length).ok().is_none_or(|n| n > limit);
+        if file.content_length.is_some_and(over) {
             return Err(too_large());
         }
         let unread = |source| ClientError::BodyUnread {
@@ -250,10 +260,19 @@ impl Transport {
             source: UnreadCause::Failed(source),
             idempotency_key: prepared.key.clone(),
         };
-        let body =
-            read_body(response, self.max_body).await.map_err(unread)?.ok_or_else(too_large)?;
+        let body = read_body(response, limit).await.map_err(unread)?.ok_or_else(too_large)?;
         let key = prepared.key.clone();
-        Ok(Answer { status, request_id, replayed, version, body, key, call_uncertain: false })
+        let call_uncertain = false;
+        Ok(Answer { status, request_id, replayed, version, body, file, key, call_uncertain })
+    }
+
+    /// The largest body read of an answer with `status`: the call's own limit for a success
+    /// when it set one, else the client's.
+    fn body_limit(&self, status: u16) -> usize {
+        match self.max_success_body {
+            Some(limit) if SUCCESS.contains(&status) => limit,
+            Some(_) | None => self.max_body,
+        }
     }
 }
 
