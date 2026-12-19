@@ -4,10 +4,11 @@
 //! time in ISO 8601.
 //!
 //! The field names come from the row's `changes` (`erpcraft_core::audit::Changes`): the record's
-//! own fields by name and each table field whose rows changed by the table field's name, sorted
-//! and without repeats. Names only: the values stay in the audit log. A create and a delete list
-//! none (the change is the whole record). Sensitive fields never reach the audit log, so their
-//! names never reach the feed.
+//! own fields by name and each table field whose rows changed by the table field's name (those
+//! whose row changes were left out for size too, `omitted_rows`), sorted and without repeats; a
+//! field whose values were left out for size is named as any other. Names only: the values stay
+//! in the audit log. A create and a delete list none (the change is the whole record). Sensitive
+//! fields never reach the audit log, so their names never reach the feed.
 
 use erpcraft_api::Operation;
 use erpcraft_auth::clock::Timestamp;
@@ -89,6 +90,8 @@ pub(crate) fn changed_fields(
     let changes: Changes = serde_json::from_str(changes)?;
     let own = changes.fields.iter().map(|change| change.field().to_owned());
     let tables = changes.rows.iter().map(|row| row.table.clone());
+    // Tables whose row changes were left out for size still changed.
+    let tables = tables.chain(changes.omitted_rows.iter().cloned());
     let mut names: Vec<String> = own.chain(tables).collect();
     names.sort();
     names.dedup();
@@ -121,6 +124,13 @@ mod tests {
         for value in ["\"A\"", "\"B\"", "qty", "3"] {
             assert!(!joined.contains(value), "{value} leaked: {joined}");
         }
+    }
+
+    #[test]
+    fn fields_and_tables_left_out_for_size_are_still_named() {
+        let trimmed = r#"{"fields": [{"kind": "omitted", "field": "notes"}], "rows": [],
+                          "omitted_rows": ["items"]}"#;
+        assert_eq!(changed_fields(Operation::Change, trimmed).unwrap(), ["items", "notes"]);
     }
 
     #[test]
