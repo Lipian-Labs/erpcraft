@@ -52,7 +52,8 @@ pub(crate) fn tables(schema: &Schema) -> Result<Vec<TableSpec<'_>>, MetaError> {
 }
 
 /// The `CREATE TABLE` statement of a table that does not exist yet, followed by its row-level
-/// security, built by the same code as [`crate::create_tables`]; its link foreign keys go to
+/// security and, for a record type that takes attachments, the trigger that deletes them with
+/// their records, built by the same code as [`crate::create_tables`]; its link foreign keys go to
 /// `foreign_keys`, to be added once every table exists.
 ///
 /// # Errors
@@ -63,7 +64,9 @@ pub(crate) fn create_table(
 ) -> Result<String, MetaError> {
     let mut builder = match (&spec.child_of, &spec.owner.kind) {
         (Some((parent, _)), _) => TableBuilder::child(spec.name.clone(), parent),
-        (None, RecordKind::Standalone { .. }) => TableBuilder::standalone(spec.name.clone()),
+        (None, RecordKind::Standalone { .. }) => {
+            TableBuilder::standalone(spec.name.clone()).attachments_of(spec.owner)
+        }
         (None, RecordKind::Single) => TableBuilder::single(spec.name.clone()),
         (None, RecordKind::Child) => {
             return Err(MetaError::UnsupportedChange {

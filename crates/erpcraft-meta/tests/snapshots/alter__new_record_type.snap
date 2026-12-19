@@ -21,5 +21,9 @@ CREATE POLICY "tenant_isolation" ON "warehouse"
     USING ("tenant_id" = current_tenant_id())
     WITH CHECK ("tenant_id" = current_tenant_id());
 
+CREATE TRIGGER attachment_delete_with_record
+    AFTER DELETE ON "warehouse" REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION attachment_delete_with_record();
+
 ALTER TABLE "warehouse" ADD FOREIGN KEY ("tenant_id", "default_item")
     REFERENCES "item" ("tenant_id", "id");
