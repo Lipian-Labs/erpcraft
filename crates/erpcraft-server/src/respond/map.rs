@@ -16,6 +16,7 @@ use erpcraft_records::RecordError;
 use super::error::ServerError;
 use super::two_factor::two_factor_error;
 use crate::db::is_unavailable;
+use crate::records::BAD_CURSOR;
 
 /// The text of every failure the server can't explain to the client; the log has the cause.
 pub(crate) const INTERNAL_MESSAGE: &str =
@@ -231,6 +232,7 @@ fn history_error(error: &AuditLogError) -> ApiError {
         AuditLogError::InvalidLimit => {
             ApiError::new(ErrorCode::BadRequest, "The limit must be from 1 to 100.")
         }
+        AuditLogError::InvalidCursor => ApiError::new(ErrorCode::BadRequest, BAD_CURSOR),
         AuditLogError::Permission(PermissionError::Database(error))
         | AuditLogError::Database(error) => database_error(error),
         _ => ApiError::new(ErrorCode::Internal, INTERNAL_MESSAGE),
@@ -407,6 +409,8 @@ mod tests {
         }
         let limit = api_error(&ServerError::History(AuditLogError::InvalidLimit));
         assert_eq!(limit.code, ErrorCode::BadRequest);
+        let cursor = api_error(&ServerError::History(AuditLogError::InvalidCursor));
+        assert_eq!((cursor.code, cursor.message.as_str()), (ErrorCode::BadRequest, BAD_CURSOR));
         let gone = AuditLogError::Database(sqlx::Error::PoolTimedOut);
         assert_eq!(api_error(&ServerError::History(gone)).code, ErrorCode::Unavailable);
     }

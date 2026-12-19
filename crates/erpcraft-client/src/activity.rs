@@ -17,10 +17,12 @@ const USERS_PATH: &str = "users";
 impl Client {
     /// One page of what `user` did, newest first: their own activity, or another user's with
     /// read on that user's record. Only the rows of records the caller may read now come back,
-    /// each with the link values the caller may not see as `null` (named in its `hidden`). A
-    /// page is full whenever that many such rows exist; [`Page::cursor`] says where the next
-    /// starts, and a next page may come back empty when the server stopped looking. Takes
-    /// `query.cursor` and `query.limit`; filters are refused.
+    /// each with the link values the caller may not see as `null` (named in its `hidden`). The
+    /// server reads at most 1,000 rows a request, so a page is full only when those hold enough
+    /// rows the caller may read: a short or empty page can still have more. Follow
+    /// [`Page::cursor`] until it is `None`, even after a short or empty page. A cursor is good
+    /// only for the user whose page gave it. Takes `query.cursor` and `query.limit`; filters are
+    /// refused.
     ///
     /// # Errors
     /// [`ClientError::InvalidPath`], [`ClientError::NotSignedIn`], and the server's refusals

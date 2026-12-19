@@ -39,7 +39,7 @@ const HISTORY_STATUS: StatusCode = StatusCode::OK;
 const PEEK_ROWS: u16 = 1;
 
 /// The text of a cursor that is not a row id this route gave.
-const BAD_CURSOR: &str =
+pub(crate) const BAD_CURSOR: &str =
     "The cursor is not one this history gave. Start again from the first page.";
 
 /// The text of a query that is not `cursor` and `limit`.

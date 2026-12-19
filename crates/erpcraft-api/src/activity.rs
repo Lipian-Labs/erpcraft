@@ -2,9 +2,12 @@
 //! What one user did: their rows of the audit log across records, as two routes send them,
 //! `GET /api/v1/users/{name}/activity` and `GET /api/v1/users/by-id/{id}/activity`; newest first,
 //! a page at a time ([`crate::ListQuery`]: `cursor` and `limit`, no filters). Only the rows of
-//! records the caller may read now are sent, and a page is full whenever that many such rows
-//! exist; `meta.has_more` is `true` when an older page may hold more (it can then come back
-//! empty).
+//! records the caller may read now are sent. The server reads at most 1,000 rows a request, so
+//! a page is full only when that many rows hold enough the caller may read: a short page, even
+//! an empty one, can still have more. Follow `meta.has_more` (and `meta.cursor`) until it is
+//! `false`, even after a short or empty page. An empty page with more after it means exactly
+//! 1,000 rows the caller may not read came before it, and its cursor is the last of them. A
+//! cursor is good only for the user whose activity gave it; any other is a bad request.
 
 use serde::{Deserialize, Serialize};
 

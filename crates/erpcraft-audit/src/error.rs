@@ -29,6 +29,10 @@ pub enum AuditLogError {
     /// A page asked for no rows or more than [`crate::MAX_LIMIT`].
     #[error("a page holds from 1 to {max} rows", max = crate::MAX_LIMIT)]
     InvalidLimit,
+    /// A page's cursor is not a row of the user whose activity is read, in the reader's tenant:
+    /// not one a page of that activity gave.
+    #[error("the cursor is not a row of this user's activity")]
+    InvalidCursor,
     /// A stored row breaks the table's own rules (`column` says where); only someone acting
     /// outside the application could have written it.
     #[error("an audit row holds an unreadable {column}")]

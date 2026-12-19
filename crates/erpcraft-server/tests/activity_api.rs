@@ -2,7 +2,8 @@
 //! A user's activity route against a real Postgres (#26): users read their own rows, newest first,
 //! by name and by id; a System Manager reads another's; a caller who may not read the user is
 //! answered exactly as for a user that does not exist; rows of records the caller may not read
-//! are left out while pages stay full; paging with the cursor; filters and bad limits refused.
+//! are left out while pages stay full; paging with the cursor; filters, bad limits and a cursor
+//! from another user's activity refused.
 //! Built only with `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -180,5 +181,27 @@ async fn filters_a_bad_cursor_or_a_bad_limit_are_a_bad_request() {
     }
     let by_word = fixture.call(&worker, (Method::GET, "/api/v1/users/by-id/abc/activity"), None);
     assert_eq!(by_word.await.status, StatusCode::BAD_REQUEST);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_cursor_from_another_users_activity_is_refused_as_a_bad_one() {
+    let fixture = Fixture::new().await;
+    let worker = worker(&fixture).await;
+    let manager = manager(&fixture).await;
+    set_tax_id(&fixture, &worker, (COMPANY, "T-1", "worker-1")).await;
+    set_tax_id(&fixture, &manager, (COMPANY, "T-2", "manager-1")).await;
+    set_tax_id(&fixture, &manager, (COMPANY, "T-3", "manager-2")).await;
+    let managers_uri = format!("{}?limit=1", activity_path(&manager.email));
+    let managers = fixture.call(&manager, (Method::GET, &managers_uri), None).await;
+    let cursor = managers.body["meta"]["cursor"].as_str().unwrap();
+
+    let path = activity_path(&worker.email);
+    let malformed = fixture.call(&worker, (Method::GET, &format!("{path}?cursor=abc")), None).await;
+    for caller in [&worker, &manager] {
+        let uri = format!("{path}?cursor={cursor}");
+        let foreign = fixture.call(caller, (Method::GET, &uri), None).await;
+        assert_eq!(shown(&foreign), shown(&malformed), "{foreign:?}");
+    }
     fixture.finish().await;
 }

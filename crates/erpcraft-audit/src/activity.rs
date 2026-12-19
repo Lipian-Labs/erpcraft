@@ -6,22 +6,33 @@
 //! - **Who may ask.** The user themself, or a reader who may read that user's User record
 //!   (`erpcraft_permissions::authorize` with read on it by id, the check that guards reading the
 //!   record): a System Manager by the standard rules. Anyone else is refused as `history` refuses
-//!   a record they may not read, so a refusal and a user who does not exist look alike.
+//!   a record they may not read, so a refusal and a user who does not exist look alike. The
+//!   user themself needs no right on their User record, but must still exist in the tenant: a
+//!   session that outlived its user reads as a missing user.
 //! - **Which rows.** A row is shown only if the reader may read its record now, by the decision
 //!   `history` makes for that record (`sight.rs`): one user's activity never tells a reader of a
 //!   record whose history they could not read. Rows of a record that is gone (deleted since) are
 //!   left out, as `history` cannot read a deleted record's history yet (#26). Each shown row then
 //!   has the link values the reader's user permissions refuse hidden, as in `history` (`hide.rs`).
-//! - **Paging that says nothing of what was left out.** Rows are scanned newest first in batches
-//!   until the page is full, so a page holds [`Page::limit`] rows whenever that many shown rows
-//!   exist, however many were left out between them; the cursor ([`ActivityPage::next`]) is the
-//!   last shown row's id. A scan stops after [`MAX_SCANNED_ROWS`] rows, so a reader who may see
-//!   few of a busy user's rows cannot make one request read the whole log: such a page can come
-//!   back short with a cursor (the last row scanned), which says only that rows the reader may
-//!   not see lie between, never how many. Row ids are numbered across the whole table, every
-//!   user and tenant, so the gaps between shown ids say nothing either.
-//! - Rows are read by tenant and user id; the index `audit_log_user` (tenant, user, time) finds a
-//!   user's rows, ordered by id as `history` orders a record's.
+//! - **Paging that says little of what was left out.** Rows are scanned newest first in batches
+//!   until the page is full, so a page holds [`Page::limit`] rows whenever the scan finds that
+//!   many shown rows, however many were left out between them; the cursor
+//!   ([`ActivityPage::next`]) is the last shown row's id. A scan stops after [`MAX_SCANNED_ROWS`]
+//!   rows, so a reader who may see few of a busy user's rows cannot make one request read the
+//!   whole log: such a page can come back short with a cursor (the last row scanned). Row ids
+//!   are numbered across the whole table, every user and tenant, so the gaps between shown ids
+//!   say nothing.
+//! - **A page is full only within the bound.** A short page, even an empty one, can have a
+//!   cursor; only `next` being `None` says no older row is left. At the bound the cursor is the
+//!   last row scanned, which the reader may not see, and an empty page with a cursor tells them
+//!   that exactly [`MAX_SCANNED_ROWS`] rows they may not see came before it. That much is shown
+//!   on purpose: hiding it would need a cursor the reader cannot read, so a secret kept across
+//!   restarts (the id encrypted with a stored key); a hash cannot be turned back into a row id.
+//! - **A cursor belongs to its user.** It must name a row of the user asked about in the
+//!   reader's tenant ([`AuditLogError::InvalidCursor`] otherwise), checked after the reader is
+//!   let see that user, so a cursor never lets a reader page through anyone else's rows.
+//! - Rows are read by tenant and user id; the index `audit_log_user_activity` (tenant, user, id)
+//!   finds a page of a user's rows, ordered by id as `history` orders a record's.
 //! - As `history`, run it in one transaction at `REPEATABLE READ` or stricter (the server's
 //!   read-only transaction is), so the user check, the row decisions and the hiding see one
 //!   snapshot.
@@ -30,7 +41,7 @@ use std::collections::BTreeMap;
 
 use erpcraft_auth::{Principal, UserId};
 use erpcraft_meta::{PermissionType, Schema};
-use erpcraft_permissions::{RecordKey, Request, Subject, authorize};
+use erpcraft_permissions::{PermissionError, RecordKey, Request, Subject, authorize};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
@@ -91,6 +102,14 @@ const SELECT_BY_USER: &str = "SELECT id, record_name::text, operation::text, use
       ORDER BY id DESC \
       LIMIT $4";
 
+/// Whether the tenant has the user.
+const USER_EXISTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2)";
+
+/// Whether a row id is one of the user's rows in the tenant.
+const IS_USERS_ROW: &str = "SELECT EXISTS (SELECT 1 FROM audit_log \
+      WHERE tenant_id = $1 AND user_id = $2 AND id = $3)";
+
 /// The column of a row's record type in [`SELECT_BY_USER`], after `history`'s columns.
 const RECORD_TYPE_COLUMN: usize = 8;
 
@@ -104,8 +123,9 @@ const RECORD_ID_COLUMN: usize = 9;
 /// # Errors
 /// [`AuditLogError::InvalidLimit`] for a page of no rows or more than [`MAX_LIMIT`];
 /// [`AuditLogError::Permission`] if the principal may not read the user or the tenant has no
-/// such user; [`AuditLogError::Corrupt`] or [`AuditLogError::Json`] for a stored row the table's
-/// rules should have kept out; or [`AuditLogError::Database`].
+/// such user; [`AuditLogError::InvalidCursor`] if [`Page::before`] is not a row of that user;
+/// [`AuditLogError::Corrupt`] or [`AuditLogError::Json`] for a stored row the table's rules
+/// should have kept out; or [`AuditLogError::Database`].
 pub async fn user_activity(
     conn: &mut PgConnection,
     schema: &Schema,
@@ -113,20 +133,22 @@ pub async fn user_activity(
 ) -> Result<ActivityPage, AuditLogError> {
     checked_limit(request.page.limit)?;
     may_see_user(conn, schema, request).await?;
+    check_cursor(conn, request).await?;
     let found = scan(conn, schema, request).await?;
     let (shown, next) = found.finish(usize::from(request.page.limit));
     let entries = hide_by_record_type(conn, schema, (request.principal, shown)).await?;
     Ok(ActivityPage { entries, next })
 }
 
-/// Refuses unless the principal is the user asked about or may read their User record.
+/// Refuses unless the principal is the user asked about, still in the tenant, or may read their
+/// User record (which also finds a missing user missing).
 async fn may_see_user(
     conn: &mut PgConnection,
     schema: &Schema,
     request: &ActivityRequest,
 ) -> Result<(), AuditLogError> {
     if request.user == request.principal.user_id {
-        return Ok(());
+        return user_exists(conn, request).await;
     }
     let ask = Request {
         principal: request.principal,
@@ -136,6 +158,35 @@ async fn may_see_user(
     };
     authorize(conn, schema, &ask).await?;
     Ok(())
+}
+
+/// Refuses as a missing user unless the principal's tenant has `request.user`.
+async fn user_exists(
+    conn: &mut PgConnection,
+    request: &ActivityRequest,
+) -> Result<(), AuditLogError> {
+    let exists: bool = sqlx::query_scalar(USER_EXISTS)
+        .bind(request.principal.tenant_id.0)
+        .bind(request.user.0)
+        .fetch_one(&mut *conn)
+        .await?;
+    if exists { Ok(()) } else { Err(PermissionError::NotFound.into()) }
+}
+
+/// Refuses a cursor that is not a row of `request.user` in the principal's tenant: rows are never
+/// deleted, so every cursor a page of this user gave still is one.
+async fn check_cursor(
+    conn: &mut PgConnection,
+    request: &ActivityRequest,
+) -> Result<(), AuditLogError> {
+    let Some(before) = request.page.before else { return Ok(()) };
+    let is_users: bool = sqlx::query_scalar(IS_USERS_ROW)
+        .bind(request.principal.tenant_id.0)
+        .bind(request.user.0)
+        .bind(before.0)
+        .fetch_one(&mut *conn)
+        .await?;
+    if is_users { Ok(()) } else { Err(AuditLogError::InvalidCursor) }
 }
 
 /// What a scan gathered.

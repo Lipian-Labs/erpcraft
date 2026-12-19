@@ -14,7 +14,9 @@
 //!   as `history` refuses the history of a deleted record: reading that needs a permission of its
 //!   own (#26). So is a record type the schema no longer has (renamed or removed), and a row of a
 //!   single record type that does not carry the tenant's id.
-//! - Each record is decided once per request, however many of its rows the scan meets.
+//! - Each record is decided once per request, however many of its rows the scan meets, and each
+//!   record type's policy is loaded once per request, a record type the schema lacks included;
+//!   only the facts of records not decided yet are loaded batch by batch.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,12 +37,14 @@ pub(crate) struct Sight<'s> {
     schema: &'s Schema,
     principal: Principal,
     decided: BTreeMap<RowRecord, bool>,
+    /// The reader's policy per record type, `None` for one the schema lacks.
+    policies: BTreeMap<String, Option<Policy<'s>>>,
 }
 
 impl<'s> Sight<'s> {
     /// No decision made yet, for `principal` over `schema`.
     pub(crate) fn new(schema: &'s Schema, principal: Principal) -> Self {
-        Self { schema, principal, decided: BTreeMap::new() }
+        Self { schema, principal, decided: BTreeMap::new(), policies: BTreeMap::new() }
     }
 
     /// Whether the reader may read each of `records` now, in their order; the records not
@@ -73,41 +77,54 @@ impl<'s> Sight<'s> {
 
     /// Which of `ids`, records of `record_type`, the reader may read now.
     async fn readable(
-        &self,
+        &mut self,
         conn: &mut PgConnection,
         (record_type, ids): (&str, &[i64]),
     ) -> Result<BTreeSet<i64>, AuditLogError> {
-        let Some(policy) = self.policy(conn, record_type).await? else {
+        self.load_policy_once(conn, record_type).await?;
+        let Some(Some(policy)) = self.policies.get(record_type) else {
             return Ok(BTreeSet::new());
         };
-        let is_single = self.schema.get(record_type).is_some_and(|found| found.is_single());
-        let facts = if is_single {
-            self.single_facts_of(conn, (record_type, ids)).await?
-        } else {
-            let tenant = self.principal.tenant_id;
-            load_stored_facts(conn, self.schema, (tenant, record_type, ids)).await?
-        };
+        let facts = self.facts_of(conn, (record_type, ids)).await?;
         let mut allowed = BTreeSet::new();
         for (id, facts) in &facts {
-            if may_read(&policy, facts)? {
+            if may_read(policy, facts)? {
                 allowed.insert(*id);
             }
         }
         Ok(allowed)
     }
 
-    /// The reader's policy on `record_type`, or `None` for a record type the schema lacks (or a
-    /// child one), whose rows nobody may read.
-    async fn policy(
-        &self,
+    /// Loads the reader's policy on `record_type` unless it is loaded already: `None` for a
+    /// record type the schema lacks (or a child one), whose rows nobody may read.
+    async fn load_policy_once(
+        &mut self,
         conn: &mut PgConnection,
         record_type: &str,
-    ) -> Result<Option<Policy<'s>>, AuditLogError> {
-        match load_policy(conn, self.schema, (self.principal, record_type)).await {
-            Ok(policy) => Ok(Some(policy)),
-            Err(PermissionError::Schema(_)) => Ok(None),
-            Err(error) => Err(AuditLogError::Permission(error)),
+    ) -> Result<(), AuditLogError> {
+        if self.policies.contains_key(record_type) {
+            return Ok(());
         }
+        let policy = match load_policy(conn, self.schema, (self.principal, record_type)).await {
+            Ok(policy) => Some(policy),
+            Err(PermissionError::Schema(_)) => None,
+            Err(error) => return Err(AuditLogError::Permission(error)),
+        };
+        self.policies.insert(record_type.to_owned(), policy);
+        Ok(())
+    }
+
+    /// The facts of those of `ids`, records of `record_type`, that exist, by id.
+    async fn facts_of(
+        &self,
+        conn: &mut PgConnection,
+        (record_type, ids): (&str, &[i64]),
+    ) -> Result<BTreeMap<i64, RecordFacts>, AuditLogError> {
+        if self.schema.get(record_type).is_some_and(|found| found.is_single()) {
+            return self.single_facts_of(conn, (record_type, ids)).await;
+        }
+        let tenant = self.principal.tenant_id;
+        Ok(load_stored_facts(conn, self.schema, (tenant, record_type, ids)).await?)
     }
 
     /// The facts of the tenant's record of single record type `record_type`, keyed by the
