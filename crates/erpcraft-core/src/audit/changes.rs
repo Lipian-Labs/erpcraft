@@ -20,6 +20,10 @@
 //! - An added or removed row lists its fields that hold a value, as changes from or to `null`,
 //!   rather than Frappe's whole row, so a row goes through the same sensitive and personal rules
 //!   as the record's own fields.
+//! - A row is kept under [`super::MAX_CHANGES_BYTES`] (`super::size`): past it, values give way
+//!   to `{"kind": "omitted", "field": ...}`, largest first, and if that is not enough the row
+//!   changes of whole tables give way to their names in `omitted_rows`. The names of the record's
+//!   own fields that changed always stay. Frappe keeps a version whatever its size.
 //! - Frappe also stores `data_import` and `updater_reference`; ERPCraft has neither yet.
 
 use serde::{Deserialize, Serialize};
@@ -36,12 +40,18 @@ pub struct Changes {
     /// position.
     #[serde(default)]
     pub rows: Vec<RowChange>,
+    /// The table fields whose row changes were left out because the row would have passed
+    /// [`super::MAX_CHANGES_BYTES`] even with every value left out (`super::size`), in form
+    /// order: their rows changed, which ones and how is not kept. Absent from the JSON when
+    /// empty, as in every row written before it existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_rows: Vec<String>,
 }
 
 impl Changes {
     /// `true` when nothing changed.
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.rows.is_empty()
+        self.fields.is_empty() && self.rows.is_empty() && self.omitted_rows.is_empty()
     }
 }
 
@@ -63,13 +73,20 @@ pub enum FieldChange {
         /// The field's name.
         field: String,
     },
+    /// A field whose values were left out for size: it changed, but keeping its old and new
+    /// values would have passed [`super::MAX_CHANGES_BYTES`] (`super::size`). Not "empty": what
+    /// it held is simply not in the log.
+    Omitted {
+        /// The field's name.
+        field: String,
+    },
 }
 
 impl FieldChange {
     /// The name of the field that changed.
     pub fn field(&self) -> &str {
         match self {
-            Self::Value { field, .. } | Self::Personal { field } => field,
+            Self::Value { field, .. } | Self::Personal { field } | Self::Omitted { field } => field,
         }
     }
 }

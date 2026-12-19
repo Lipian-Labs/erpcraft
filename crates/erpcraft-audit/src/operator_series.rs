@@ -90,7 +90,7 @@ fn counter_changes(set: &SeriesCounterSet<'_>) -> Result<String, AuditLogError> 
         old: Value::from(set.series),
         new: Value::from(set.series),
     };
-    Ok(serde_json::to_string(&Changes { fields: vec![current, series], rows: Vec::new() })?)
+    Ok(serde_json::to_string(&Changes { fields: vec![current, series], ..Changes::default() })?)
 }
 
 #[cfg(test)]

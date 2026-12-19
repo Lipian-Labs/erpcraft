@@ -16,8 +16,9 @@
 //!   row is decided after it committed, so the last event a screen gets for a record says where
 //!   it stands now.
 //! - **A delete** is matched against what its audit row kept of the record: each open field's
-//!   last value. A personal field's value is never kept, so a filter on one counts as holding;
-//!   a delete is sent unless a kept value shows the record was outside the list.
+//!   last value. A personal field's value is never kept, nor one left out for size (`omitted`),
+//!   so a filter on one counts as holding; a delete is sent unless a kept value shows the record
+//!   was outside the list.
 
 use std::collections::BTreeSet;
 
@@ -29,7 +30,7 @@ use super::access::Sight;
 use super::row::FeedRow;
 
 /// What a delete's audit row kept of the record: each open field's last value, and the names of
-/// the personal fields, whose values it never holds.
+/// the personal fields and of those left out for size, whose values it does not hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remains {
     values: Record,
@@ -45,7 +46,7 @@ impl Remains {
                 FieldChange::Value { field, old, .. } => {
                     remains.values.insert(field.clone(), old.clone());
                 }
-                FieldChange::Personal { field } => {
+                FieldChange::Personal { field } | FieldChange::Omitted { field } => {
                     remains.withheld.insert(field.clone());
                 }
             }
@@ -161,6 +162,7 @@ mod tests {
         let changes: Changes = serde_json::from_value(json!({"fields": [
             {"kind": "value", "field": "tax_id", "old": "OPEN", "new": null},
             {"kind": "personal", "field": "abbr"},
+            {"kind": "omitted", "field": "company_name"},
         ]}))
         .unwrap();
         let deleted = Sight::Deleted(Some(Remains::of(&changes)));
@@ -171,6 +173,8 @@ mod tests {
         assert_eq!(verdict(&closed, &delete, &deleted), None);
         let withheld = checked(&[FieldFilter::eq("abbr", "ZZ")]);
         assert_eq!(verdict(&withheld, &delete, &deleted), Some(false), "a personal field");
+        let too_large = checked(&[FieldFilter::eq("company_name", "Zed Co")]);
+        assert_eq!(verdict(&too_large, &delete, &deleted), Some(false), "a value left out");
         let unset = checked(&[FieldFilter::eq("country", Value::Null)]);
         assert_eq!(verdict(&unset, &delete, &deleted), Some(false), "no value kept is null");
     }
