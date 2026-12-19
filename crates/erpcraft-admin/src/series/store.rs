@@ -115,13 +115,8 @@ pub async fn set_series_next(
     if !move_forward(&mut tx, (tenant, &counter, to)).await? {
         return Err(below(BelowUsed { last_given: counter.current }));
     }
-    let set = SeriesCounterSet {
-        tenant,
-        series: &counter.series,
-        prefix: &counter.prefix,
-        from,
-        to,
-    };
+    let set =
+        SeriesCounterSet { tenant, series: &counter.series, prefix: &counter.prefix, from, to };
     record_series_counter_set_by_operator(&mut tx, &set, &admin.operator)
         .await
         .map_err(AdminError::Audit)?;
