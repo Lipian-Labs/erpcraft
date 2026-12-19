@@ -24,7 +24,7 @@ use erpcraft_files::{
     Attachment, AttachmentService, ContentKey, ContentStore, FileError, ObjectContentStore,
     RecordRef, Sha256Digest, Upload,
 };
-use erpcraft_meta::Schema;
+use erpcraft_meta::{ATTACHMENT_DELETE_TRIGGER, Schema};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 use tempfile::TempDir;
@@ -523,21 +523,20 @@ async fn every_record_table_deletes_its_attachments_with_its_records() {
     let f = Fixture::new().await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_trigger AS t JOIN pg_class AS c ON c.oid = t.tgrelid \
-          WHERE t.tgname = 'attachment_delete_with_record' AND NOT t.tgisinternal \
+          WHERE t.tgname = $1 AND NOT t.tgisinternal \
             AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())",
     )
+    .bind(ATTACHMENT_DELETE_TRIGGER)
     .fetch_all(&f.db.pool)
     .await
     .expect("read the triggers");
     let schema = schema();
     for record_type in schema.record_types() {
-        let takes_attachments =
-            !record_type.is_child() && !record_type.is_single() && record_type.name != "attachment";
         assert_eq!(
             tables.contains(&record_type.name),
-            takes_attachments,
-            "{}: a record table must carry attachment_delete_with_record \
-             (see 20261215100000_attachments.sql)",
+            record_type.takes_attachments(),
+            "{}: a table that takes attachments must carry {ATTACHMENT_DELETE_TRIGGER}, and no \
+             other (20261215100000_attachments.sql; erpcraft-meta generates it since #27)",
             record_type.name
         );
     }

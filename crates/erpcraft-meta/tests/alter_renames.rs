@@ -91,6 +91,17 @@ fn renamed_record_type_takes_its_child_table_and_keeps_links_into_it() {
     insta::assert_snapshot!(alter_with(old, new, &options));
 }
 
+/// The trigger that deletes attachments with their records has one name on every table and
+/// finds the record type by the table it fires on, so a renamed table keeps it untouched: the
+/// migration is the table's rename and the names derived from it, and no trigger statement.
+#[test]
+fn renamed_record_type_keeps_its_attachments_trigger_as_it_is() {
+    let options = AlterOptions::new().rename_record_type("item", "goods");
+    let migration = alter_with(vec![item(vec![])], vec![standalone("goods", vec![])], &options);
+    assert!(migration.starts_with("ALTER TABLE \"item\" RENAME TO \"goods\";"), "{migration}");
+    assert!(!migration.contains("TRIGGER"), "{migration}");
+}
+
 #[test]
 fn rename_and_other_changes_on_the_same_table() {
     let kind = |options: &[&str]| Field::select("kind", "Kind", options);

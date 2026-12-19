@@ -11,7 +11,9 @@
 //!   (`pg_get_constraintdef`);
 //! - every index by name and definition (`pg_indexes`);
 //! - whether each table has row-level security enabled and forced (`pg_class`), and every policy
-//!   with its commands, roles and both expressions (`pg_policies`).
+//!   with its commands, roles and both expressions (`pg_policies`);
+//! - with [`Catalogue::read_with_triggers`] only, every trigger written in SQL by name and
+//!   definition (`pg_get_triggerdef`), such as the one that deletes a record's attachments.
 //!
 //! Column order is left out on purpose: Postgres appends a new column at the end and cannot move
 //! one, so a field added between two others ends in another position after `ALTER TABLE` than in
@@ -25,12 +27,17 @@ use std::collections::BTreeSet;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// The least `create_tables` needs before it runs: the table every standalone table's
-/// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`), left out of every comparison, and the
+/// `tenant_id` references (`erpcraft_meta::TENANTS_TABLE`), left out of every comparison, the
 /// function every table's policy calls (`erpcraft_meta::CURRENT_TENANT_FUNCTION`), as
-/// `20261227090000_tenant_isolation.sql` creates it.
+/// `20261227090000_tenant_isolation.sql` creates it, and a stand-in for the trigger function
+/// every table that takes attachments calls (`erpcraft_meta::ATTACHMENT_DELETE_TRIGGER`), which
+/// `20261215100000_attachments.sql` creates: these databases have no attachment table, so the
+/// stand-in does nothing.
 pub const MINIMAL_TENANTS: &str = "CREATE TABLE \"tenants\" (\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);\n\
      CREATE FUNCTION current_tenant_id() RETURNS bigint LANGUAGE sql STABLE PARALLEL SAFE \
-     AS $$ SELECT nullif(pg_catalog.current_setting('erpcraft.tenant_id', true), '')::bigint $$;";
+     AS $$ SELECT nullif(pg_catalog.current_setting('erpcraft.tenant_id', true), '')::bigint $$;\n\
+     CREATE FUNCTION attachment_delete_with_record() RETURNS trigger LANGUAGE plpgsql \
+     AS $$ BEGIN RETURN NULL; END $$;";
 
 /// Every table of the current schema but `tenants`, sorted.
 const RECORD_TABLES: &str = "SELECT table_name::text FROM information_schema.tables \
@@ -64,6 +71,13 @@ const POLICIES: &str = "SELECT format('policy %s.%s %s %s roles=%s using=%s chec
        coalesce(with_check, '-')) \
      FROM pg_policies WHERE schemaname = current_schema() AND tablename::text = ANY($1)";
 
+/// Triggers written in SQL, not the ones Postgres makes for a foreign key (`tgisinternal`).
+const TRIGGERS: &str = "SELECT format('trigger %s.%s %s', rel.relname, trg.tgname, \
+       pg_get_triggerdef(trg.oid)) \
+     FROM pg_trigger AS trg JOIN pg_class AS rel ON rel.oid = trg.tgrelid \
+     WHERE rel.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) \
+       AND rel.relname::text = ANY($1) AND NOT trg.tgisinternal";
+
 /// Every table of the current schema but `tenants`, sorted.
 pub async fn record_tables(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(RECORD_TABLES).fetch_all(pool).await.expect("list the tables")
@@ -85,8 +99,22 @@ impl Catalogue {
     /// What the catalogue of the database behind `pool` says about `tables`: columns,
     /// constraints, indexes, row-level security and policies.
     pub async fn read(pool: &PgPool, tables: &[String]) -> Self {
+        Self::read_queries(pool, tables, &[COLUMNS, CONSTRAINTS, INDEXES, ROW_SECURITY, POLICIES])
+            .await
+    }
+
+    /// [`Catalogue::read`] and the triggers on `tables` (by name and `pg_get_triggerdef`), for
+    /// comparisons where both sides are generated (`alter_apply`). `schema_drift` leaves them
+    /// out: the migrations add triggers of their own to record tables, which it would have to
+    /// list as expected differences.
+    pub async fn read_with_triggers(pool: &PgPool, tables: &[String]) -> Self {
+        let queries = [COLUMNS, CONSTRAINTS, INDEXES, ROW_SECURITY, POLICIES, TRIGGERS];
+        Self::read_queries(pool, tables, &queries).await
+    }
+
+    async fn read_queries(pool: &PgPool, tables: &[String], queries: &[&'static str]) -> Self {
         let mut lines = BTreeSet::new();
-        for query in [COLUMNS, CONSTRAINTS, INDEXES, ROW_SECURITY, POLICIES] {
+        for &query in queries {
             let rows: Vec<String> = sqlx::query_scalar(query)
                 .bind(tables)
                 .fetch_all(pool)

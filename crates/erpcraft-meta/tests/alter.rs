@@ -76,6 +76,22 @@ fn new_child_table() {
     insta::assert_snapshot!(alter(vec![item(vec![])], new));
 }
 
+/// A new single record type, a new child table and a new `attachment` record type take no
+/// attachments, so none of them gets the trigger that deletes attachments with their records
+/// (`new_record_type` shows a standalone one getting it).
+#[test]
+fn only_a_new_table_that_takes_attachments_gets_the_attachments_trigger() {
+    let settings =
+        RecordType::single("settings", "Settings").section(None, vec![Field::int("n", "N")]);
+    let attachment = RecordType::standalone("attachment", "Attachment", NamingRule::Custom)
+        .section(None, vec![Field::int("n", "N")]);
+    let rows = Field::table("rows", "Rows", "row");
+    let new = vec![row(vec![Field::int("qty", "Qty")]), item(vec![rows]), settings, attachment];
+    let migration = alter(vec![item(vec![])], new);
+    assert!(migration.contains("CREATE TABLE \"attachment\""), "{migration}");
+    assert!(!migration.contains("CREATE TRIGGER"), "{migration}");
+}
+
 #[test]
 fn new_nullable_column_with_its_constraints() {
     let kind = Field::select("kind", "Kind", &["A", "B"]).unique();
