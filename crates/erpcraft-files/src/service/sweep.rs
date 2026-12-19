@@ -16,13 +16,32 @@
 //!
 //! The queue holds every tenant's pairs, and row-level security (#21) shows the application role
 //! no tenant's rows unless its transaction set one. So the queue is read through
-//! `attachment_sweep_next`, a function of the tables' owner that lists the oldest pairs of every
-//! tenant and refuses inside a transaction that set a tenant; each pair is then swept in a
-//! transaction that sets the pair's tenant, which sees that tenant's queue entry and rows, as the
-//! steps below need, and nothing of any other tenant's.
+//! `attachment_sweep_next`, a function of the tables' owner that lists the pairs of every tenant
+//! a sweep takes next and refuses inside a transaction that set a tenant; each pair is then swept
+//! in a transaction that sets the pair's tenant, which sees that tenant's queue entry and rows, as
+//! the steps below need, and nothing of any other tenant's.
 //!
-//! Each pair is swept in a transaction of its own at `READ COMMITTED` (set first, then the pair's
-//! tenant), in this order:
+//! **The order** (`20270102090000_attachment_sweep_tried_at.sql`): pairs no sweep has tried yet,
+//! oldest first, then the least recently tried. Before each pair the sweep records the try
+//! (`attachment_sweep_mark_tried`, on the pool with no tenant set, so the try is committed on its
+//! own and stamped with the database's clock), so a pair whose removal keeps failing goes behind
+//! the others and can't fill every batch: a pair queued after any number of failing ones is
+//! reached within (failing pairs ahead of it / the batch size) + 1 passes. A pair another
+//! transaction holds (another sweep has taken it) is not waited for: it counts as busy and is left
+//! to that sweep. A pair gone since the queue was read counts as nothing, as before. What a stop
+//! leaves at each point:
+//!
+//! - before the try is recorded: nothing changed; the pair keeps its place;
+//! - after it, before the pair's transaction commits (a crash, a failed removal, a busy pair):
+//!   the pair stays queued, marked as tried, so it comes back after the pairs never tried and
+//!   those tried less recently; its transaction's work is rolled back as below;
+//! - after the commit: the pair has left the queue, as before.
+//!
+//! An older sweep that records no try reads through the same function, so it takes the same
+//! order; the pairs only it fails keep no try and the old order among themselves.
+//!
+//! Each pair is then swept in a transaction of its own at `READ COMMITTED` (set first, then the
+//! pair's tenant), in this order:
 //!
 //! 1. **The content's advisory lock**, the one an upload of the same content takes, tried
 //!    without waiting: an upload in progress leaves the pair queued (`busy`), so no upload can
@@ -78,8 +97,9 @@ pub struct SweepReport {
     pub removed: u64,
     /// Contents kept, because a row of their tenant still had their digest.
     pub kept: u64,
-    /// Contents left queued: an upload of the same content held their lock, or a row with their
-    /// digest was being deleted by a transaction not yet ended.
+    /// Contents left queued: an upload of the same content held their lock, a row with their
+    /// digest was being deleted by a transaction not yet ended, or another sweep held their
+    /// queue entry.
     pub busy: u64,
     /// Contents left queued because sweeping them failed (the store or the database).
     pub failed: u64,
@@ -140,9 +160,23 @@ const COUNT_ROWS: &str = "\
            count(*) FILTER (WHERE status IN ('in progress', 'committed')) \
       FROM statuses";
 
+/// Records, by the database's clock, that a sweep begins on one queued pair of any tenant; on the
+/// pool, with no tenant set, as the function requires. Answers [`TRIED`], [`BUSY`] or [`GONE`].
+const MARK_TRIED: &str = "SELECT attachment_sweep_mark_tried($1::bigint, $2::text)";
+
+/// [`MARK_TRIED`]'s answer: the try is recorded; sweep the pair.
+const TRIED: &str = "tried";
+
+/// [`MARK_TRIED`]'s answer: another transaction holds the pair's queue entry (another sweep).
+const BUSY: &str = "busy";
+
+/// [`MARK_TRIED`]'s answer: the pair has left the queue since it was read.
+const GONE: &str = "gone";
+
 impl<S: ContentStore> AttachmentService<S> {
-    /// Sweeps up to `limit` queued contents, oldest first, to the end. Call it after a
-    /// transaction that deleted attachments or records commits, and from a periodic job.
+    /// Sweeps up to `limit` queued contents, never tried first, then the least recently tried
+    /// (see the module documentation), to the end. Call it after a transaction that deleted
+    /// attachments or records commits, and from a periodic job.
     ///
     /// # Errors
     /// [`FileError::Database`] only if the queue can't be read; a failure on one content (its
@@ -163,7 +197,8 @@ impl<S: ContentStore> AttachmentService<S> {
         limit: i64,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<SweepReport, FileError> {
-        // Oldest first, every tenant's; on the pool, with no tenant set, as the function requires.
+        // Never tried first, then the least recently tried, every tenant's; on the pool, with no
+        // tenant set, as the function requires.
         let queued: Vec<(i64, String)> =
             sqlx::query_as("SELECT tenant_id, sha256 FROM attachment_sweep_next($1::bigint)")
                 .bind(limit)
@@ -176,14 +211,29 @@ impl<S: ContentStore> AttachmentService<S> {
                 break;
             }
             let outcome = match Sha256Digest::parse(&digest) {
-                Ok(digest) => {
-                    self.sweep_one(pool, &ContentKey::new(TenantId(tenant), digest)).await
-                }
+                Ok(digest) => self.try_one(pool, &ContentKey::new(TenantId(tenant), digest)).await,
                 Err(_) => Err(FileError::MalformedRow("queued digest is not a SHA-256 digest")),
             };
             report.count(outcome);
         }
         Ok(report)
+    }
+
+    /// Records the try on one queued content, committed on its own, then sweeps it, unless
+    /// another sweep holds its entry (busy) or it has gone. The try stays recorded whatever the
+    /// sweep then does, so a content whose removal keeps failing goes behind the others.
+    async fn try_one(&self, pool: &PgPool, key: &ContentKey) -> Result<Swept, FileError> {
+        let marked: String = sqlx::query_scalar(MARK_TRIED)
+            .bind(key.tenant.0)
+            .bind(key.digest.as_str())
+            .fetch_one(pool)
+            .await?;
+        match marked.as_str() {
+            TRIED => self.sweep_one(pool, key).await,
+            BUSY => Ok(Swept::Busy),
+            GONE => Ok(Swept::Gone),
+            _ => Err(FileError::MalformedRow("the sweep's try was answered with an unknown state")),
+        }
     }
 
     /// Sweeps one queued content in a transaction of its own, in the order the module
