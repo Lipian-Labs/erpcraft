@@ -562,6 +562,8 @@ async fn the_application_role_reads_inserts_and_deletes_attachments_but_never_up
         "UPDATE attachment SET file_name = 'b.pdf' WHERE tenant_id = $1",
         "INSERT INTO attachment_sweep_queue (tenant_id, sha256) VALUES ($1, repeat('a', 64))",
         "UPDATE attachment_sweep_queue SET queued_at = now() WHERE tenant_id = $1",
+        // Only `attachment_sweep_mark_tried` writes a try (20270102090000).
+        "UPDATE attachment_sweep_queue SET tried_at = now() WHERE tenant_id = $1",
     ] {
         let error = sqlx::query(statement).bind(TENANT).execute(&mut conn).await;
         let error = match error {

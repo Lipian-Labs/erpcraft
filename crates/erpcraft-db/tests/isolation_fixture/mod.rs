@@ -112,7 +112,7 @@ pub struct CrossTenant {
 /// Every cross-tenant function, sorted by signature. The two API clean-ups only remove what has
 /// expired, of every tenant, and refuse nothing (`20261218090000_api_cleanup_functions.sql`);
 /// `tenant_id_by_name` is what the server calls before it knows the tenant.
-pub const CROSS_TENANT: [CrossTenant; 8] = [
+pub const CROSS_TENANT: [CrossTenant; 9] = [
     CrossTenant {
         signature: "api_delete_expired_idempotency_keys(integer)",
         call: "SELECT api_delete_expired_idempotency_keys(100)",
@@ -122,6 +122,11 @@ pub const CROSS_TENANT: [CrossTenant; 8] = [
         signature: "api_delete_old_rate_limit_windows(integer,bigint)",
         call: "SELECT api_delete_old_rate_limit_windows(100, 660)",
         refuses_a_tenant: false,
+    },
+    CrossTenant {
+        signature: "attachment_sweep_mark_tried(bigint,text)",
+        call: "SELECT attachment_sweep_mark_tried(1, repeat('0', 64))",
+        refuses_a_tenant: true,
     },
     CrossTenant {
         signature: "attachment_sweep_next(bigint)",

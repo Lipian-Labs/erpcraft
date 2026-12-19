@@ -18,7 +18,7 @@
 /// The size of a pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Pass {
-    /// After a delete: the oldest few queued contents.
+    /// After a delete: the first few queued contents in the sweep's order (never tried first).
     AfterDelete,
     /// The clean-up job's: up to its whole batch.
     Full,
