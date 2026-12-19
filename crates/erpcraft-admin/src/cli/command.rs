@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! What the command line asks for, once read.
 
+use super::series_command::SeriesCommand;
 use super::sign_in_command::SignInCommand;
 use crate::migrate::LockWait;
 
@@ -42,6 +43,8 @@ pub enum Command {
     AgentKey(AgentKeyCommand),
     /// `sign-in-provider ...`, `password-sign-in ...`, `local-admin ...` and `sign-in-link ...`.
     SignIn(SignInCommand),
+    /// `series list ...` and `series set ...`: the counters of a tenant's numbering series.
+    Series(SeriesCommand),
 }
 
 /// What `agent-key` is asked to do.
