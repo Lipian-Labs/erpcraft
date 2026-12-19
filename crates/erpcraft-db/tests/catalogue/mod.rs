@@ -112,7 +112,7 @@ impl Catalogue {
         Self::read_queries(pool, tables, &queries).await
     }
 
-    async fn read_queries(pool: &PgPool, tables: &[String], queries: &[&str]) -> Self {
+    async fn read_queries(pool: &PgPool, tables: &[String], queries: &[&'static str]) -> Self {
         let mut lines = BTreeSet::new();
         for &query in queries {
             let rows: Vec<String> = sqlx::query_scalar(query)

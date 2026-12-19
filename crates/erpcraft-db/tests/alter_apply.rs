@@ -385,7 +385,10 @@ async fn a_new_record_types_records_take_their_attachments_with_them() {
         alter_tables(&platform, &with_widgets, &AlterOptions::new()).expect("generate it");
 
     let db = TestDb::new().await;
-    run(&db.pool, migration).await;
+    // As the migration runner applies it: the owner must own the table, since the attachment
+    // check runs as the owner and reads the table the attachment names.
+    let as_owner = format!("BEGIN; SET LOCAL ROLE erpcraft_owner; {migration}; COMMIT;");
+    run(&db.pool, as_owner).await;
     run(&db.pool, widgets_with_attachments()).await;
     assert_eq!(widgets_with_attachment_rows(&db).await, ["a", "b"]);
     run(&db.pool, format!("DELETE FROM widget WHERE tenant_id = {TENANT} AND name = 'a'")).await;

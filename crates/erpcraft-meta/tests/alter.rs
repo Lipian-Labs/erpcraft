@@ -81,8 +81,8 @@ fn new_child_table() {
 /// (`new_record_type` shows a standalone one getting it).
 #[test]
 fn only_a_new_table_that_takes_attachments_gets_the_attachments_trigger() {
-    let settings = RecordType::single("settings", "Settings")
-        .section(None, vec![Field::int("n", "N")]);
+    let settings =
+        RecordType::single("settings", "Settings").section(None, vec![Field::int("n", "N")]);
     let attachment = RecordType::standalone("attachment", "Attachment", NamingRule::Custom)
         .section(None, vec![Field::int("n", "N")]);
     let rows = Field::table("rows", "Rows", "row");
