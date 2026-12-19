@@ -2,7 +2,8 @@
 //! The bound client's tests, against a server on this machine: it signs with its session's
 //! credentials, follows a refresh of that session, and once a sign-in or sign-out replaced the
 //! session fails with `SessionChanged` and sends nothing (nor refreshes, nor spends, the
-//! successor's tokens).
+//! successor's tokens); its attachment calls, a kept key's upload and delete among them, the
+//! same.
 
 use serde_json::json;
 
@@ -76,6 +77,50 @@ async fn after_a_new_sign_in_a_bound_client_sends_nothing() {
     assert!(matches!(typed, Err(ClientError::SessionChanged)), "{typed:?}");
     // The unbound client signs with the successor, as before.
     assert!(client.is_signed_in());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_new_sign_in_a_bound_clients_attachment_calls_send_nothing() {
+    // Nothing listens on that port: a call that sent anything would fail as a transport error,
+    // not as `SessionChanged`.
+    let client = Client::new(&closed_base()).unwrap();
+    sign_in(&client, "1");
+    let bound = client.bound().unwrap();
+    // The key a first try gave back, kept to send the upload and the delete again.
+    let kept = bound.with_idempotency_key(IdempotencyKey::parse("upload-1").unwrap());
+    sign_in(&client.clone(), "successor");
+    let upload = FileUpload::new("notes.txt", b"line one\n".to_vec());
+    let attached = kept.attach_file("companies", RecordRef::Name("Acme"), upload).await;
+    assert!(matches!(attached, Err(ClientError::SessionChanged)), "{attached:?}");
+    let deleted = kept.delete_file(5).await;
+    assert!(matches!(deleted, Err(ClientError::SessionChanged)), "{deleted:?}");
+    let listed = bound.list_attachments("companies", RecordRef::Id(7)).await;
+    assert!(matches!(listed, Err(ClientError::SessionChanged)), "{listed:?}");
+    let read = bound.read_file(5).await;
+    assert!(matches!(read, Err(ClientError::SessionChanged)), "{read:?}");
+    let downloaded = bound.download_file(5, crate::DEFAULT_MAX_DOWNLOAD).await;
+    assert!(matches!(downloaded, Err(ClientError::SessionChanged)), "{downloaded:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bound_upload_signs_with_its_session_and_sends_its_kept_key() {
+    let (listener, client) = listener_and_client();
+    sign_in(&client, "1");
+    let kept = client.bound().unwrap().with_idempotency_key(IdempotencyKey::parse("k-7").unwrap());
+    let file = json!({
+        "id": 5, "name": "0b9c", "file_name": "notes.txt", "size": 9,
+        "content_type": "text/plain", "sha256": "ab".repeat(32), "is_private": true,
+        "record_type": "company", "record_id": 7
+    });
+    let created =
+        Canned::Answer { status: "201 Created", headers: String::new(), body: envelope(&file) };
+    let server = serve(listener, vec![created]);
+    let upload = FileUpload::new("notes.txt", b"line one\n".to_vec());
+    let written = kept.attach_file("companies", RecordRef::Id(7), upload).await.unwrap();
+    assert_eq!(written.data.id, 5);
+    let sent = server.join().unwrap();
+    assert!(sent[0].head.contains("authorization: bearer secret-access-1\r\n"), "{sent:?}");
+    assert!(sent[0].head.contains("idempotency-key: k-7\r\n"), "{sent:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

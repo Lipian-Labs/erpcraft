@@ -140,6 +140,7 @@ fn waiting_for_held_bodies(wait: Duration) -> Transport {
         policy,
         timeout: TRY_TIMEOUT,
         max_body: DEFAULT_MAX_BODY,
+        max_success_body: None,
         held_body_wait: wait,
     }
 }

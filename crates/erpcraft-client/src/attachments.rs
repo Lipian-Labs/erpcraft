@@ -11,7 +11,10 @@
 //!   ([`ClientError::outcome_unknown`]). The server hashes an upload's method, path, query and
 //!   the SHA-256 of its body under the key, so a retry (the same bytes, the same name encoded
 //!   the same way) is answered from the first try ([`Written::replayed`]) and attaches nothing
-//!   twice; the same key with another file or name is refused (`IDEMPOTENCY_KEY_REUSED`).
+//!   twice; the same key with another file or name is refused (`IDEMPOTENCY_KEY_REUSED`). The
+//!   server keeps keys per tenant and user, so a write sent again later with a kept key belongs
+//!   on a [`crate::BoundClient`], which refuses it, sending nothing, once another sign-in has
+//!   replaced the session the first try was signed with.
 //! - **An upload's body** is the file's bytes as `application/octet-stream`: the server decides
 //!   the file's kind from its name and content, never from `Content-Type`. The name goes in the
 //!   query as `file_name`, every byte but RFC 3986's unreserved characters percent-encoded, so
@@ -23,7 +26,10 @@
 //!   ([`DEFAULT_MAX_DOWNLOAD`] is the server's default), and a file over it is
 //!   [`ClientError::BodyTooLarge`]: refused before reading when the answer announces its
 //!   length, abandoned as soon as it passes the limit when it does not (in a browser, checked
-//!   once read whole). The bytes come with the type, name and length the answer's headers give.
+//!   once read whole). The limit is for the file only: a refusal is read under the client's
+//!   usual limit, so its code is kept. The bytes come with the type, name and length the
+//!   answer's headers give (in a browser on another origin, the name only from a server that
+//!   exposes `Content-Disposition`).
 
 use std::fmt;
 
@@ -120,7 +126,10 @@ impl Client {
     /// Attaches `upload` to a record (`POST <record path>/attachments?file_name=…`, the bytes
     /// as the body), which needs Write on it; gives the file's metadata as stored. `record_type`
     /// as for [`Client::list_attachments`]. The bytes are sent again whole on each retry; a
-    /// large file over a slow link may need a longer timeout ([`Client::with_timeout`]).
+    /// large file over a slow link may need a longer timeout ([`Client::with_timeout`]). To
+    /// send it again later with the key a failed try gave back, use a [`crate::BoundClient`]
+    /// bound before the first try: on this client the resend is signed with whatever session it
+    /// holds then, and under another user or tenant the server takes the key as new.
     ///
     /// # Errors
     /// As [`Client::list_attachments`], and: `VALIDATION_FAILED` for a name or a kind of file
@@ -163,7 +172,8 @@ impl Client {
     ///
     /// # Errors
     /// As [`Client::read_file`]; [`ClientError::BodyTooLarge`] (status `200`, the limit) for a
-    /// file over `max_bytes`, nothing kept of it.
+    /// file over `max_bytes`, nothing kept of it. A refusal is read under the client's own limit
+    /// ([`Client::with_max_body`]), not `max_bytes`, so its code is kept however small that is.
     pub async fn download_file(
         &self,
         file: i64,
@@ -171,7 +181,7 @@ impl Client {
     ) -> Result<FileContent, ClientError> {
         let path = format!("{}/{CONTENT_SEGMENT}", file_path(file));
         let call = self.call(Method::GET, &path, (self.signed()?, None));
-        let limited = self.clone().with_max_body(max_bytes);
+        let limited = self.with_success_body_limit(max_bytes);
         let answer = limited.exchange_record_as(call, Media::FILE_DOWNLOAD).await?;
         let answer = decode_content(answer)?;
         let FileHeaders { content_type, disposition, content_length } = answer.file;
@@ -179,8 +189,13 @@ impl Client {
         Ok(FileContent { content: answer.body, content_type, file_name, content_length })
     }
 
-    /// Deletes a file (`DELETE /api/v1/files/{id}`), which needs Write on its record. Its
-    /// content goes from the store once no other file of the tenant has the same bytes.
+    /// Deletes a file (`DELETE /api/v1/files/{id}`), which needs Write on its record. A success,
+    /// or its replay, means the file is deleted for every reader: it is no longer listed, read
+    /// or downloaded. It does not mean its bytes are erased from the store: the server queues
+    /// them for its sweep, which is off unless the server switches it on, runs after the answer
+    /// and may fail and leave them queued (erpcraft-server's README, "The sweep"). A delete sent
+    /// again later with a kept key belongs on a [`crate::BoundClient`], as for
+    /// [`Client::attach_file`].
     ///
     /// # Errors
     /// As [`Client::read_file`]; `FORBIDDEN` for a file the caller may read but not delete.

@@ -80,6 +80,7 @@ impl Client {
             policy,
             timeout: DEFAULT_TIMEOUT,
             max_body: DEFAULT_MAX_BODY,
+            max_success_body: None,
             held_body_wait: HELD_BODY_WAIT,
         };
         Ok(Self {
@@ -121,6 +122,15 @@ impl Client {
     pub fn with_max_body(mut self, bytes: usize) -> Self {
         self.transport.max_body = bytes;
         self
+    }
+
+    /// A clone reading the body of a successful answer up to `bytes`, in place of the client's
+    /// limit, which still bounds every other answer (so a refusal keeps its code): a download's
+    /// own limit.
+    pub(crate) fn with_success_body_limit(&self, bytes: usize) -> Self {
+        let mut limited = self.clone();
+        limited.transport.max_success_body = Some(bytes);
+        limited
     }
 
     /// A clone whose record writes (create, replace, update, delete, typed or not) and

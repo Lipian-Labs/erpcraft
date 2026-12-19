@@ -4,7 +4,8 @@
 //! headers, its key sent again with the same bytes on a retry and the replay read, and a refusal
 //! with its code and key; a file's metadata read and the file deleted; a download's bytes with
 //! the type, name and length its headers give, with and without `content-length`, a refusal, and
-//! one over its limit refused whether or not it announces its length.
+//! one over its limit refused whether or not it announces its length, while a refusal longer
+//! than that limit keeps its code.
 
 use std::time::Duration;
 
@@ -46,12 +47,16 @@ fn created(id: i64, headers: &str) -> Canned {
     Canned::Answer { status: "201 Created", headers: headers.to_owned(), body }
 }
 
-/// A refusal with `code` and `details`.
-fn refusal(status: &'static str, code: &str, details: serde_json::Value) -> Canned {
+/// The envelope of a refusal with `code` and `details`.
+fn refusal_body(code: &str, details: serde_json::Value) -> String {
     let error = json!({"code": code, "message": "Refused.", "details": details});
     let meta = json!({"request_id": "r7", "cursor": null, "has_more": null});
-    let body = json!({"data": null, "error": error, "meta": meta}).to_string();
-    Canned::Answer { status, headers: String::new(), body }
+    json!({"data": null, "error": error, "meta": meta}).to_string()
+}
+
+/// A refusal with `code` and `details`.
+fn refusal(status: &'static str, code: &str, details: serde_json::Value) -> Canned {
+    Canned::Answer { status, headers: String::new(), body: refusal_body(code, details) }
 }
 
 /// A download's answer as it is: `200` with `headers` (each ending in `\r\n`) and `body`.
@@ -228,5 +233,23 @@ async fn a_download_over_its_limit_is_refused_whether_or_not_it_announces_its_le
     }
     let at_limit = client.download_file(5, 4).await.unwrap();
     assert_eq!(at_limit.content, b"0123");
+    server.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refusal_longer_than_the_download_limit_keeps_its_code() {
+    let (listener, client) = listener_and_client();
+    let client = client.with_api_key("acme", "key-1");
+    let body = refusal_body("NOT_FOUND", json!([]));
+    let head = "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\nconnection: close";
+    let unannounced = Canned::Raw(format!("{head}\r\n\r\n{body}"));
+    let answers = vec![refusal("404 Not Found", "NOT_FOUND", json!([])), unannounced];
+    let server = serve(listener, answers);
+    // One byte: the file's limit, far below either refusal's length.
+    for _ in 0..2 {
+        let refused = client.download_file(6, 1).await.unwrap_err();
+        assert!(matches!(refused, ClientError::Api { status: 404, .. }), "{refused:?}");
+        assert_eq!(refused.code(), Some(ErrorCode::NotFound));
+    }
     server.join().unwrap();
 }

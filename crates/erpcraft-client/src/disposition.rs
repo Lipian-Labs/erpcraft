@@ -27,7 +27,9 @@ const NIBBLE_BITS: u32 = 4;
 /// The file name `disposition` gives, or `None` without one that reads (or an empty one).
 pub(crate) fn file_name_of(disposition: &str) -> Option<String> {
     let parameters = parameters(disposition);
-    let extended = named(&parameters, EXTENDED).and_then(extended_value);
+    // An empty extended name says nothing: the plain one is read then.
+    let extended =
+        named(&parameters, EXTENDED).and_then(extended_value).filter(|name| !name.is_empty());
     let name = extended.or_else(|| named(&parameters, PLAIN).map(str::to_owned))?;
     (!name.is_empty()).then_some(name)
 }
@@ -149,6 +151,8 @@ mod tests {
         assert_eq!(file_name_of(escape).as_deref(), Some("stand-in.txt"));
         let not_utf_8 = "attachment; filename*=UTF-8''%FF; filename=\"stand-in.txt\"";
         assert_eq!(file_name_of(not_utf_8).as_deref(), Some("stand-in.txt"));
+        let empty = "attachment; filename*=UTF-8''; filename=\"a.txt\"";
+        assert_eq!(file_name_of(empty).as_deref(), Some("a.txt"));
     }
 
     #[test]

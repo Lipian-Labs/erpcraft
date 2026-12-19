@@ -64,7 +64,9 @@
 //!   idempotent write retried and reported as a record write is; [`Client::read_file`] reads one
 //!   file's [`AttachmentInfo`], [`Client::download_file`] its bytes up to a limit the caller
 //!   gives ([`DEFAULT_MAX_DOWNLOAD`], the server's default largest upload) as a
-//!   [`FileContent`] with its type and name, and [`Client::delete_file`] deletes it.
+//!   [`FileContent`] with its type and name, and [`Client::delete_file`] deletes it. An upload
+//!   or delete sent again later with a kept key belongs on a [`BoundClient`], which has the same
+//!   calls.
 //! - **Bound calls.** [`Client::bound`] gives a [`BoundClient`] whose calls sign and refresh only
 //!   with the session the client held then: once a sign-in, sign-out or API key replaced it,
 //!   they fail with [`ClientError::SessionChanged`] and send nothing.
