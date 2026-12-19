@@ -94,5 +94,9 @@ required-features = ["postgres-tests"]
 name = "directory_postgres"
 required-features = ["postgres-tests"]
 
+[[test]]
+name = "series_postgres"
+required-features = ["postgres-tests"]
+
 [lints]
 workspace = true

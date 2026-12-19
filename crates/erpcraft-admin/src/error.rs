@@ -149,6 +149,43 @@ pub enum AdminError {
         /// The id looked for.
         id: i64,
     },
+    /// The tenant has no counter for the prefix (and pattern) given.
+    #[error(
+        "the tenant {tenant:?} has no numbering series counter for {counter}; a counter is made \
+         when the first record is named from it, and `series list` shows those there are; \
+         nothing changed"
+    )]
+    UnknownSeries {
+        /// The tenant's name, as given.
+        tenant: String,
+        /// Which counter was looked for: the prefix, and the pattern when one was given.
+        counter: String,
+    },
+    /// More than one pattern counts under the prefix, and no pattern was given.
+    #[error(
+        "the prefix {prefix:?} is counted under {count} series patterns; name one with --series \
+         (`series list` shows them); nothing changed"
+    )]
+    AmbiguousSeries {
+        /// The prefix, as given.
+        prefix: String,
+        /// How many patterns count under it.
+        count: usize,
+    },
+    /// The next number asked for is one the counter has given out already.
+    #[error(
+        "the counter of the prefix {prefix:?} has given out every number up to {last_given}, so \
+         the next can't be {asked}: a counter never moves back to a number already used; \
+         nothing changed"
+    )]
+    SeriesBelowUsed {
+        /// The prefix, as given.
+        prefix: String,
+        /// The last number the counter gave out.
+        last_given: i64,
+        /// The next number asked for.
+        asked: i64,
+    },
     /// A stored time is outside the calendar, so it can't be shown.
     #[error("a stored time is out of range")]
     TimeOutOfRange(#[source] jiff::Error),
@@ -293,6 +330,22 @@ mod tests {
         assert_eq!(tenant.exit(), Exit::AlreadyExists);
         assert_eq!(AdminError::UserExists("a@b.c".to_owned()).exit(), Exit::AlreadyExists);
         assert_eq!(AdminError::from(UsageError::MissingCommand).exit(), Exit::Usage);
+    }
+
+    #[test]
+    fn a_counter_moved_back_is_refused_saying_what_it_gave_out() {
+        let error = AdminError::SeriesBelowUsed {
+            prefix: "SINV-2026-".to_owned(),
+            last_given: 41,
+            asked: 30,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the counter of the prefix \"SINV-2026-\" has given out every number up to 41, so the \
+             next can't be 30: a counter never moves back to a number already used; nothing \
+             changed"
+        );
+        assert_eq!(error.exit(), Exit::Failure);
     }
 
     #[test]
