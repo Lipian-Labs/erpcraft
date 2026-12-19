@@ -140,6 +140,7 @@ async fn an_answer_to_a_listed_origin_exposes_the_headers_the_client_reads() {
         "x-ratelimit-limit",
         "x-ratelimit-remaining",
         "x-ratelimit-reset",
+        "content-disposition",
     ];
     assert_eq!(exposed, expected);
     assert!(headers.get("access-control-allow-credentials").is_none(), "{headers:?}");

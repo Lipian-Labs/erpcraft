@@ -10,7 +10,8 @@
 //!   idempotency key and a caller's own request id;
 //! - the answer's headers a script may read ([`EXPOSED_HEADERS`]): the record's version, a
 //!   created record's address, the request id, whether a write was replayed, the wait the
-//!   server asks for and the rate-limit counters.
+//!   server asks for, the rate-limit counters and a download's file name
+//!   (`Content-Disposition`).
 //!
 //! No credentials mode: the client signs with a bearer token in `Authorization`, never a
 //! cookie, so `Access-Control-Allow-Credentials` is never sent and a page cannot make the
@@ -55,7 +56,7 @@ const ALLOWED_HEADERS: [&str; 6] = [
 
 /// The answer's headers a page may read beyond those a browser always shows (`content-type` and
 /// `content-length` among them).
-const EXPOSED_HEADERS: [&str; 8] = [
+const EXPOSED_HEADERS: [&str; 9] = [
     ETAG_HEADER,
     "location",
     REQUEST_ID_HEADER,
@@ -64,6 +65,7 @@ const EXPOSED_HEADERS: [&str; 8] = [
     LIMIT_HEADER,
     REMAINING_HEADER,
     RESET_HEADER,
+    "content-disposition",
 ];
 
 /// The CORS layer for `config`'s origins, or `None` when it lists none (CORS off).
@@ -104,6 +106,7 @@ mod tests {
             ("content-type", header::CONTENT_TYPE),
             ("location", header::LOCATION),
             ("retry-after", header::RETRY_AFTER),
+            ("content-disposition", header::CONTENT_DISPOSITION),
         ];
         for (spelled, name) in standard {
             assert_eq!(spelled, name.as_str());
