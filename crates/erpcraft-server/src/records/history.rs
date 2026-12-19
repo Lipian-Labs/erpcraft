@@ -43,7 +43,7 @@ const BAD_CURSOR: &str =
     "The cursor is not one this history gave. Start again from the first page.";
 
 /// The text of a query that is not `cursor` and `limit`.
-const BAD_QUERY: &str = "The query could not be read: it takes cursor and limit.";
+pub(crate) const BAD_QUERY: &str = "The query could not be read: it takes cursor and limit.";
 
 /// The text of a history query that carries filters, which only a list takes.
 const NO_FILTERS: &str = "A record's history takes no filters: only cursor and limit.";
@@ -151,7 +151,7 @@ async fn next_cursor(
 }
 
 /// The row a cursor names: a positive whole number in decimal digits, or no cursor.
-fn before_of(cursor: Option<&str>) -> Result<Option<AuditId>, ServerError> {
+pub(crate) fn before_of(cursor: Option<&str>) -> Result<Option<AuditId>, ServerError> {
     let Some(text) = cursor else { return Ok(None) };
     let digits_only = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let id = text.parse::<i64>().ok().filter(|id| digits_only && *id > 0);
@@ -159,7 +159,7 @@ fn before_of(cursor: Option<&str>) -> Result<Option<AuditId>, ServerError> {
 }
 
 /// The page size asked for, as a list's: 20 when none, refused outside 1 to 100.
-fn history_limit(asked: Option<u32>) -> Result<u16, ServerError> {
+pub(crate) fn history_limit(asked: Option<u32>) -> Result<u16, ServerError> {
     let limit = page_limit(asked)?;
     u16::try_from(limit)
         .ok()
@@ -168,7 +168,7 @@ fn history_limit(asked: Option<u32>) -> Result<u16, ServerError> {
 }
 
 /// An audit row as the wire carries it.
-fn wire_entry(entry: erpcraft_audit::HistoryEntry) -> Result<HistoryEntry, ServerError> {
+pub(crate) fn wire_entry(entry: erpcraft_audit::HistoryEntry) -> Result<HistoryEntry, ServerError> {
     let actor = match entry.actor {
         StoredActor::User(user) => HistoryActor::User { user_id: user.0 },
         StoredActor::System(name) => HistoryActor::System { name },

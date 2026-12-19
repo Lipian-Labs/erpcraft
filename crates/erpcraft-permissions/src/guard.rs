@@ -11,7 +11,9 @@
 //! cannot see (an unknown user has no roles, a record type without rules grants nothing, a link
 //! value not loaded refuses).
 
-use erpcraft_auth::Principal;
+use std::collections::BTreeMap;
+
+use erpcraft_auth::{Principal, TenantId};
 use erpcraft_core::permissions::{
     Access, Actor, LinkRestriction, RecordFacts, Target, TypeRights, row_link_allowed,
 };
@@ -21,7 +23,8 @@ use sqlx::PgConnection;
 use crate::error::PermissionError;
 use crate::filter::{FilterScope, ListFilter};
 use crate::load::{
-    RecordKey, load_actor, load_all_rules, load_record, load_rules, load_user_permissions,
+    RecordKey, load_actor, load_all_rules, load_record, load_records, load_rules,
+    load_user_permissions,
 };
 
 /// What a request wants to do.
@@ -162,6 +165,24 @@ pub async fn load_policy<'s>(
     let actor = load_actor(conn, principal).await?;
     let rules = load_rules(conn, principal.tenant_id, record_type).await?;
     Ok(Policy { record_type: definition, actor, rules })
+}
+
+/// The facts of the stored records `ids` of `record_type` in `tenant`, by id, in one query, for
+/// [`Policy::decide`]: with a [`Policy`] of the same record type, the answer for each is the one
+/// [`authorize`] gives for that record by id. An id the tenant has no record for is left out, as
+/// [`authorize`] answers it [`PermissionError::NotFound`]. For a reader that decides many records
+/// at once (a user's activity across records) with the same queries however many there are.
+///
+/// # Errors
+/// [`PermissionError::Schema`] for a record type the schema lacks or a child record type, or
+/// [`PermissionError::Database`].
+pub async fn load_stored_facts(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    (tenant, record_type, ids): (TenantId, &str, &[i64]),
+) -> Result<BTreeMap<i64, RecordFacts>, PermissionError> {
+    standalone(schema, record_type)?;
+    load_records(conn, schema, (tenant, record_type, ids)).await
 }
 
 /// A list of `record_type` for `principal`, as a condition its query adds to `WHERE`, numbering

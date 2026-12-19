@@ -89,6 +89,10 @@ name = "audit_log"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "audit_user_activity"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "audit_log_link_ids"
 required-features = ["postgres-tests"]
 

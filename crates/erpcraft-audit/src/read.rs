@@ -163,7 +163,7 @@ pub(crate) fn checked_limit(limit: u16) -> Result<i64, AuditLogError> {
 }
 
 /// One row of [`SELECT`] as a [`HistoryEntry`].
-fn entry_from_row(row: &PgRow) -> Result<HistoryEntry, AuditLogError> {
+pub(crate) fn entry_from_row(row: &PgRow) -> Result<HistoryEntry, AuditLogError> {
     let operation: String = row.try_get(2_usize)?;
     let operation =
         Operation::parse(&operation).ok_or(AuditLogError::Corrupt { column: "operation" })?;
