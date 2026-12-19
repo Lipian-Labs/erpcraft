@@ -86,6 +86,14 @@ Usage:
       sign-in is off may sign in with their password and do nothing but turn it on, and can't
       turn it off. Someone who signs in only through an OpenID Connect provider is not covered.
       `sign-in-provider show` shows it.
+  erpcraft-admin series list --tenant <name>
+      The tenant's numbering series counters, one a line, tab-separated: the last number given
+      out, the next number (none at the largest), the series pattern, the prefix.
+  erpcraft-admin series set --tenant <name> --prefix <prefix> [--series <pattern>] --next <n>
+      The next record named from the counter gets <n>; the numbers between are skipped for good.
+      <n> can't be a number the counter gave out already: a counter never moves back. Only a
+      counter `series list` shows can be set; --series is needed when two patterns share the
+      prefix. Setting the next number it gives already changes nothing.
   erpcraft-admin --help
   erpcraft-admin --version
 
@@ -101,9 +109,10 @@ The password of `user create` and `user reset-password` is asked for at the term
 without echo; when standard input is not a terminal, it is its first line. Never an argument or an
 environment variable.
 
-Every tenant and user created or changed, every agent key made or revoked, and every change to how
-a tenant's users sign in leaves an audit row or a security event in the same transaction, naming
-this program and the operating-system account that ran it (USER, LOGNAME or USERNAME).
+Every tenant and user created or changed, every agent key made or revoked, every change to how a
+tenant's users sign in, and every counter set leaves an audit row or a security event in the same
+transaction, naming this program and the operating-system account that ran it (USER, LOGNAME or
+USERNAME).
 
 Exit codes:
   0  done, or nothing to do

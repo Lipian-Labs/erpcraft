@@ -18,6 +18,7 @@ use crate::migrate::{Entry, LockWait, State, apply_within, embedded, read_status
 use crate::operator::{Admin, operator_named};
 use crate::output::Output;
 use crate::password::Terminal;
+use crate::series;
 use crate::sign_in;
 use crate::tenant::{create_tenant, list_tenants};
 use crate::user::{
@@ -133,6 +134,7 @@ async fn dispatch(
         }
         Command::AgentKey(command) => agent_key::run(admin, &command, &mut console.output).await,
         Command::SignIn(command) => sign_in::run(admin, &command, &mut console.output).await,
+        Command::Series(command) => series::run(admin, &command, &mut console.output).await,
     }
 }
 
