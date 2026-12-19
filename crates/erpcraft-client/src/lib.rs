@@ -113,8 +113,8 @@ pub use bound::BoundClient;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{
-    ActivityEntry, Change, FeedCursor, Operation, Record, RecordTypeDescription,
-    RecordTypeSummary, RecordVersion, RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup,
+    ActivityEntry, Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary,
+    RecordVersion, RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup,
     TwoFactorSetupRequest, TwoFactorStatus,
 };
 pub use error::{ClientError, UnreadCause};

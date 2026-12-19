@@ -65,8 +65,8 @@ mod tests {
         let client = client.with_api_key("acme", "key-1");
         let answers = vec![Canned::ok("", page(Some("12"))), Canned::ok("", page(None))];
         let server = serve(listener, answers);
-        let first = client.user_activity(RecordRef::Name("ana@example.com"), &ListQuery::default());
-        let first = first.await.unwrap();
+        let query = ListQuery::default();
+        let first = client.user_activity(RecordRef::Name("ana@example.com"), &query).await.unwrap();
         assert_eq!(first.cursor.as_deref(), Some("12"));
         let row = first.records.first().unwrap();
         assert_eq!((row.record_type.as_str(), row.record_id, row.entry.id), ("company", 4, 12));

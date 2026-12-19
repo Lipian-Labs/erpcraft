@@ -224,6 +224,9 @@ fn activity_from_row(row: &PgRow) -> Result<ActivityEntry, AuditLogError> {
     })
 }
 
+/// One row of a record type's group: where it stood in the page and its record's id, then the row.
+type PlacedEntry = ((usize, i64), HistoryEntry);
+
 /// `rows` with the link values `principal` may not see hidden, record type by record type (the
 /// rule depends on the record type's links), in their order.
 async fn hide_by_record_type(
@@ -232,13 +235,12 @@ async fn hide_by_record_type(
     (principal, rows): (Principal, Vec<ActivityEntry>),
 ) -> Result<Vec<ActivityEntry>, AuditLogError> {
     let mut placed: Vec<Option<ActivityEntry>> = rows.iter().map(|_| None).collect();
-    let mut groups: BTreeMap<String, Vec<((usize, i64), HistoryEntry)>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<PlacedEntry>> = BTreeMap::new();
     for (position, row) in rows.into_iter().enumerate() {
         groups.entry(row.record_type).or_default().push(((position, row.record_id), row.entry));
     }
     for (record_type, group) in groups {
-        let (keys, mut entries): (Vec<(usize, i64)>, Vec<HistoryEntry>) =
-            group.into_iter().unzip();
+        let (keys, mut entries): (Vec<(usize, i64)>, Vec<HistoryEntry>) = group.into_iter().unzip();
         hide_links_of(conn, schema, ((principal, &record_type), &mut entries)).await?;
         for ((position, record_id), entry) in keys.into_iter().zip(entries) {
             if let Some(slot) = placed.get_mut(position) {
