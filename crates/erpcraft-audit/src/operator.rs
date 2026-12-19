@@ -153,7 +153,7 @@ fn tenant_changes(name: &str) -> Result<String, AuditLogError> {
         old: Value::Null,
         new: Value::from(name),
     };
-    Ok(serde_json::to_string(&Changes { fields: vec![named], rows: Vec::new() })?)
+    Ok(serde_json::to_string(&Changes { fields: vec![named], ..Changes::default() })?)
 }
 
 /// Writes the security event of `operator` setting the password of `user` of `tenant`, on

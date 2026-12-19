@@ -182,7 +182,7 @@ mod tests {
             actor: StoredActor::User(UserId(3)),
             agent: None,
             recorded_at: Timestamp::from_unix_micros(RECORDED),
-            changes: Changes { fields, rows: Vec::new() },
+            changes: Changes { fields, ..Changes::default() },
             hidden: Vec::new(),
         }
     }

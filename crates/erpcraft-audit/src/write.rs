@@ -3,12 +3,14 @@
 //!
 //! The caller passes the record as it was and as it is ([`erpcraft_core::audit::Event`]); the
 //! diff, the record name the row may keep and the JSON are all worked out here, so no caller can
-//! write a sensitive field or a personal value by building the changes itself. The database sets
+//! write a sensitive field or a personal value by building the changes itself. The JSON is kept
+//! under `erpcraft_core::audit::MAX_CHANGES_BYTES` by leaving out the largest values (marked
+//! `omitted`), then whole tables' row changes, never by refusing the row. The database sets
 //! the id and the time. A delete's row also keeps the ids of the record's links
 //! (`deleted_links`), so the change feed can still decide who may see it.
 
 use erpcraft_auth::{AgentKeyId, TenantId, UserId};
-use erpcraft_core::audit::{Diff, Event};
+use erpcraft_core::audit::{Diff, Event, MAX_CHANGES_BYTES, encode_within};
 use erpcraft_meta::{MAX_IDENTIFIER_LENGTH, Schema};
 use sqlx::PgConnection;
 
@@ -96,7 +98,7 @@ pub(crate) async fn write_row(
         return Ok(None);
     };
     let (user_id, system_actor) = actor_columns(entry.actor)?;
-    let changes = serde_json::to_string(&changes)?;
+    let changes = encode_within(changes, MAX_CHANGES_BYTES)?;
     let link_ids = deleted_link_ids(diff.record_type(), &entry.event);
     let statement = if os_user.is_some() { INSERT_BY_OPERATOR } else { INSERT };
     let row = sqlx::query_scalar(statement)

@@ -33,10 +33,13 @@ pub struct HistoryEntry {
     /// the change.
     pub at: String,
     /// What changed, as the audit log stores it: `fields` (each `{"kind": "value", "field",
-    /// "old", "new"}`, or a kind that names the field without its values, such as `personal`)
-    /// and `rows` (child-table rows added, removed or changed). Sensitive fields are never in
-    /// it. A link value the reader's user permissions refuse today is `null`, its field named in
-    /// [`HistoryEntry::hidden`].
+    /// "old", "new"}`, or a kind that names the field without its values: `personal`, never
+    /// kept, or `omitted`, left out because the row would have been too large) and `rows`
+    /// (child-table rows added, removed or changed, whose `fields` take the same kinds), and,
+    /// only when present, `omitted_rows`: the table fields whose rows changed but whose row
+    /// changes were left out for size. Show `omitted` as "not kept", never as an empty value.
+    /// Sensitive fields are never in it. A link value the reader's user permissions refuse today
+    /// is `null`, its field named in [`HistoryEntry::hidden`].
     pub changes: serde_json::Value,
     /// The fields of `changes` whose old or new value is `null` because the reader may not see
     /// it (`["company"]`), so "was empty" and "not shown" differ; empty when nothing is hidden,

@@ -2,7 +2,8 @@
 //! A record's history route against a real Postgres: the audit rows of a created and changed
 //! record, newest first, by name and by id; paging with a cursor; a record the user may not read,
 //! answered exactly as a missing one; a link value the reader's user permissions refuse, hidden in
-//! its row; and the single Tenant Settings record's history, keyed by the tenant. Built only with
+//! its row; a row whose values were left out for size, shown with its `omitted` marker; and the
+//! single Tenant Settings record's history, keyed by the tenant. Built only with
 //! `--features postgres-tests`.
 
 // Marks the whole file as test code, so clippy.toml's test allowances cover the helpers too.
@@ -11,6 +12,9 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use erpcraft_audit::{Actor, Entry, record};
+use erpcraft_auth::TenantId;
+use erpcraft_core::audit::{Event, MAX_CHANGES_BYTES, Record};
 use serde_json::{Value, json};
 
 use common::{COMPANY, Fixture, OTHER_COMPANY, TENANT, US, User};
@@ -263,6 +267,47 @@ async fn a_link_value_the_reader_may_not_see_is_hidden_and_its_row_kept() {
     let both_tax_ids = [json!(["T-1", "T-2"]), json!([null, "T-1"])];
     assert_eq!(tax_ids(&for_held), both_tax_ids);
     assert_eq!(tax_ids(&for_manager), both_tax_ids);
+    fixture.finish().await;
+}
+
+/// Writes, as `user`, an audit row of a change to Test Co whose tax id is far past the size
+/// limit, straight through the writer (no request could send such a value).
+async fn write_huge_change(fixture: &Fixture, user: &User) {
+    let huge = "x".repeat(MAX_CHANGES_BYTES.saturating_mul(2));
+    let old = json!({"abbr": "TC", "tax_id": null}).as_object().cloned().unwrap();
+    let new = json!({"abbr": "TCO", "tax_id": huge}).as_object().cloned().unwrap();
+    let entry = Entry {
+        tenant: TenantId(TENANT),
+        actor: Actor::User(user.principal.user_id),
+        agent: None,
+        record_type: "company",
+        record_id: COMPANY,
+        event: Event::Change {
+            old: Record { name: "Test Co", values: &old },
+            new: Record { name: "Test Co", values: &new },
+        },
+    };
+    let mut tx = common::db::begin_for(&fixture.pool, TENANT).await;
+    let schema = erpcraft_core::platform_schema().unwrap();
+    record(&mut tx, &schema, &entry).await.unwrap().unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_row_whose_values_were_left_out_for_size_shows_its_marker() {
+    let fixture = Fixture::new().await;
+    let user = manager(&fixture).await;
+    write_huge_change(&fixture, &user).await;
+    let path = format!("{COMPANIES}/by-id/{COMPANY}/history");
+    let history = fixture.call(&user, (Method::GET, &path), None).await;
+    assert_eq!(history.status, StatusCode::OK, "{history:?}");
+    let [entry] = entries(&history).as_slice() else { panic!("one row: {history:?}") };
+    let fields = json!([
+        {"kind": "value", "field": "abbr", "old": "TC", "new": "TCO"},
+        {"kind": "omitted", "field": "tax_id"},
+    ]);
+    assert_eq!(entry["changes"]["fields"], fields);
+    assert_eq!(entry["hidden"], json!([]));
     fixture.finish().await;
 }
 
