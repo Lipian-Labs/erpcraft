@@ -103,8 +103,7 @@ const SELECT_BY_USER: &str = "SELECT id, record_name::text, operation::text, use
       LIMIT $4";
 
 /// Whether the tenant has the user.
-const USER_EXISTS: &str =
-    "SELECT EXISTS (SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2)";
+const USER_EXISTS: &str = "SELECT EXISTS (SELECT 1 FROM \"user\" WHERE tenant_id = $1 AND id = $2)";
 
 /// Whether a row id is one of the user's rows in the tenant.
 const IS_USERS_ROW: &str = "SELECT EXISTS (SELECT 1 FROM audit_log \
