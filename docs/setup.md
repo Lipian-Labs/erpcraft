@@ -486,6 +486,17 @@ The rule does not cover someone who signs in only through an OpenID Connect prov
 
 **Before you set it:** make the key on every server, so people can set the factor up, and upgrade every server first: a server older than this version does not read the rule. A desktop program older than this version does not open the set-up screen by itself: tell people who still use one to open the two-factor screen from the home screen when they are refused.
 
+## 14. Carry on a numbering series from another system (optional)
+
+Records named by a numbering series (`SINV-.YYYY.-.#####`) take the next number of a counter kept per tenant, pattern and prefix (`SINV-2026-`). When the books move from another system, the first invoice of the year may have to carry on from where that system stopped. With the runner's credentials, as in step 6:
+
+```sh
+erpcraft-admin series list --tenant "Acme Ltd"
+erpcraft-admin series set --tenant "Acme Ltd" --prefix SINV-2026- --next 1043
+```
+
+`series list` shows each counter on a line: the last number given out, the next number, the pattern and the prefix. `series set` makes the next record named from that counter get `1043`; the numbers between are skipped for good. It never sets a counter back to a number it has given out, even one whose record was deleted since, so no two documents ever share a number; setting the next number the counter gives already changes nothing and says so. A counter exists once the first record has been named from it, and only an existing counter can be set: a prefix no record has been named from yet (a new year's, say) can't be set ahead, so its first record gets 1, and the counter can be set from the second on. Where two patterns share the prefix, name the one meant with `--series`. Each set leaves an audit row naming the program and your operating-system account. There is no way to set a counter from the server or the desktop program.
+
 ## Upgrading
 
 Stop every old server, run `erpcraft-admin migrate` with the new version, then start the new servers. An old server left running through a migration can stop working while `/readyz` still answers `200`. With the migration that brought tenant isolation (`20261227090000_tenant_isolation.sql`), for example, it refuses every sign-in. No data is lost, and the new server carries on with the same sessions.

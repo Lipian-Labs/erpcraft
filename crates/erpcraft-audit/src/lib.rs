@@ -28,6 +28,8 @@
 //! - [`record_sign_in_change_by_operator`] writes the same kind of row for a change to how a
 //!   tenant's users sign in: its provider, its password rule, its local administrators, a user's
 //!   link.
+//! - [`record_series_counter_set_by_operator`] writes the audit row of an operator setting a
+//!   numbering series' counter forward: a `change` of the counter's `current`.
 //!
 //! The table, its insert-only trigger, the grants and the design for lawful erasure are in
 //! `erpcraft-db`'s `migrations/20261215090000_audit_log.sql`, and the Postgres tests in
@@ -40,6 +42,7 @@ mod deleted_links;
 mod error;
 mod hide;
 mod operator;
+mod operator_series;
 mod operator_sign_in;
 mod read;
 mod security;
@@ -55,6 +58,9 @@ pub use operator::{
     AgentKeyChange, AgentKeyEvent, MAX_OS_USER_CHARS, Operator, TENANT_RECORD_TYPE,
     UNKNOWN_OS_USER, record_agent_key_by_operator, record_by_operator,
     record_password_set_by_operator, record_tenant_created,
+};
+pub use operator_series::{
+    SERIES_RECORD_TYPE, SeriesCounterSet, record_series_counter_set_by_operator,
 };
 pub use operator_sign_in::{SignInChange, record_sign_in_change_by_operator};
 pub use read::{
