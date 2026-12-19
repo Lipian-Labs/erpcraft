@@ -56,6 +56,9 @@
 //!   typed layer remembers them by version and puts them back on a write that states it; a
 //!   link two typed reads at that version gave different ids for refuses the write, with
 //!   nothing sent ([`ClientError::AmbiguousLink`]).
+//! - **A user's activity.** [`Client::user_activity`] reads what one user did, a page at a time:
+//!   the caller's own, or another user's with read on that user's record, with only the rows of
+//!   records the caller may read now.
 //! - **Bound calls.** [`Client::bound`] gives a [`BoundClient`] whose calls sign and refresh only
 //!   with the session the client held then: once a sign-in, sign-out or API key replaced it,
 //!   they fail with [`ClientError::SessionChanged`] and send nothing.
@@ -80,6 +83,7 @@
 //!   ([`ClientError::UnknownCode`]) and reads as no code. A failed refresh says whether it may
 //!   have spent the refresh token ([`ClientError::refresh_token_spent`]).
 
+mod activity;
 mod bound;
 mod changes;
 mod client;
@@ -109,9 +113,9 @@ pub use bound::BoundClient;
 pub use changes::{ChangeFeed, FeedDriver, FeedEvent, Subscription};
 pub use client::Client;
 pub use erpcraft_api::{
-    Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary, RecordVersion,
-    RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup, TwoFactorSetupRequest,
-    TwoFactorStatus,
+    ActivityEntry, Change, FeedCursor, Operation, Record, RecordTypeDescription, RecordTypeSummary,
+    RecordVersion, RecoveryCodes, Target, TwoFactorCodeRequest, TwoFactorSetup,
+    TwoFactorSetupRequest, TwoFactorStatus,
 };
 pub use error::{ClientError, UnreadCause};
 pub use key::IdempotencyKey;

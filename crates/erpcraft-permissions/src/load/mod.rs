@@ -9,5 +9,5 @@ mod rules;
 
 pub(crate) use actor::{load_actor, load_user_permissions};
 pub use record::RecordKey;
-pub(crate) use record::load_record;
+pub(crate) use record::{load_record, load_records};
 pub(crate) use rules::{load_all_rules, load_rules};

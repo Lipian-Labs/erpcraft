@@ -19,11 +19,15 @@
 //! - Setting a password and disabling stop a sign-in in progress too: erpcraft-auth's sign-in
 //!   re-checks the user under a row lock that conflicts with both writes (a write that waited
 //!   for a sign-in fails with a serialization failure and runs again, revoking its session).
+//! - `GET /api/v1/users/{name}/activity` and `GET /api/v1/users/by-id/{id}/activity` read what
+//!   a user did (`activity.rs`): their own, or another's with read on that user's record; only
+//!   the rows of records the caller may read now. Read-only, so outside the write path above.
 //! - No password reaches the idempotency table, the audit log or a log line: it is hashed with
 //!   argon2id before the transaction, request hashes leave it out, and the stored responses are
 //!   the user as read and empty `204`s.
 
 mod access;
+mod activity;
 mod context;
 mod create;
 mod disable;

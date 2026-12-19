@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Where the user routes live: the paths the route table gives the `user` record type, with the
-//! password and disable segments after a user's path, and the generic record operation the user
-//! routes stand in for, which the route table leaves out.
+//! password, disable and activity segments after a user's path (activity after the path by id
+//! too), and the generic record operation the user routes stand in for, which the route table
+//! leaves out.
 
-use erpcraft_api::{DISABLE_SEGMENT, PASSWORD_SEGMENT};
+use erpcraft_api::{ACTIVITY_SEGMENT, DISABLE_SEGMENT, PASSWORD_SEGMENT};
 use erpcraft_meta::Operation;
 
 use crate::records::{RouteTable, RouteTarget};
@@ -32,6 +33,11 @@ pub(crate) struct UserPaths {
     pub(crate) password: String,
     /// One user's disabling (`/api/v1/users/{name}/disable`): `POST` disables them.
     pub(crate) disable: String,
+    /// One user's activity by name (`/api/v1/users/{name}/activity`): `GET` reads it.
+    pub(crate) activity: String,
+    /// One user's activity by id (`/api/v1/users/by-id/{id}/activity`), when users have a path
+    /// by id.
+    pub(crate) id_activity: Option<String>,
 }
 
 impl UserPaths {
@@ -45,6 +51,11 @@ impl UserPaths {
             collection: collection.to_owned(),
             password: format!("{}/{PASSWORD_SEGMENT}", target.item_path),
             disable: format!("{}/{DISABLE_SEGMENT}", target.item_path),
+            activity: format!("{}/{ACTIVITY_SEGMENT}", target.item_path),
+            id_activity: target
+                .id_item_path
+                .as_ref()
+                .map(|path| format!("{path}/{ACTIVITY_SEGMENT}")),
         })
     }
 }
@@ -64,6 +75,8 @@ mod tests {
             collection: "/api/v1/users".to_owned(),
             password: "/api/v1/users/{name}/password".to_owned(),
             disable: "/api/v1/users/{name}/disable".to_owned(),
+            activity: "/api/v1/users/{name}/activity".to_owned(),
+            id_activity: Some("/api/v1/users/by-id/{id}/activity".to_owned()),
         };
         assert_eq!(paths, expected);
     }

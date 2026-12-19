@@ -6,6 +6,7 @@
 //! always present (`null` when absent). This crate is data only: no I/O, no HTTP library, and it
 //! builds for native targets and `wasm32`.
 
+mod activity;
 mod attachments;
 mod changes;
 mod directory_sign_in;
@@ -24,6 +25,7 @@ mod users;
 mod version;
 mod views;
 
+pub use activity::{ACTIVITY_SEGMENT, ActivityEntry};
 pub use attachments::{
     ATTACHMENTS_SEGMENT, AttachmentInfo, CONTENT_SEGMENT, FILES_PATH, UploadQuery,
 };

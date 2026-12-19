@@ -12,7 +12,8 @@
 //! - [`load_policy`]: what [`authorize`] loads for one record type, once, as a [`Policy`] whose
 //!   [`Policy::decide`] answers for any record's facts in memory, for a caller that asks several
 //!   times and must make the same queries however many. [`Policy::allows_row_link`] answers the
-//!   same way for a link in a child row, which the decision does not read.
+//!   same way for a link in a child row, which the decision does not read. [`load_stored_facts`]
+//!   loads the facts of many stored records of one type in one query, for the same decision.
 //! - [`link_restrictions`]: the link fields of a record type the user's user permissions
 //!   restrict, with the ids each may hold, for a reader that shows link values a record held
 //!   once (its history hides the ones outside them), by the rule [`authorize`] applies.
@@ -35,6 +36,6 @@ pub use error::PermissionError;
 pub use filter::ListFilter;
 pub use guard::{
     Policy, Request, Subject, authorize, link_restrictions, list_filter, load_policy,
-    record_type_rights,
+    load_stored_facts, record_type_rights,
 };
 pub use load::RecordKey;

@@ -40,6 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use erpcraft_auth::Principal;
 use erpcraft_core::audit::FieldChange;
 use erpcraft_core::permissions::LinkRestriction;
 use erpcraft_meta::Schema;
@@ -66,19 +67,31 @@ pub(crate) async fn hide_restricted_links(
     schema: &Schema,
     (request, rows): (&HistoryRequest<'_>, &mut [HistoryEntry]),
 ) -> Result<(), AuditLogError> {
+    hide_links_of(conn, schema, ((request.principal, request.record_type), rows)).await
+}
+
+/// As [`hide_restricted_links`], for `rows` of any records of `record_type` (a user's activity
+/// hides its page record type by record type): every link value outside the user permissions of
+/// `principal` hidden. The caller has decided read on each row's record, in the same
+/// transaction at `REPEATABLE READ` or stricter.
+///
+/// # Errors
+/// As [`hide_restricted_links`].
+pub(crate) async fn hide_links_of(
+    conn: &mut PgConnection,
+    schema: &Schema,
+    ((principal, record_type), rows): ((Principal, &str), &mut [HistoryEntry]),
+) -> Result<(), AuditLogError> {
     if rows.is_empty() {
         return Ok(());
     }
-    let restrictions = erpcraft_permissions::link_restrictions(
-        &mut *conn,
-        schema,
-        (request.principal, request.record_type),
-    )
-    .await?;
+    let restrictions =
+        erpcraft_permissions::link_restrictions(&mut *conn, schema, (principal, record_type))
+            .await?;
     let mut visible = Visible::new();
     for restriction in &restrictions {
         let names = names_on_page(rows, &restriction.field);
-        let allowed = allowed_names(&mut *conn, schema, (request, restriction), names).await?;
+        let allowed = allowed_names(&mut *conn, schema, (principal, restriction), names).await?;
         visible.insert(restriction.field.clone(), allowed);
     }
     for row in rows.iter_mut() {
@@ -106,7 +119,7 @@ fn names_on_page(rows: &[HistoryEntry], field: &str) -> Vec<String> {
 async fn allowed_names(
     conn: &mut PgConnection,
     schema: &Schema,
-    (request, restriction): (&HistoryRequest<'_>, &LinkRestriction),
+    (principal, restriction): (Principal, &LinkRestriction),
     names: Vec<String>,
 ) -> Result<BTreeMap<String, i64>, AuditLogError> {
     if names.is_empty() {
@@ -120,7 +133,7 @@ async fn allowed_names(
         table.quoted()
     );
     let found: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(sql))
-        .bind(request.principal.tenant_id.0)
+        .bind(principal.tenant_id.0)
         .bind(names)
         .bind(restriction.allowed.clone())
         .fetch_all(conn)

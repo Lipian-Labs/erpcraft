@@ -15,6 +15,7 @@ mod refusal;
 mod table;
 mod write;
 
+pub(crate) use history::{BAD_CURSOR, BAD_QUERY, before_of, history_limit, wire_entry};
 pub(crate) use location::location;
 pub(crate) use mount::record_routes;
 pub(crate) use table::{RouteTable, RouteTarget};

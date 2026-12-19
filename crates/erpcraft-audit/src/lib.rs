@@ -10,7 +10,10 @@
 //!   `erpcraft_permissions::authorize` lets the principal read that record.
 //! - [`single_history`] does the same for a single record type's one record, keyed by its
 //!   tenant, deciding read on the record's link values as `erpcraft-records` does.
-//! - Both decide read on the record as it is now, then hide in each row the old and new link
+//! - [`user_activity`] reads what one user did, their rows across records, newest first, for that
+//!   user or a reader who may read their User record, showing only the rows of records the reader
+//!   may read now and paging so that what was left out never shows in a page's length.
+//! - All three decide read on the record as it is now, then hide in each row the old and new link
 //!   values the principal's user permissions refuse today (`null`, the field named in
 //!   [`HistoryEntry::hidden`]), never dropping a row.
 //! - [`record_security_event`] writes one row in `security_events` for what changes an
@@ -34,6 +37,7 @@
 //! identifiers the checked schema hands out (`single_history`'s read of the record's links, and
 //! the look-up of a hidden link's names in its target's table).
 
+mod activity;
 mod deleted_links;
 mod error;
 mod hide;
@@ -42,9 +46,13 @@ mod operator_series;
 mod operator_sign_in;
 mod read;
 mod security;
+mod sight;
 mod single;
 mod write;
 
+pub use activity::{
+    ActivityEntry, ActivityPage, ActivityRequest, MAX_SCANNED_ROWS, USER_RECORD_TYPE, user_activity,
+};
 pub use error::AuditLogError;
 pub use operator::{
     AgentKeyChange, AgentKeyEvent, MAX_OS_USER_CHARS, Operator, TENANT_RECORD_TYPE,

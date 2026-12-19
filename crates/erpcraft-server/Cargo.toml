@@ -186,6 +186,10 @@ name = "history_api"
 required-features = ["postgres-tests"]
 
 [[test]]
+name = "activity_api"
+required-features = ["postgres-tests"]
+
+[[test]]
 name = "cleanup_job"
 required-features = ["postgres-tests"]
 

@@ -26,7 +26,7 @@ use crate::app::AppState;
 use crate::respond::ServerError;
 
 /// The id of a user of a tenant by name, read with no permission check: only to tell whether
-/// the named user is the caller.
+/// the named user is the caller, or to hand the id to a reader that checks it.
 const ID_BY_NAME: &str = "SELECT id FROM \"user\" WHERE tenant_id = $1 AND name = $2";
 
 /// Whether the caller may act on their own user without Write on it.
@@ -96,13 +96,23 @@ pub(crate) async fn is_self(
     conn: &mut PgConnection,
     (principal, name): (Principal, &str),
 ) -> Result<bool, ServerError> {
+    let id = user_id_by_name(conn, (principal, name)).await?;
+    Ok(id == Some(principal.user_id))
+}
+
+/// The id of the user named `name` in `principal`'s tenant, if there is one, read with no
+/// permission check: the caller decides what the caller may learn of that user.
+pub(crate) async fn user_id_by_name(
+    conn: &mut PgConnection,
+    (principal, name): (Principal, &str),
+) -> Result<Option<UserId>, ServerError> {
     let id: Option<i64> = sqlx::query_scalar(ID_BY_NAME)
         .bind(principal.tenant_id.0)
         .bind(name)
         .fetch_optional(conn)
         .await
         .map_err(ServerError::Database)?;
-    Ok(id == Some(principal.user_id.0))
+    Ok(id.map(UserId))
 }
 
 /// Asks the permission check whether `principal` may do `operation` to `subject`, a user.

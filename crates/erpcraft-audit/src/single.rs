@@ -64,7 +64,7 @@ pub async fn single_history(
 /// [`PermissionError::NotFound`] when `record_type` is not a single record type or the tenant has
 /// no record of it; [`PermissionError::Schema`] for a record type the schema lacks;
 /// [`AuditLogError::Database`].
-async fn single_facts(
+pub(crate) async fn single_facts(
     conn: &mut PgConnection,
     schema: &Schema,
     (tenant, record_type): (TenantId, &str),
