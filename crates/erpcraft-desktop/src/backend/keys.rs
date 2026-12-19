@@ -18,8 +18,9 @@
 //!
 //! A key is forgotten once its write is settled: a first attempt by anything but
 //! [`Failure::OutcomeUnknown`]; a retry by a success, a refusal other than a rate limit, or
-//! [`Failure::SignedOut`]. A retry that was unreachable, not known or rate limited settles
-//! nothing (the model offers Retry again), so the first attempt's key stays.
+//! [`Failure::SignedOut`]. A retry that was unreachable, not known, rate limited or refused
+//! before sending ([`Failure::NotSent`]) settles nothing (the model offers Retry again), so the
+//! first attempt's key stays. A first attempt refused before sending settles: nothing was sent.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -240,21 +241,23 @@ fn settles_first(outcome: &Outcome) -> bool {
 }
 
 /// Whether the outcome of a retry settles its write. An unreachable server, an outcome not
-/// known, a rate limit and a refusal with a code this build does not know leave the write as it
-/// was (the model offers Retry again, so the key must still be there);
-/// [`Failure::CannotRetry`] is never the outcome of a retry that was sent.
+/// known, a rate limit, a refusal with a code this build does not know and a retry the client
+/// refused before sending leave the write as it was (the model offers Retry again, so the key
+/// must still be there); [`Failure::CannotRetry`] is never the outcome of a retry that was sent.
 fn settles_retry(outcome: &Outcome) -> bool {
     match outcome {
         // A provider's failures answer only a sign-in, never a write: listed to be complete.
         Ok(_) | Err(Failure::SignedOut | Failure::Provider(_) | Failure::BrowserNotOpened) => true,
         Err(Failure::Refused(error)) => error.code != ErrorCode::RateLimited,
         // A refusal this build cannot read says nothing it can trust about the first attempt:
-        // the key is kept, as the model keeps Retry (`form::leaves_unknown`).
+        // the key is kept, as the model keeps Retry (`form::leaves_unknown`). So does a retry
+        // that was never sent: the first attempt may still have been applied.
         Err(
             Failure::Unreachable
             | Failure::OutcomeUnknown
             | Failure::CannotRetry
-            | Failure::RefusedUnknown(_),
+            | Failure::RefusedUnknown(_)
+            | Failure::NotSent(_),
         ) => false,
     }
 }
@@ -326,6 +329,11 @@ mod tests {
         Err(Failure::Refused(ApiError::new(code, "Refused.")))
     }
 
+    /// Refused by the client before sending, as for a link with no single id.
+    fn not_sent() -> Outcome {
+        Err(Failure::NotSent(ApiError::new(ErrorCode::PreconditionFailed, "Not sent.")))
+    }
+
     fn first_key(keys: &WriteKeys, id: u64) -> IdempotencyKey {
         keys.key_for(RequestId(id), None).unwrap().key
     }
@@ -357,6 +365,7 @@ mod tests {
             Err(Failure::SignedOut),
             refused(ErrorCode::PreconditionFailed),
             refused(ErrorCode::RateLimited),
+            not_sent(),
         ] {
             let keys = WriteKeys::default();
             let _first = first_key(&keys, 1);
@@ -372,6 +381,7 @@ mod tests {
             Err(Failure::OutcomeUnknown),
             refused(ErrorCode::RateLimited),
             Err(Failure::RefusedUnknown("A newer server refused this.".to_owned())),
+            not_sent(),
         ] {
             let keys = WriteKeys::default();
             let first = first_key(&keys, 1);

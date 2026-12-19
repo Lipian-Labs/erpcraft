@@ -8,8 +8,9 @@
 //!
 //! A logical write runs from its first attempt until it resolves: an answer that settles it
 //! (success, or a refusal that stopped it), or the user giving it up. An answer to a retry that
-//! says nothing of the first attempt (`Unreachable`, a rate limit, `CannotRetry`) settles
-//! nothing.
+//! says nothing of the first attempt (`Unreachable`, a rate limit, `CannotRetry`, `NotSent`)
+//! settles nothing. A retry the runner refused before sending (`NotSent`) leaves the write not
+//! known, with its key and Retry, while the same refusal of a first attempt settles it.
 
 use erpcraft_api::{ApiError, ErrorCode};
 use serde_json::Value;
@@ -73,7 +74,8 @@ impl FormScreen {
         Some(Ask::retry(purpose, request, first))
     }
 
-    /// The outcome of a save or delete.
+    /// The outcome of a save or delete. A first attempt refused before sending
+    /// ([`Failure::NotSent`]) is refused as by the server: nothing was applied.
     pub(super) fn write_answered(
         &mut self,
         purpose: Purpose,
@@ -95,7 +97,7 @@ impl FormScreen {
                 self.settle();
                 self.leave(text::DELETED, NoticeLevel::Info)
             }
-            (purpose, Err(Failure::Refused(error))) => {
+            (purpose, Err(Failure::Refused(error) | Failure::NotSent(error))) => {
                 self.settle();
                 self.refused_write(purpose, &error)
             }
@@ -117,8 +119,8 @@ impl FormScreen {
 
     /// A retry was answered with something that says nothing of the first attempt, which stays
     /// not known: not sent (`Unreachable`), stopped by a rate limit before the record was
-    /// touched (the server's message is shown), or no longer repeatable (`CannotRetry`: Retry
-    /// goes).
+    /// touched (the server's message is shown), refused before sending (`NotSent`: why, then
+    /// that the write is still not known), or no longer repeatable (`CannotRetry`: Retry goes).
     fn retry_unsettled(&mut self, outcome: Result<Answer, Failure>) -> Next {
         match outcome {
             Err(Failure::CannotRetry) => {
@@ -130,6 +132,10 @@ impl FormScreen {
             }
             Err(Failure::Refused(error)) => self.status.error(error.message),
             Err(Failure::RefusedUnknown(message)) => self.status.error(message),
+            Err(Failure::NotSent(error)) => {
+                let notice = format!("{} {}", error.message, self.unknown_notice());
+                self.status.error(notice);
+            }
             _ => self.status.error(text::RETRY_NOT_SENT),
         }
         Next::Stay(None)
@@ -264,8 +270,14 @@ impl FormScreen {
 /// uses it too, for a retry whose form was left before its answer came.
 pub(in super::super) fn leaves_unknown(outcome: &Result<Answer, Failure>) -> bool {
     match outcome {
-        // A refusal this build cannot read says nothing it can trust about the first attempt.
-        Err(Failure::Unreachable | Failure::CannotRetry | Failure::RefusedUnknown(_)) => true,
+        // A refusal this build cannot read says nothing it can trust about the first attempt;
+        // nor does a retry the runner refused before sending, whatever its reason.
+        Err(
+            Failure::Unreachable
+            | Failure::CannotRetry
+            | Failure::RefusedUnknown(_)
+            | Failure::NotSent(_),
+        ) => true,
         // A rate limit, or a factor the organisation requires and the person has not set up,
         // stops the retry before the record or its stored answer is looked at.
         Err(Failure::Refused(error)) => {
