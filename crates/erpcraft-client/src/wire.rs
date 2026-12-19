@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use crate::credentials::Bearer;
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
+use crate::media::{FileHeaders, Media};
 
 /// The header the server sets on the answer to a write it had already done for the same key.
 pub(crate) const REPLAYED_HEADER: &str = "idempotency-replayed";
@@ -21,8 +22,6 @@ pub(crate) const REPLAYED_HEADER: &str = "idempotency-replayed";
 const NO_CONTENT: u16 = 204;
 /// The range of successful statuses.
 const SUCCESS: std::ops::Range<u16> = 200..300;
-/// The type of every body sent and asked for.
-const JSON: &str = "application/json";
 
 /// What a request is signed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +43,7 @@ pub(crate) struct Prepared {
     pub(crate) url: String,
     /// Every header but the transport's own.
     pub(crate) headers: Vec<(&'static str, String)>,
-    /// The JSON body, if any.
+    /// The body, if any.
     pub(crate) body: Option<Vec<u8>>,
     /// The idempotency key in the headers, for the errors of a failed write.
     pub(crate) key: Option<IdempotencyKey>,
@@ -59,16 +58,22 @@ pub(crate) struct Call {
     pub(crate) url: String,
     /// What it is signed with.
     pub(crate) signature: Signature,
-    /// The JSON body, if any.
+    /// The body, if any: JSON, or a file's bytes ([`Media::FILE_UPLOAD`]).
     pub(crate) body: Option<Vec<u8>>,
     /// The version a write expects the record to have (`If-Match`); `None` for no check.
     pub(crate) precondition: Option<RecordVersion>,
 }
 
-/// `call` with its headers. A write (any method but `GET`) gets `key` as its idempotency key. The
-/// tenant's name goes into [`TENANT_HEADER`] percent-encoded, so any name can be sent.
+/// `call` with its headers, JSON both ways. A write (any method but `GET`) gets `key` as its
+/// idempotency key. The tenant's name goes into [`TENANT_HEADER`] percent-encoded, so any name
+/// can be sent.
 pub(crate) fn prepare(call: Call, key: Option<IdempotencyKey>) -> Prepared {
-    let mut headers = vec![("accept", JSON.to_owned())];
+    prepare_as(call, key, Media::JSON)
+}
+
+/// As [`prepare`], asking for `media.accept` and sending a body as `media.content_type`.
+pub(crate) fn prepare_as(call: Call, key: Option<IdempotencyKey>, media: Media) -> Prepared {
+    let mut headers = vec![("accept", media.accept.to_owned())];
     match call.signature {
         Signature::Anonymous => {}
         Signature::Tenant(tenant) => headers.push((TENANT_HEADER, encode_tenant_name(&tenant))),
@@ -78,7 +83,7 @@ pub(crate) fn prepare(call: Call, key: Option<IdempotencyKey>) -> Prepared {
         }
     }
     if call.body.is_some() {
-        headers.push(("content-type", JSON.to_owned()));
+        headers.push(("content-type", media.content_type.to_owned()));
     }
     if let Some(key) = &key {
         headers.push((IDEMPOTENCY_KEY_HEADER, key.as_str().to_owned()));
@@ -108,6 +113,8 @@ pub(crate) struct Answer {
     pub(crate) version: Option<RecordVersion>,
     /// The body.
     pub(crate) body: Vec<u8>,
+    /// The headers that describe a file (a download's type, name and length).
+    pub(crate) file: FileHeaders,
     /// The idempotency key the request was sent with.
     pub(crate) key: Option<IdempotencyKey>,
     /// Whether a try of the call, this one or an earlier one, may have applied the write: a
@@ -172,6 +179,15 @@ pub(crate) fn decode_empty(answer: Answer) -> Result<Reply<()>, ClientError> {
         version: answer.version,
         key: answer.key,
     })
+}
+
+/// A successful answer as it came, its body not an envelope but a file's bytes (a download).
+///
+/// # Errors
+/// [`ClientError::Api`], [`ClientError::UnknownCode`] or [`ClientError::Http`] for a failed
+/// answer, read from its error envelope as for [`decode`].
+pub(crate) fn decode_content(answer: Answer) -> Result<Answer, ClientError> {
+    if SUCCESS.contains(&answer.status) { Ok(answer) } else { Err(failure(answer)) }
 }
 
 /// The error of a failed answer: the server's error envelope, or just its status. The request
@@ -259,6 +275,7 @@ mod tests {
             replayed: false,
             version: None,
             body,
+            file: FileHeaders::default(),
             key,
             call_uncertain: false,
         }
@@ -286,9 +303,24 @@ mod tests {
         assert_eq!(header(&prepared, "authorization"), Some("Bearer t0k"));
         assert_eq!(header(&prepared, TENANT_HEADER), Some("acme"));
         assert_eq!(header(&prepared, IDEMPOTENCY_KEY_HEADER), Some("k1"));
-        assert_eq!(header(&prepared, "content-type"), Some(JSON));
+        assert_eq!(header(&prepared, "content-type"), Some(crate::media::JSON));
         assert_eq!(header(&prepared, IF_MATCH_HEADER), None);
         assert!(is_write(&Method::DELETE) && !is_write(&Method::GET));
+    }
+
+    #[test]
+    fn an_upload_sends_raw_bytes_and_a_download_asks_for_any_type() {
+        let url = "https://erp.example/api/v1/files/5/content".to_owned();
+        let signature = Signature::Anonymous;
+        let call = Call { method: Method::GET, url, signature, body: None, precondition: None };
+        let download = prepare_as(call.clone(), None, Media::FILE_DOWNLOAD);
+        assert_eq!(header(&download, "accept"), Some("*/*"));
+        assert_eq!(header(&download, "content-type"), None);
+        let upload = Call { method: Method::POST, body: Some(b"%PDF".to_vec()), ..call };
+        let upload = prepare_as(upload, Some(key()), Media::FILE_UPLOAD);
+        assert_eq!(header(&upload, "accept"), Some(crate::media::JSON));
+        assert_eq!(header(&upload, "content-type"), Some("application/octet-stream"));
+        assert_eq!(header(&upload, IDEMPOTENCY_KEY_HEADER), Some("k1"));
     }
 
     #[test]
@@ -426,6 +458,7 @@ mod tests {
             replayed: true,
             version: None,
             body: Vec::new(),
+            file: FileHeaders::default(),
             key: None,
             call_uncertain: false,
         };

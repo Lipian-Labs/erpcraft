@@ -18,6 +18,10 @@ pub(crate) enum Canned {
     /// Answer with this status and the start of `body`, announcing more than is sent, then
     /// close: the body is cut short after the status arrived.
     CutShort { status: &'static str, body: String },
+    /// Write this whole answer as it is, status line, headers and body, then close: for an
+    /// answer that is not JSON or announces no `content-length` (its body then ends at the
+    /// close).
+    Raw(String),
 }
 
 impl Canned {
@@ -74,10 +78,15 @@ pub(crate) fn serve(listener: TcpListener, answers: Vec<Canned>) -> JoinHandle<V
     })
 }
 
-/// Writes `canned` to `stream` (nothing for a lost answer); the stream is closed when dropped.
+/// Writes `canned` to `stream` (nothing for a lost answer, a raw one as it is); the stream is
+/// closed when dropped.
 fn answer(stream: &mut std::net::TcpStream, canned: Canned) {
     let (status, headers, body, announced) = match canned {
         Canned::Lost => return,
+        Canned::Raw(answer) => {
+            stream.write_all(answer.as_bytes()).unwrap();
+            return;
+        }
         Canned::Answer { status, headers, body } => {
             let length = body.len();
             (status, headers, body, length)

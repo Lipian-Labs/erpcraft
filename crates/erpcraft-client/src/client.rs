@@ -20,10 +20,11 @@ use crate::credentials::{Credentials, Store};
 use crate::error::ClientError;
 use crate::key::IdempotencyKey;
 use crate::links::LinkMemory;
+use crate::media::Media;
 use crate::retry::RetryPolicy;
 use crate::session::SessionState;
 use crate::transport::{DEFAULT_MAX_BODY, HELD_BODY_WAIT, Transport};
-use crate::wire::{Answer, Call, Signature, is_write, prepare};
+use crate::wire::{Answer, Call, Signature, is_write, prepare, prepare_as};
 
 /// How long one try of a call may take by default (native targets).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,10 +123,11 @@ impl Client {
         self
     }
 
-    /// A clone whose record writes (create, replace, update, delete, typed or not) send `key`
-    /// instead of a fresh one: for sending one change again, with the key a failed write gave
-    /// back ([`ClientError::idempotency_key`]) or one the caller made and kept. Use it for that
-    /// one change only: the server refuses a key reused for a different request.
+    /// A clone whose record writes (create, replace, update, delete, typed or not) and
+    /// attachment writes (attach, delete a file) send `key` instead of a fresh one: for sending
+    /// one change again, with the key a failed write gave back ([`ClientError::idempotency_key`])
+    /// or one the caller made and kept. Use it for that one change only: the server refuses a
+    /// key reused for a different request.
     #[must_use]
     pub fn with_idempotency_key(&self, key: IdempotencyKey) -> Self {
         Self { record_key: Some(key), ..self.clone() }
@@ -236,12 +238,26 @@ impl Client {
     /// # Errors
     /// As [`Client::exchange`].
     pub(crate) async fn exchange_record(&self, call: Call) -> Result<Answer, ClientError> {
+        self.exchange_record_as(call, Media::JSON).await
+    }
+
+    /// As [`Client::exchange_record`], asking for and sending `media`'s types: an attachment
+    /// route's upload (raw bytes) or download (any type). The key, the retries and what they
+    /// tell about the outcome are a record write's.
+    ///
+    /// # Errors
+    /// As [`Client::exchange`].
+    pub(crate) async fn exchange_record_as(
+        &self,
+        call: Call,
+        media: Media,
+    ) -> Result<Answer, ClientError> {
         let key = match (&self.record_key, is_write(&call.method)) {
             (_, false) => None,
             (Some(key), true) => Some(key.clone()),
             (None, true) => Some(IdempotencyKey::random()?),
         };
-        self.transport.send(&prepare(call, key)).await
+        self.transport.send(&prepare_as(call, key, media)).await
     }
 }
 

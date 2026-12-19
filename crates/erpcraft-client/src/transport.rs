@@ -38,6 +38,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::elapsed::{CallStart, Elapsed};
 use crate::error::{ClientError, UnreadCause};
+use crate::media::FileHeaders;
 use crate::retry::{Outcome, RetryPolicy, may_send_after_wait, next_retry};
 use crate::uncertainty::Mark;
 use crate::wire::{Answer, Prepared, REPLAYED_HEADER, is_write};
@@ -240,8 +241,10 @@ impl Transport {
             limit: self.max_body,
             idempotency_key: prepared.key.clone(),
         };
-        let announced = response.content_length().and_then(|length| usize::try_from(length).ok());
-        if announced.is_some_and(|length| length > self.max_body) {
+        let file = FileHeaders::of(response.headers(), response.content_length());
+        // A length too large for a `usize` (a browser's 32 bits) is over any limit too.
+        let over = |length: u64| usize::try_from(length).ok().is_none_or(|n| n > self.max_body);
+        if file.content_length.is_some_and(over) {
             return Err(too_large());
         }
         let unread = |source| ClientError::BodyUnread {
@@ -253,7 +256,8 @@ impl Transport {
         let body =
             read_body(response, self.max_body).await.map_err(unread)?.ok_or_else(too_large)?;
         let key = prepared.key.clone();
-        Ok(Answer { status, request_id, replayed, version, body, key, call_uncertain: false })
+        let call_uncertain = false;
+        Ok(Answer { status, request_id, replayed, version, body, file, key, call_uncertain })
     }
 }
 

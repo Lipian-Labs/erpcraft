@@ -455,7 +455,7 @@ ERPCRAFT_TEST_DATABASE_URL=postgres://postgres@localhost:55432/postgres cargo te
 
 ## Not yet
 
-- Attachments: calls in `erpcraft-client`; a paged list of a record's files (all of them come at once); an `ERPCRAFT_S3_ALLOW_HTTP` for a local S3 service without TLS; the largest upload from the environment (`FilesConfig::max_upload_size` is set in code); uploads streamed to the store instead of held in memory (the body limit bounds them).
+- Attachments: a paged list of a record's files (all of them come at once); an `ERPCRAFT_S3_ALLOW_HTTP` for a local S3 service without TLS; the largest upload from the environment (`FilesConfig::max_upload_size` is set in code); uploads streamed to the store instead of held in memory (the body limit bounds them).
 - Agents: attachments.
 - Background jobs beyond the clean-up and its attachment sweep.
 - The history of a deleted record (erpcraft-audit refuses it as missing).
