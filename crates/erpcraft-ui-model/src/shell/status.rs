@@ -142,7 +142,7 @@ impl Status {
     /// Shows what went wrong with a request: the server's message, or why there was none.
     pub(super) fn failed(&mut self, failure: &Failure) {
         match failure {
-            Failure::Refused(error) => self.error(error.message.clone()),
+            Failure::Refused(error) | Failure::NotSent(error) => self.error(error.message.clone()),
             Failure::SignedOut => self.error(text::SESSION_ENDED),
             Failure::Unreachable => self.error(text::UNREACHABLE),
             Failure::OutcomeUnknown => self.error(text::OUTCOME_UNKNOWN),

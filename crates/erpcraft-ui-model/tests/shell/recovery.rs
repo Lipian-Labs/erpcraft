@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Recovering a write: retries that settle nothing, a retry that cannot be sent, a lost create,
-//! the read owed after a stale write, a give-up read that fails, a change during a recovery
-//! read, a reset during a create, and the read after every retry that succeeds.
+//! Recovering a write: retries that settle nothing, a retry that cannot be sent, a retry the
+//! runner refused before sending, a lost create, the read owed after a stale write, a give-up
+//! read that fails, a change during a recovery read, a reset during a create, and the read after
+//! every retry that succeeds.
 
 use erpcraft_api::{ApiError, ErrorCode};
 use erpcraft_ui_model::{Action, Answer, Event, Failure, RecordTarget, Request, Shell};
@@ -12,7 +13,18 @@ use crate::support::{
     acme, all_rights, at_acme_form, body, effect, enabled, fail, field_of, globex, invoke,
     read_acme, retry, set, update_acme, value_of, versioned,
 };
-use crate::writes::{acme_with, after_a_lost_save, error, precondition_failed};
+use crate::writes::{
+    OUTCOME_UNKNOWN, SAVE_CONFLICT, acme_with, after_a_lost_save, error, precondition_failed,
+};
+
+/// What the runner says of a write it refused before sending, as for a link with no single id.
+const LINKS_CHANGED: &str =
+    "This record's links changed while it was open, so this change was not sent.";
+
+/// A write the runner refused before sending: nothing was sent this time.
+fn not_sent() -> Failure {
+    Failure::NotSent(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
+}
 
 const CANNOT_RETRY: &str = "It is not known whether the change was made, and it can no longer be sent again safely. Reload to check whether it is there, and make it again if it is not.";
 const OUTCOME_UNKNOWN_NEW: &str = "It is not known whether the record was created: the answer was lost. Try again to send the same record (it is not created twice), or go Back to the list to see whether it is there. Discard empties this form and gives the change up.";
@@ -67,6 +79,46 @@ fn a_rate_limited_retry_keeps_the_write_not_known_and_shows_the_servers_message(
     assert_eq!(shell.snapshot().notice, error("Too many requests. Try again shortly."));
     assert_eq!(enabled(&shell, Action::Retry), Some(true));
     assert_eq!(invoke(&mut shell, Action::Retry).unwrap(), vec![retry(8, lost_save_update(), 6)]);
+}
+
+#[test]
+fn a_retry_refused_before_sending_keeps_the_write_not_known_with_its_first_attempt() {
+    let mut shell = after_a_lost_save();
+    assert_eq!(invoke(&mut shell, Action::Retry).unwrap(), vec![retry(7, lost_save_update(), 6)]);
+    assert_eq!(fail(&mut shell, 7, not_sent()), vec![]);
+    // Why this retry did not go, then that the first attempt is still not known.
+    let notice = format!("{LINKS_CHANGED} {OUTCOME_UNKNOWN}");
+    assert_eq!(shell.snapshot().notice, error(&notice));
+    assert_eq!(enabled(&shell, Action::Retry), Some(true));
+    assert_eq!(enabled(&shell, Action::Save), Some(false));
+    assert!(field_of(&shell, "employees").read_only);
+    // Retry still repeats the first attempt, so the runner sends it with the same key.
+    assert_eq!(invoke(&mut shell, Action::Retry).unwrap(), vec![retry(8, lost_save_update(), 6)]);
+}
+
+#[test]
+fn a_retry_answered_after_one_refused_before_sending_settles_the_write() {
+    let mut shell = after_a_lost_save();
+    invoke(&mut shell, Action::Retry).unwrap();
+    fail(&mut shell, 7, not_sent());
+    invoke(&mut shell, Action::Retry).unwrap();
+    // The answer may be the one stored for the first attempt: the record is read again.
+    let saved = versioned(acme_with(40), "v2");
+    assert_eq!(crate::support::answer(&mut shell, 8, saved), vec![effect(9, read_acme())]);
+    assert_eq!(enabled(&shell, Action::Retry), None);
+    assert!(!field_of(&shell, "employees").read_only);
+}
+
+#[test]
+fn a_first_save_refused_before_sending_settles_as_a_stale_write() {
+    let mut shell = at_acme_form(all_rights());
+    set(&mut shell, "employees", json!(40)).unwrap();
+    invoke(&mut shell, Action::Save).unwrap();
+    // Nothing was applied: no Retry, and the record is read again under the drafts.
+    assert_eq!(fail(&mut shell, 6, not_sent()), vec![effect(7, read_acme())]);
+    assert_eq!(shell.snapshot().notice, error(SAVE_CONFLICT));
+    assert_eq!(enabled(&shell, Action::Retry), None);
+    assert_eq!(value_of(&shell, "employees"), json!(40));
 }
 
 #[test]
@@ -219,7 +271,8 @@ fn a_reset_during_a_create_is_followed_by_a_read_once_it_is_created() {
 #[test]
 fn a_left_retry_that_settles_nothing_makes_the_list_load_again() {
     let limited = ApiError::new(ErrorCode::RateLimited, "Too many requests. Try again shortly.");
-    let unsettled = [Failure::Unreachable, Failure::CannotRetry, Failure::Refused(limited)];
+    let unsettled =
+        [Failure::Unreachable, Failure::CannotRetry, Failure::Refused(limited), not_sent()];
     for failure in unsettled {
         let mut shell = after_a_lost_save();
         assert_eq!(

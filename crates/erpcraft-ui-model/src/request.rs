@@ -291,6 +291,15 @@ pub enum Failure {
     /// message, safe to show. Any request on any screen may be answered so, and every screen
     /// shows the message.
     RefusedUnknown(String),
+    /// The runner refused the request before sending it, for this reason (a code and a message
+    /// safe to show, as for [`Failure::Refused`]): nothing was sent this time. The desktop gives
+    /// it for a write a link of which has no single id any more (the record's links changed
+    /// while it was open). To a first attempt it is a refusal like [`Failure::Refused`]: the
+    /// write was not applied, and it settles. To a retry ([`Effect::retry_of`] is `Some`) it
+    /// says nothing of the first attempt, which may have been applied: the write stays not
+    /// known, the runner keeps its idempotency key, and the form still offers Retry, with the
+    /// message saying why this retry was not sent.
+    NotSent(ApiError),
 }
 
 /// What a change-feed event says happened to a record.

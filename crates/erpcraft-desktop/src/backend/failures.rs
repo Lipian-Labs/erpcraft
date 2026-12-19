@@ -4,7 +4,10 @@
 //! offers Retry), never [`Failure::Unreachable`], which says it certainly was not; so is a
 //! two-factor change ([`Kind::Change`]) whose result may not have arrived. A refusal with an
 //! error code this build does not know (a newer server's) is [`Failure::RefusedUnknown`] with the
-//! server's message, never [`Failure::Unreachable`]: the server was reached, and it refused.
+//! server's message, never [`Failure::Unreachable`]: the server was reached, and it refused. A
+//! write the client refused before sending ([`ClientError::AmbiguousLink`]) is
+//! [`Failure::NotSent`], never a refusal by the server: to a retry it says nothing of the first
+//! attempt, which stays not known with its key (#129).
 
 use std::ops::Range;
 
@@ -16,9 +19,10 @@ use erpcraft_ui_model::{Failure, Request};
 const UNADDRESSABLE_NAME: &str = "This record cannot be opened by its name.";
 
 /// What the user is told when a write was refused before sending because a link it would send
-/// has no single id ([`ClientError::AmbiguousLink`]).
+/// has no single id ([`ClientError::AmbiguousLink`]). It may answer a retry as well as a first
+/// attempt, so it says only that this send did not go, never that the change was not saved.
 const LINKS_CHANGED: &str =
-    "This record's links changed while it was open, so it was not saved. Read it again.";
+    "This record's links changed while it was open, so this change was not sent.";
 
 /// The statuses of a successful answer.
 const SUCCESS: Range<u16> = 200..300;
@@ -99,11 +103,11 @@ pub(super) fn call_failure(cause: &ClientError, kind: Kind) -> Failure {
         ClientError::InvalidPath(_) => {
             Failure::Refused(ApiError::new(ErrorCode::BadRequest, UNADDRESSABLE_NAME))
         }
-        // The record is stale as far as its links go: the form reads it again, as after a `412`.
-        // No screen makes a typed write yet. When one does, a retry refused this way must not
-        // settle an earlier attempt whose outcome is unknown (#129).
+        // Nothing was sent. A first attempt's record is stale as far as its links go, so the
+        // form reads it again, as after a `412`; a retry leaves the first attempt not known,
+        // with its key, since it may have been applied (#129).
         ClientError::AmbiguousLink { .. } => {
-            Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
+            Failure::NotSent(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
         }
         _ => refused_unknown(cause).unwrap_or(Failure::Unreachable),
     }
@@ -275,11 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn a_write_whose_links_have_no_single_id_is_refused_as_stale() {
+    fn a_write_whose_links_have_no_single_id_is_not_sent_and_stale() {
         let ambiguous = ClientError::AmbiguousLink { field: "lines[0].company".to_owned() };
         assert_eq!(
             call_failure(&ambiguous, Kind::Write),
-            Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
+            Failure::NotSent(ApiError::new(ErrorCode::PreconditionFailed, LINKS_CHANGED))
         );
     }
 

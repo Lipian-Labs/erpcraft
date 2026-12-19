@@ -27,8 +27,8 @@ pub fn precondition_failed() -> Failure {
     Failure::Refused(ApiError::new(ErrorCode::PreconditionFailed, "The record has changed."))
 }
 
-const SAVE_CONFLICT: &str = "Someone else changed this record since it was loaded, so your changes were not saved. It is being loaded again with your changes kept on top: check them and save again.";
-const OUTCOME_UNKNOWN: &str = "It is not known whether the change was saved: the answer was lost. Try again to send the same change (it is not applied twice), or Reload to see the record as it is.";
+pub const SAVE_CONFLICT: &str = "Someone else changed this record since it was loaded, so your changes were not saved. It is being loaded again with your changes kept on top: check them and save again.";
+pub const OUTCOME_UNKNOWN: &str = "It is not known whether the change was saved: the answer was lost. Try again to send the same change (it is not applied twice), or Reload to see the record as it is.";
 
 /// ACME with `employees` set to `employees` and the other fields as stored.
 pub fn acme_with(employees: i64) -> serde_json::Map<String, serde_json::Value> {
